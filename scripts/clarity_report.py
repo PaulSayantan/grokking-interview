@@ -196,6 +196,55 @@ METADISCOURSE = (
 
 # --- The zero-tolerance greps SKILL.md specifies, verbatim --------------------
 
+# --- C13: plain English, no machine tells (stop-slop / no-ai-slop, reduced) ------
+# Fence-aware and References-excluded like C12; table rows are skipped for the dash count
+# because a dash in a cell is layout. Every count is settled by reading the hit; only the
+# em-dash density carries an arithmetic threshold.
+
+C13_BANNED_RE = re.compile(
+    r"\b(?:delve[sd]?|delving|foster(?:s|ed|ing)?|leverag(?:e[sd]?|ing)|utili[sz](?:e[sd]?|ing|ation)"
+    r"|facilitat(?:e[sd]?|ing)|empower(?:s|ed|ing|ment)?|streamlin(?:e[sd]?|ing)|robust(?:ly|ness)?"
+    r"|cutting-edge|paradigm(?:s| shift)?|game[- ]chang(?:er|ing)|tapestry|realm|beacon|multifaceted"
+    r"|meticulous(?:ly)?|intricate(?:ly)?|paramount|transformative|elevat(?:e[sd]?|ing)|embark(?:s|ed|ing)?"
+    r"|supercharg(?:e[sd]?|ing)|harness(?:es|ed|ing)?|ever-evolving|seamless(?:ly)?|holistic(?:ally)?"
+    r"|pivotal|crucial(?:ly)?|vital role|testament to|underscor(?:e[sd]?|ing)|showcas(?:e[sd]?|ing))\b",
+    re.IGNORECASE)
+C13_ADVERB_RE = re.compile(
+    r"\b(?:actually|truly|simply|really|essentially|fundamentally|literally|basically|importantly"
+    r"|crucially|obviously|clearly|interestingly|surprisingly|notably)\b", re.IGNORECASE)
+C13_BINARY_RE = re.compile(
+    r"(?:\b(?:is|are|was|were|isn't|aren't|'s)\s+not\s+(?:just\s+|only\s+|merely\s+|about\s+)?"
+    r"[^.;:\n]{2,60}?[;,\u2014]\s*(?:it|they|it's|it is|but)\b)"
+    r"|(?:\bnot (?:just|only|merely|simply) [^.\n]{2,60}?\b(?:but(?: also)?|it's|it is|rather)\b)"
+    r"|(?:\b[Tt]he (?:question|problem|issue|point|answer|goal|trick|hard part|real work) "
+    r"(?:isn't|is not|is never|was never) [^.\n]{2,50}?[.;,\u2014:]\s*(?:it's|it is|but))")
+C13_THROAT_RE = re.compile(
+    r"\b(?:Here's the thing|Here is the thing|Let me be clear|The (?:uncomfortable|hard|simple|real|honest) truth"
+    r"|At its core|At the end of the day|The key (?:insight|point|idea|takeaway|thing) (?:is|here)"
+    r"|What (?:most people|everyone|nobody) (?:miss(?:es)?|gets? wrong|tells you)"
+    r"|The part (?:everyone|most people) miss(?:es)?|Think about it:|Plot twist|What if I told you"
+    r"|It(?:'s| is) worth noting|It(?:'s| is) important to (?:note|remember|understand)|In other words"
+    r"|Put (?:simply|differently)|Simply put|Make no mistake)\b", re.IGNORECASE)
+# A colon reveal: a short noun phrase, a colon, a lowercase fragment with no verb-ish shape and
+# no list/code/label following. The detector is deliberately narrow (sentence-initial, under
+# six words before the colon) so a C2 gloss ("**fencing token**: a number the lock ...") is
+# also caught and must be settled by reading; that is what "BINDING on judgement" means.
+C13_COLON_REVEAL_RE = re.compile(
+    r"(?:^|(?<=[.!?]\s))(?:The|One|Another|A|My|Its|Their) (?:[a-z-]+ ){0,4}[a-z-]+: [a-z][^.\n]{3,80}\.")
+C13_WEASEL_RE = re.compile(
+    r"\b(?:experts agree|studies show|research shows|it is widely (?:known|accepted|regarded)"
+    r"|industry reports|many argue|it is well known that|as everyone knows|it is generally accepted)\b",
+    re.IGNORECASE)
+C13_ING_RE = re.compile(
+    r",\s(?:highlighting|underscoring|reflecting|showcasing|demonstrating|emphasi[sz]ing"
+    r"|signal(?:l)?ing|illustrating) (?:the|a|an|how|that|its|their)\b")
+C13_KICKER_RE = re.compile(
+    r"(?:^|(?<=[.!?]\s))(?:That's it\.|That's the whole (?:thing|point|game)\.|Full stop\."
+    r"|Period\.|Simple as that\.|Nothing more, nothing less\.)")
+C13_NEGLIST_RE = re.compile(
+    r"(?:^|(?<=[.!?]\s))Not (?:a |an |the )?[^.\n]{2,40}\.\s+Not (?:a |an |the )?[^.\n]{2,40}\.")
+C13_EM_DASH_CAP_PER_1K = 4.0
+
 S2_OPENER_RE = re.compile(
     r"^\s*This (topic|note|section|page|document)\s+"
     r"(covers|is about|explains|discusses|teaches|builds)")
@@ -637,6 +686,34 @@ def measure_file(path: Path, text: str) -> dict:
         if m and m.group(1) not in prose.CALLOUT_TYPES:
             bad_callouts[m.group(1)] += 1
 
+    # --- C13: machine tells, References excluded, inline code stripped -----------
+    c13_lines = [(n, re.sub(r"`[^`]*`", " ", ln), cal) for n, ln, cal in lines
+                 if refs_at is None or n < refs_at]
+    c13_body = "\n".join(ln for _, ln, _ in c13_lines)
+    c13_banned = len(C13_BANNED_RE.findall(c13_body))
+    c13_adverbs = len(C13_ADVERB_RE.findall(c13_body))
+    c13_binary = len(C13_BINARY_RE.findall(c13_body))
+    c13_throat = len(C13_THROAT_RE.findall(c13_body))
+    c13_colon = len(C13_COLON_REVEAL_RE.findall(c13_body))
+    c13_weasel = len(C13_WEASEL_RE.findall(c13_body))
+    c13_ing = len(C13_ING_RE.findall(c13_body))
+    c13_kicker = len(C13_KICKER_RE.findall(c13_body))
+    c13_neglist = len(C13_NEGLIST_RE.findall(c13_body))
+    # Dashes: prose lines only. A table row or a mermaid label is layout.
+    c13_dashes = sum(ln.count("\u2014") for _, ln, _ in c13_lines
+                     if not ln.lstrip().startswith("|"))
+    # Body questions: a `?` outside callouts, outside the follow-up-questions H2, on a
+    # non-heading line. Questions are the genre inside those two places.
+    fu_at = max((h.line for h in doc.headings if h.level == 2
+                 and "follow-up" in h.text.lower()), default=None)
+    fu_end = None
+    if fu_at is not None:
+        later = [h.line for h in doc.headings if h.level <= 2 and h.line > fu_at]
+        fu_end = min(later) if later else len(doc.lines) + 1
+    c13_questions = sum(ln.count("?") for n, ln, cal in c13_lines
+                        if not cal and not ln.lstrip().startswith(("#", ">", "|"))
+                        and not (fu_at is not None and fu_at <= n < fu_end))
+
     rec = {
         "path": str(path),
         "lines": base["lines"],
@@ -716,6 +793,19 @@ def measure_file(path: Path, text: str) -> dict:
         "s3_slab_hits": s3,
         "s3_xrefs": s3_xref,
         "c12_punt_hits": c12_punt,
+        "c13_banned_words": c13_banned,
+        "c13_empty_adverbs": c13_adverbs,
+        "c13_binary_contrasts": c13_binary,
+        "c13_throat_clearing": c13_throat,
+        "c13_colon_reveals": c13_colon,
+        "c13_weasel_attribution": c13_weasel,
+        "c13_trailing_ing": c13_ing,
+        "c13_kickers": c13_kicker,
+        "c13_negative_listings": c13_neglist,
+        "c13_em_dashes": c13_dashes,
+        "c13_em_dashes_per_1k": per_k(c13_dashes, pw),
+        "c13_body_questions": c13_questions,
+        "c13_body_questions_per_h2": round(c13_questions / max(base["h2"], 1), 2),
         "unsupported_callouts": dict(bad_callouts),
         "mermaid_blocks": base["mermaid_blocks"],
     }
@@ -773,7 +863,7 @@ SUM_KEYS = (
 
 def aggregate(recs) -> dict:
     """Sum counts, then recompute every ratio from the sums. Never average a ratio."""
-    agg = {k: 0 for k in SUM_KEYS}
+    agg: dict = {k: 0 for k in SUM_KEYS}
     agg["files"] = len(recs)
     for r in recs:
         for k in SUM_KEYS:
@@ -819,7 +909,7 @@ def aggregate(recs) -> dict:
     return agg
 
 
-def composite_index(recs) -> None:
+def composite_index(recs) -> dict:
     """Attach `clarity_index` to every record. Ranking only; see the module docstring."""
     denom = {}
     for key in INDEX_WEIGHTS:
@@ -1015,6 +1105,24 @@ def flags(rec: dict) -> list:
         # is about the subject matter or about the document. Surfaced so it cannot be
         # settled by never looking.
         out.append("C12 %d punt-shape hit(s) to judge" % rec["c12_punt_hits"])
+    if rec["prose_words"] >= BOLD_CAP_MIN_WORDS \
+            and rec["c13_em_dashes_per_1k"] > C13_EM_DASH_CAP_PER_1K:
+        out.append("C13 em dashes %.1f/1k > %g" % (rec["c13_em_dashes_per_1k"],
+                                                  C13_EM_DASH_CAP_PER_1K))
+    c13_bans = [("banned word", rec["c13_banned_words"]),
+                ("binary contrast", rec["c13_binary_contrasts"]),
+                ("throat-clearing", rec["c13_throat_clearing"]),
+                ("colon reveal", rec["c13_colon_reveals"]),
+                ("weasel attribution", rec["c13_weasel_attribution"]),
+                ("trailing -ing", rec["c13_trailing_ing"]),
+                ("kicker", rec["c13_kickers"]),
+                ("negative listing", rec["c13_negative_listings"])]
+    hits = ["%d %s" % (n, k) for k, n in c13_bans if n]
+    if hits:
+        # Each hit is settled by reading it (a C2 gloss and a colon reveal share a shape).
+        out.append("C13 to judge: " + ", ".join(hits))
+    if rec["c13_empty_adverbs"]:
+        out.append("C13 %d empty adverb(s) to judge" % rec["c13_empty_adverbs"])
     if rec["s2_opener_hits"]:
         out.append("S2 %d 'This topic covers' opener(s)" % rec["s2_opener_hits"])
     if rec["teaser_hits"]:
@@ -1477,6 +1585,9 @@ def render_file(rec: dict, sections: bool) -> str:
              "paragraphs_over_bold_cap", "bold_terms_repeated", "bold_naked_first_use",
     "teaser_hits_strict", "c11_probe_want_expect", "c11_in_an_interview",
     "c12_punt_hits",
+    "c13_banned_words", "c13_empty_adverbs", "c13_binary_contrasts", "c13_throat_clearing",
+    "c13_colon_reveals", "c13_weasel_attribution", "c13_trailing_ing", "c13_kickers",
+    "c13_negative_listings", "c13_em_dashes", "c13_body_questions",
     "blocks", "blocks_non_quote",
              "open_parens_per_1k", "nominalizations_per_1k", "hedges_per_1k",
              "metaconcepts_per_1k", "metadiscourse_per_1k", "c3_multi_gloss_sentences",
@@ -1581,7 +1692,7 @@ def baseline(recs, agg, per_domain) -> dict:
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("topics_dir", nargs="?", default=str(root / "topics"))
     ap.add_argument("--domain", default=None, help="restrict to one domain slug")
     ap.add_argument("--file", default=None, help="measure one concepts.md and stop")

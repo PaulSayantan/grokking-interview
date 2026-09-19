@@ -65,7 +65,7 @@ writing anything — that orientation is what stalls a run. Load the loop's step
 section by section, and pull an example only for the rule you are actually unsure about.
 
 | File | Holds |
-|---|---|
+| --- | --- |
 | `references/examples.md` | The bad/good pair for each C rule, the S1 seam shapes, a full before/after section, and a REGISTER SWAP that failed then passed |
 | `references/rationale.md` | The "why" for every rule and the corpus statistics behind each threshold |
 | `references/fact-safety-cases.md` | The four real fact regressions, and why a marker grep cannot be the gate |
@@ -75,7 +75,7 @@ section by section, and pull an example only for the rule you are actually unsur
 ## Which skill, and when
 
 | Task | Skill |
-|---|---|
+| --- | --- |
 | Make an existing topic read plainly, whole-file, with prompts and a cliffhanger — a clarity wave | **this skill** |
 | One-off surgical fix to a topic not in a wave: a wrong fact, a missing worked example, an undefined term, a stale version | `refining-content` |
 | The topic does not exist yet | `authoring-content` |
@@ -370,12 +370,88 @@ oriented — say what is missing and why it is missing — log it in the ledger'
 report it. That path exists for a fact the primary source does not state. It is not for one you
 did not go and find.
 
+### C13 — Plain English, no machine tells
+
+**Rule.** The prose reads as one competent engineer explaining to another. Two public
+checklists are folded in here (hardikpandya/stop-slop and petergyang/no-ai-slop), reduced to
+what a study file needs. Nine bans, all zero-tolerance on judgement:
+
+1. **Binary contrast.** "It is not X; it is Y", "the question isn't X, it's Y", "not just X
+   but Y". State Y. If X is a live misconception, put it in a `[!WARNING]` in the reader's own
+   words and correct it there (that is the S9 device, and it is the only home for "not X").
+2. **Throat-clearing and faux insight.** "Here's the thing", "the key insight is", "what most
+   people miss", "at its core", "it is worth noting", "in other words", "put simply". Delete
+   the phrase and keep the sentence that followed it.
+3. **Colon reveal.** A noun phrase, a colon, then a dramatic lowercase fragment ("The detail
+   that makes it work: fencing tokens."). Colons introduce lists, labels, quotes and code, and
+   they close a C6 payload; they do not stage a reveal.
+4. **Kicker and fragment.** "That's it." "Full stop." "X. And Y. And Z." Complete sentences.
+   A paragraph ends on its last concrete point, never on an aphorism.
+5. **Negative listing.** "Not a cache. Not a queue. A log." Say "a log", then say what a log
+   is.
+6. **Puffery and machine vocabulary.** Banned outright in prose (code identifiers and quoted
+   product names are exempt): *delve, foster, leverage, utilize, facilitate, empower,
+   streamline, robust, cutting-edge, paradigm, game-changer, tapestry, realm, beacon,
+   multifaceted, meticulous, intricate, paramount, transformative, elevate, embark,
+   supercharge, harness, ever-evolving, seamless, holistic, pivotal, crucial, vital role,
+   testament to, underscores, showcases*. Replace with the fact or the number: "a robust
+   retry policy" becomes "a retry policy capped at 3 attempts with jitter".
+7. **Empty adverbs.** *actually, truly, simply, really, essentially, fundamentally, literally,
+   basically, importantly, crucially, obviously, clearly, interestingly, surprisingly, notably*.
+   Delete unless the sentence changes meaning without it ("the write is not actually durable
+   until fsync" keeps its adverb because it corrects a belief; "this is actually fast" loses it).
+8. **Trailing `-ing` analysis.** ", highlighting / underscoring / reflecting / showcasing …".
+   Replace with the consequence: "so the follower serves stale reads for up to 2 s".
+9. **Weasel attribution.** "Experts agree", "studies show", "it is widely known". Name the
+   source in `## References` or cut the claim (this is also a Fact-safety step 3 failure).
+
+And three shapes that are **budgeted, not banned**, because the corpus already runs them hot
+and the two rewritten domains ran them hotter:
+
+- **Em dashes: ≤ 4 per 1,000 prose words** (the base corpus runs 12; a rewritten domain ran
+  10). A dash is legal where it closes a C6 payload and a comma would be ambiguous. Pairs used
+  as parentheses become parentheses or a separate sentence. **Inside a mermaid label or a
+  table cell a dash is layout, not prose, and is not counted.**
+- **Rhetorical questions in body prose: ≤ 1 per H2**, and never self-answered in the next
+  sentence ("Why? Because …"). A question a reader is meant to sit with belongs in
+  `prompts.yaml`; a question the next sentence answers is a colon reveal wearing a question
+  mark. Questions inside `## Common follow-up questions` and `[!INTERVIEW]` callouts are the
+  genre and are not counted.
+- **Sentence rhythm.** No three consecutive sentences within ±2 words of the same length in a
+  paragraph of four or more sentences; no two consecutive paragraphs ending on a one-clause
+  sentence under 8 words. Judgement, aided by the sentence-length lists the REGISTER SWAP
+  already records.
+
+**Voice.** One spelling throughout a domain: the System Design corpus is **American** (152
+American forms, 0 British in the core group) and stays so; docker and java-jvm are whatever the
+ledger's first rewritten topic chose. Active voice by default, with the actor named: "the
+follower applies the log" rather than "the log is applied". An inanimate subject may take a
+mechanical verb ("the leader replicates", "the cache evicts") and may not take a human one
+("the design decides", "the trade-off emerges"). "You" addresses the reader; "we" is the
+document talking about itself and is metadiscourse. Two items in a list read better than a
+forced three; do not pad to a tricolon.
+
+**What C13 never licenses.** It does not shorten sentences for its own sake (see Non-goals),
+it does not remove a hedge (C9 owns hedges and its safety catch stands), and it does not strip
+the [!WARNING] misconception device, which is the sanctioned home for stating a wrong belief
+before correcting it. A colon that introduces a definition after C2's name ("**fencing token**:
+a number the lock service …") is a gloss, not a reveal.
+
+**Check. BINDING on judgement per hit for the nine bans, BINDING arithmetic for the em-dash
+budget, REPORT-ONLY for the rest.** `scripts/clarity_report.py` reports
+`c13_banned_words`, `c13_empty_adverbs`, `c13_binary_contrasts`, `c13_throat_clearing`,
+`c13_colon_reveals`, `c13_weasel_attribution`, `c13_trailing_ing`, `c13_em_dashes_per_1k`
+and `c13_body_questions`, fence-aware and with `## References` excluded; the em-dash figure is
+FLAGGED above 4/1k, the ban counts are FLAGGED when non-zero and each hit is then settled by
+reading it (an adverb that changes meaning is recorded as kept, with the reason, in the
+report). The adversarial verifier runs the same list independently.
+
 ---
 
 ## The structure rules
 
 | | Rule | Check |
-|---|---|---|
+| --- | --- | --- |
 | **S1** | **Three-beat section, seam above ~50 lines.** An `## H2` **over ~50 lines** runs the case → the mechanism → the depth, with the depth behind a **content-named `### H3` seam**. An H2 **at or under ~50 lines** runs the first two beats inline and takes **no seam** — the clarity floor still applies to its closing paragraph. Seam vocabulary is a **prefix, not a fixed string**: `### Where it breaks: …`, `### What it costs: …`, `### The version-specific truth: …` (more shapes in `references/examples.md`). Never an audience label, and never `### What breaks next` (see S8). A fixed string produces duplicate slugs — a hard validator error — in any file with two "where it breaks" seams. | Every H2 over ~50 lines has ≥1 content-named H3; shorter H2s need none. Zero audience-named seams; zero duplicate slugs. **BINDING**; where a seam exists, Beat 3 must add a *distinct* claim, not restate Beat 2 at greater length |
 | **S2** | **Openers.** The first 60 words after the `# H1` carry a specific situation, number or observable symptom. Delete every "This topic covers…", every citation slab, every attribution paragraph — bibliography goes to `## References`. The opening paragraph's last sentence states the question the file answers. | Grep `^\s*This (topic\|note\|section\|page\|document)\s+(covers\|is about\|explains\|discusses\|teaches\|builds)` → **zero hits, BINDING**. Then C4's 60-word test on the opener |
 | **S3** | **Delete author-facing scaffolding from the reader's path.** Every "Boundaries — don't duplicate" slab, every cross-reference directory, every author erratum. Where a boundary genuinely helps, it becomes **one inline sentence with one link at the point of need**, below the file's first 25%. | Grep `Boundaries\|Cross-references\|don't duplicate\|do not duplicate`. Target ≤2 backticked `domain/slug` references per file. **BINDING** |
@@ -456,7 +532,7 @@ threshold here: on a typical file most sections get no seam. Beats 1 and 2 are u
 ### The parity table — guidance is the only axis that moves
 
 | | Beat 1 (case) | Beat 2 (mechanism) | Beat 3 (depth) |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Analogy | ≤1, with mapping + breakdown | none new | **none** |
 | Re-gloss of terms already earned | yes | no | **no** |
 | Worked trace | complete, every step | complete | **assumed** |
@@ -628,7 +704,7 @@ File-level keys: `topic`, `domain`, `topic_slug`, `schema: 1`, `pass: clarity-v1
 `prompts:` and `cliffhanger:`.
 
 | Field | Required | Rule |
-|---|---|---|
+| --- | --- | --- |
 | `id` | always | `<topic_slug>-pNNN`, stable once shipped — reveal state keys off it |
 | `ref` | always | `concepts.md#anchor`; must resolve. ≤1 prompt per anchor |
 | `kind` | always | one of the five kinds below; no others |
@@ -667,7 +743,7 @@ A full three-prompt file with the tier-C and tier-D fields filled in is in
 ### The five kinds — no others
 
 | Kind | Shape |
-|---|---|
+| --- | --- |
 | **predict-failure** | Concrete scenario with numbers; name the first thing that breaks. Highest-yield, because it forces a pre-commitment |
 | **name-the-price** | "{Mechanism} gives you {benefit}. Name what it costs, and the workload where that cost is the one that matters" |
 | **draw-the-boundary** | "Everything here assumed {implicit assumption}. Find where it fails." Doubles as the Beat 2 → Beat 3 seam marker |
@@ -757,7 +833,7 @@ because a hand-written title is what goes stale.
 ### The six patterns — pick by what the topic just did
 
 | | Pattern | Use when |
-|---|---|---|
+| --- | --- | --- |
 | **A** | **Broken invariant** *(default)* | The topic taught a rule; the next topic exists because the rule has a boundary |
 | **B** | **Unpaid bill** | The topic handed over a capability that looked free. Give the bill's existence and units, never its structure |
 | **C** | **Scale threshold** | Correct at today's numbers, breaks at a computable multiple. The cliffhanger *is* the arithmetic, with constants from the topic's own numbers |
@@ -816,7 +892,7 @@ fix must not add a new instance.
 ### The ledger's required fields, and how each is maintained
 
 | Key | Maintenance rule |
-|---|---|
+| --- | --- |
 | `domain`, `schema: 1`, `pass: clarity-v1` | fixed |
 | `reading_order_source` | the domain README path; **re-derived every run, never hand-sorted** |
 | `position` | the next topic's index. Bumped in the same commit as the rewrite |
@@ -848,7 +924,7 @@ already uses) so each unit stays under ~25 topics.
 ### The continuity rules
 
 | | Rule | Check, holding only the ledger + topic N |
-|---|---|---|
+| --- | --- | --- |
 | **K1** | **Name the previous loop; do not resolve it.** N's opener names the open loop in one sentence and says **where in this topic it settles**. It does not drag the resolution into the opener — that would displace N's own S2 opener, and the payoff site is usually not H2 #1 | Grep `key_noun_for_K1_grep` in N's opener; confirm the section at `payoff_anchor` actually contains it. Reviewer: the payoff must *answer*, not merely mention the noun |
 | **K2** | **One canonical term per concept per domain.** Where the industry genuinely uses two names, declare it once at first use in the domain and then commit ("partitioning, also called sharding — this domain says partition") | Grep every `banned_variants` entry across N. Do not over-enforce: replica vs node vs instance in AWS content, and latency vs response time in Kleppmann's sense, are real distinctions and erasing them is also a failure |
 | **K3** | **Reference, don't re-teach.** Anything established in topics 1..N-1 gets a one-clause restatement plus a link — never a re-derivation, never a re-glossing, never a fresh analogy for the same concept. Conversely, never assume a term the ledger does not record as established | Grep for a gloss marker within 25 words of a ledger-established term's first use in N |
@@ -871,7 +947,7 @@ different shapes — bare names versus `topics_append` / `claims_established_app
 ledger that looks updated and is not is worse than one that fails loudly.
 
 | Key in your append | Merge behaviour |
-|---|---|
+| --- | --- |
 | `position` | replaces — set it to your topic's position **+ 1** |
 | `open_cliffhanger` | replaces — yours supersedes the one you just settled |
 | `topics` | appends **exactly one** entry, yours. **MANDATORY — see below** |
@@ -1137,6 +1213,12 @@ above; if you find a disagreement, the rule text wins and the checklist is a bug
       over ~8 words sits at its sentence's end; no sentence carrying more payloads than it has
       closures; every 5+ item list is preceded by the question it answers and grouped by the answer,
       with no item parenthetical over 12 words.
+- [ ] **C13:** zero binary contrasts, throat-clearing phrases, colon reveals, kickers, negative
+      listings, banned puffery words, weasel attributions and trailing `-ing` analyses in body
+      prose (each `clarity_report.py` hit read and settled, kept adverbs listed with a reason);
+      em dashes **≤ 4 per 1,000 prose words**; ≤ 1 rhetorical question per H2 and none
+      self-answered; one spelling convention for the whole domain; no inanimate subject doing a
+      human verb; no "we".
 
 **Structure**
 

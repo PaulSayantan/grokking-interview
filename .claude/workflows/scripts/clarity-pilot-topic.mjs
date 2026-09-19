@@ -27,7 +27,9 @@ const SIZENOTE = A.sizeNote ||             // domain-specific 'facts to watch' h
   'Docker image sizes drift with base-image releases, so any stated size needs a pinned tag or a hedge.'
 const SOURCES = A.sources ||               // domain-specific primary sources for the web fact-check
   'Primary sources only: **official Docker docs**, the **OCI image-spec and runtime-spec**, containerd/runc docs and release notes, and Linux kernel docs for namespaces/cgroups/overlayfs. Never a blog, never StackOverflow, never recollection.'
-const LEDGER = ROOT + '/docs/continuity/' + DOMAIN + '.yaml'
+// A domain over ~25 topics is sharded by catalog group: pass `args.ledger` as the shard
+// path (e.g. docs/continuity/system-design.core.yaml); the default is the unsharded file.
+const LEDGER = A.ledger ? ROOT + '/' + A.ledger : ROOT + '/docs/continuity/' + DOMAIN + '.yaml'
 
 const SLUG = A.slug
 const POS = A.position
@@ -94,6 +96,27 @@ const ANTISTALL = [
   '2. **Produce a file within your first few tool calls**, even a rough one, then refine it with Edit. Never plan silently for minutes.',
   '3. **Build long files across MANY small Write/Edit calls** — one section at a time. Each call is a heartbeat.',
   '4. **Keep your structured output SHORT.** Paths, counts, brief findings. Never paste a file into it.',
+].join('\n')
+
+const VOICE = [
+  '# C13 — plain English, no machine tells (this is a hard rule, not a preference)',
+  '',
+  'The user instruction for this wave: *"use proper English writing skills and avoid AI slop while auditing and re-authoring the documentation."* SKILL.md rule **C13** encodes it, folded from two public checklists (stop-slop, no-ai-slop). Write as one competent engineer explaining to another. Concretely:',
+  '',
+  '- **Never** a binary contrast ("it is not X; it is Y", "not just X but Y", "the question isn\'t X, it\'s Y"). State Y. A live misconception goes in a `[!WARNING]` in the reader\'s words and is corrected there — that is the only home for "not X".',
+  '- **Never** throat-clearing or faux insight: "here\'s the thing", "the key insight is", "what most people miss", "at its core", "it is worth noting", "in other words", "put simply". Delete the phrase, keep the sentence.',
+  '- **Never** a colon reveal ("The detail that makes it work: fencing tokens."), a kicker ("That\'s it." "Full stop."), a negative listing ("Not a cache. Not a queue. A log."), or a trailing `-ing` analysis (", highlighting the importance of…"). Write the consequence as a sentence.',
+  '- **Never** these words in prose (code identifiers and product names exempt): delve, foster, leverage, utilize, facilitate, empower, streamline, robust, cutting-edge, paradigm, game-changer, tapestry, realm, beacon, multifaceted, meticulous, intricate, paramount, transformative, elevate, embark, supercharge, harness, ever-evolving, seamless, holistic, pivotal, crucial, vital role, testament to, underscores, showcases. Replace with the fact or the number.',
+  '- Empty adverbs (actually, truly, simply, really, essentially, fundamentally, literally, basically, importantly, crucially, obviously, clearly, interestingly, surprisingly, notably) go unless the sentence changes meaning without them; list every one you keep, with the reason.',
+  '- **Em dashes: at most 4 per 1,000 prose words** (the base file runs about 12). Use commas, periods and parentheses. A dash may stay only where it closes a payload and a comma would be ambiguous.',
+  '- **At most one rhetorical question per H2**, never self-answered in the next sentence. A question the reader should sit with belongs in prompts.yaml.',
+  '- Vary sentence length; no three consecutive sentences of the same length; no paragraph ending on an aphorism or a punchy fragment. End on the last concrete point.',
+  '- Active voice with the actor named. An inanimate subject may take a mechanical verb ("the leader replicates") and never a human one ("the design decides", "the trade-off emerges"). Address the reader as "you"; never "we".',
+  '- American spelling throughout (this domain is American: optimize, behavior, serialize).',
+  '',
+  'C13 never licenses shortening sentences for their own sake, removing a hedge (C9 owns hedges), or deleting a [!WARNING] that states a misconception before correcting it. A colon after a bolded term introducing its definition is a C2 gloss, not a reveal.',
+  '',
+  '`python3 scripts/clarity_report.py --file <path>` reports every `c13_*` count and FLAGS em dashes above 4/1k. Run it on your output before you finish and fix what it finds; the verifier runs it too.',
 ].join('\n')
 
 // ---------------------------------------------------------------- 1. brief
@@ -163,7 +186,7 @@ phase('Write')
 
 const written = await agent(
   [
-    WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL,
+    WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE,
     '',
     '# YOUR TASK: rewrite ' + DOMAIN + ' topic ' + POS + ' of ' + COUNT + ' — `' + SLUG + '`',
     '',
@@ -185,6 +208,7 @@ const written = await agent(
     '',
     '- **Zero information loss.** Every anchor in the brief must still support the MCQs listed against it.',
     '- **Zero dumbing down.** Every expert claim, edge case and number stays.',
+    '- **C13 — plain English, no machine tells.** Every ban in the VOICE block above is binding. Before you finish, run `python3 scripts/clarity_report.py --file ' + OUT + '/concepts.md` and bring `c13_em_dashes_per_1k` under 4, every `c13_*` ban count to zero or to a settled hit you can defend, and list kept adverbs with reasons in audit.md.',
     '- **The REGISTER SWAP is the binding gate.** Read each section first paragraph and its last back to back; if a reader could tell which is which from vocabulary and clause depth alone, the deep tier failed. Apply it to yourself before finishing. Sample THREE paragraphs per section, not two — A the opener, B the deep beat FIRST body paragraph, C its last — and fail if EITHER pair is distinguishable. A previous writer scored itself 11/11 PASS while the two densest paragraphs in the file sat in B, unmeasured.',
     '- **C12 — the closure ladder, and it is the reason this pass exists.** Enumerate the closure set (each H2 first body line, each section exit sentence problem, every KEY-TAKEAWAY and WARNING assertion, the opener question, and every prompt expected answer). For each, ask "why?" up to three times. Every step must be closed BY THIS FILE, or terminate in one of exactly three floors: a claim the ledger records as already established, an entry on `assumed_prior_knowledge`, or a requirement the file STATES (a bare citation is provenance, not explanation — "per the OCI spec, X" is an unclosed step wearing a citation). Report the table: claim, depth reached, floor. Zero unclosed steps.',
     '- **Prompts are provocation, never carriage.** Delete every prompt and the topic must still teach itself completely. No tier-C `success_criterion` may carry the definition, magnitude or condition of anything the prose uses as a REASON. No caveat, boundary or number may exist only in prompts.yaml. Same test for the cliffhanger: it withholds the NEXT topic payoff, never a link in this topic own chain.',
@@ -231,7 +255,7 @@ const [verify, factcheck] = await parallel([
   () =>
     agent(
       [
-        WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL,
+        WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE,
         '',
         '# YOUR TASK: adversarially verify this rewrite. You did not write it.',
         '',
@@ -250,6 +274,7 @@ const [verify, factcheck] = await parallel([
         '8. **prompts.yaml.** Parse it. Kinds/tiers/caps, one prompt per anchor, every ref and answer_in resolves, payoff resolves in the genuine next topic and that topic really contains it. Cliffhanger form limits, with measured figures.',
         '9. **Continuity.** Canonical terms honoured? Running example reused rather than duplicated? Does ledger-append accurately describe the file?',
         '10. **Bloat.** Growth carrying information, or just chattier? Quote any padding.',
+        '11. **C13 — machine tells (binding).** Run `python3 scripts/clarity_report.py --file ' + OUT + '/concepts.md` and read every `c13_*` hit yourself: binary contrasts, throat-clearing, colon reveals, kickers, negative listings, banned words, weasel attributions, trailing -ing, em dashes over 4/1k, more than one rhetorical question in an H2, three same-length sentences in a row, paragraphs ending on an aphorism, inanimate subjects doing human verbs, "we", British spellings. Quote each with its line. A writer that does not see its own tics is exactly why you are here.',
         '',
         'Scratch to ' + OUT + '/verify-notes.md. Structured output compact.',
         '',
@@ -342,7 +367,7 @@ phase('Repair')
 
 const repair = await agent(
   [
-    WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL,
+    WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE,
     '',
     '# YOUR TASK: apply the verified findings and write the final files',
     '',
@@ -356,6 +381,7 @@ const repair = await agent(
     '- **Every blocker and high finding must be fixed or explicitly rejected with a stated reason.**',
     '- **Every WRONG or IMPRECISE fact-check verdict must be applied** using the correction given. For UNVERIFIABLE, keep or restore the hedge.',
     '- A fix must not undo the clarity gain. If it makes a passage dense again, find a third phrasing that is both true and plain.',
+    '- A fix must not reintroduce a C13 tell. After editing, run `python3 scripts/clarity_report.py --file ' + OUT + '/final-concepts.md`; the em-dash figure must stay under 4/1k and every `c13_*` ban count must be zero or settled in repair-log.md.',
     '- Re-verify after editing: H2 byte-identical, prompts.yaml parses, every anchor resolves, payoff resolves in the next topic.',
     '- **Do NOT stage into topics/.** The orchestrator runs gates and commits.',
     '',
