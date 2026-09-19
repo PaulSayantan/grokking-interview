@@ -184,8 +184,11 @@ log('Brief ' + (A.skipBrief ? 'REUSED from disk' : 'done') + ' for ' + SLUG + (b
 
 phase('Write')
 
-const written = await agent(
-  [
+// The writer returned an EMPTY response (0 output tokens, no tool call, stopReason
+// 'stop') on two consecutive runs of system-design topic 1, both at effort 'xhigh' with a
+// ~13.5K-char prompt; the brief, verifier and fact-checker never did. So: 'high', and one
+// retry on a null result before the loop is allowed to fall through to verify.
+const WRITER_PROMPT = [
     WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE,
     '',
     '# YOUR TASK: rewrite ' + DOMAIN + ' topic ' + POS + ' of ' + COUNT + ' — `' + SLUG + '`',
@@ -194,6 +197,8 @@ const written = await agent(
     '1. ' + SKILL + ' — the authoritative standard. Read it fully. Open a file under ' + DIR + '/references/ ONLY when you want a concrete example of a rule; the rules themselves are all in SKILL.md.',
     '2. ' + OUT + '/brief.md — your brief. It already carries the ledger, the MCQ anchors, the terms, the defects and the cliffhanger seam. **Trust it. Do not re-read the ledger or questions.yaml.**',
     '3. ' + FILE + ' — the file you are rewriting.',
+    '',
+    'If ' + OUT + '/factcheck-notes.md exists from an earlier attempt, read it too: it carries a re-derived arithmetic table and primary-source verdicts on the ORIGINAL, so you inherit settled numbers instead of re-checking them.',
     '',
     'This is a WHOLE-FILE rewrite. Every `## H2` stays byte-identical; everything between them is yours.',
     '',
@@ -216,11 +221,12 @@ const written = await agent(
     '- Fix the known defects listed in your brief.',
     '- **Verify, and report real output:** H2 text unchanged (read_headings); prompts.yaml parses; every prompt ref and in-file answer_in resolves; the cliffhanger payoff anchor resolves in the next topic.',
     '- **Do NOT stage anything into topics/.** The orchestrator runs the gates and owns what lands. Leave your work in ' + OUT + '.',
-  ].join('\n'),
-  {
+  ].join('\n')
+
+const WRITER_OPTS = {
     label: 'write:' + SLUG,
     phase: 'Write',
-    effort: 'xhigh',
+    effort: 'high',
     schema: {
       type: 'object',
       properties: {
@@ -240,8 +246,17 @@ const written = await agent(
       },
       required: ['files_written', 'h2_verification', 'word_delta', 'register_swap', 'closure_ladder', 'punt_hits', 'prompts_subordinate', 'added_claims_count', 'cliffhanger', 'prompts_summary'],
     },
-  }
-)
+}
+
+let written = await agent(WRITER_PROMPT, WRITER_OPTS)
+if (written === null) {
+  log('Writer returned nothing for ' + SLUG + '; retrying once')
+  written = await agent(WRITER_PROMPT, { ...WRITER_OPTS, label: 'write-retry:' + SLUG })
+}
+if (written === null) {
+  log('Writer failed twice for ' + SLUG + '; stopping before verify so no agent reviews an absent file')
+  return { slug: SLUG, position: POS, brief, written: null, verify: null, factcheck: null, repair: null, failed: 'writer' }
+}
 
 log('Writer done for ' + SLUG)
 
