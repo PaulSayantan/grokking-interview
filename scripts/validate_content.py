@@ -305,6 +305,15 @@ def validate_file(path: Path, seen_ids: dict[str, Path]) -> tuple[list[str], lis
             norm = [str(o).strip() for o in options]
             if any(o == "" for o in norm):
                 errors.append(f"{loc}: has a blank/empty option")
+            # Optional `rationales`: one short "why this option is right/wrong" per
+            # option, parallel to `options`. The site shows it on the back of a flipped
+            # option card; when absent the shared `explanation` is used instead.
+            if "rationales" in q:
+                rats = q.get("rationales")
+                if not isinstance(rats, list) or len(rats) != n:
+                    errors.append(f"{loc}: 'rationales' must be a list with exactly {n} entries (one per option)")
+                elif any(not str(r or "").strip() for r in rats):
+                    errors.append(f"{loc}: 'rationales' has a blank entry")
             nonblank = [o for o in norm if o != ""]
             if len(set(nonblank)) != len(nonblank):
                 errors.append(f"{loc}: has duplicate options")
@@ -631,7 +640,7 @@ def validate_prompts(
         if not str(body or "").strip():
             errors.append(f"{loc}: 'prompt' is missing or blank")
         else:
-            n = count_words(body)
+            n = count_words(str(body))
             if n > PROMPT_WORD_CAP:
                 warnings.append(f"{loc}: prompt is {n} words (cap {PROMPT_WORD_CAP})")
 

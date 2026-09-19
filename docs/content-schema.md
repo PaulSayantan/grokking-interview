@@ -39,7 +39,7 @@ Use GitHub-alert-style blockquotes for emphasis. EXACTLY four case-sensitive
 types are recognized; the marker must be the blockquote's first line:
 
 | Marker | Rendered as |
-|---|---|
+| --- | --- |
 | `> [!TIP]` | Tip (teal) |
 | `> [!WARNING]` | Warning (amber) |
 | `> [!INTERVIEW]` | Interview (violet) |
@@ -87,16 +87,17 @@ questions:
 ### Field rules
 
 | Field | Required | Notes |
-|---|---|---|
+| --- | --- | --- |
 | `id` | yes | Unique **within its domain**. Format `<topic-slug>-<3-digit-seq>`. (Two different domains may reuse a topic-slug — e.g. `spring-boot` and `spring-core` both have `configuration-profiles-properties` — so ids collide across domains but not within one; the domain folder disambiguates.) |
 | `difficulty` | yes | One of `beginner`, `intermediate`, `advanced`, `expert`. `expert` = deep internals, tricky edge cases, and senior/staff-level scenario questions. |
 | `type` | no | `single` (default) or `multi`. Omit for ordinary single-answer questions. See **Question types** below. |
 | `tags` | no | Lowercase kebab tokens; used for cross-topic filtering. |
-| `question` | yes | The prompt. Multi-line ok (use `|`). |
+| `question` | yes | The prompt. Multi-line ok (use ` | `). |
 | `options` | yes | 3–5 options. For `single`: exactly one correct. For `multi`: ≥1 correct **and** ≥1 incorrect (never all-correct). |
 | `answer` | yes (single only) | 0-based index of the correct option. Present on `single` questions only. |
 | `answers` | yes (multi only) | List of 0-based indices of the correct options (≥1, and fewer than the option count). Present on `multi` questions only; replaces `answer`. |
 | `explanation` | yes | Why the answer is correct; teach, don't just assert. |
+| `rationales` | no | List parallel to `options` (same length): one sentence per option saying why THAT option is right or wrong. The web quiz shows it on the back of the flipped option card; when absent, wrong cards fall back to `explanation`. |
 | `ref` | no | `concepts.md#anchor` deep-link for "Learn more". |
 
 ### Question types (`single` vs `multi`)
@@ -194,7 +195,7 @@ cliffhanger:
 ### Top-level fields
 
 | Field | Required | Type | Notes |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `topic` | yes | string | Human-readable title; matches `concepts.md`'s `# H1`. |
 | `domain` | yes | string | Must equal the domain folder name. |
 | `topic_slug` | yes | string | Must equal the topic folder name. |
@@ -209,7 +210,7 @@ Unknown top-level keys are ignored by the renderer and reported as a warning.
 ### `prompts[]` fields
 
 | Field | Required | Type | Notes |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | yes | string | Unique **within its domain** (same convention as question ids, and a separate namespace from them). Format `<topic-slug>-p<3-digit-seq>`. It is the reveal-state key, so it must never be reused or renumbered. |
 | `ref` | yes | string | `concepts.md#<anchor>`, resolving in **this** topic. The prompt renders after that section. **At most one prompt per anchor.** |
 | `kind` | yes | enum | One of the five below. No others. |
@@ -229,7 +230,7 @@ appear in one pre-standard sidecar written before this contract existed — thos
 **The four closure tiers**
 
 | Tier | Means | `answer_in` |
-|---|---|---|
+| --- | --- | --- |
 | `A` | answered later in this same file | required, an **in-file** pointer |
 | `B` | answered in another topic | required, a **cross-topic** pointer |
 | `C` | answered in a primary source | `external`, plus `search_hint` and a mandatory `success_criterion` |
@@ -246,7 +247,7 @@ topic that established the term. So `answer_in`, `resolves.anchor` and `cliffhan
 accept these forms, **and only these**:
 
 | Form | Means | Used by |
-|---|---|---|
+| --- | --- | --- |
 | `concepts.md#<anchor>` | this topic's own `concepts.md` | `ref` (only form), `resolves.anchor`, tier-A `answer_in` |
 | `<domain>/<slug>#<anchor>` | another topic's `concepts.md` — any domain | tier-B `answer_in`, a finale payoff |
 | `/study/<domain>/<slug>#<anchor>` | the same thing, spelled as the site URL | accepted, equivalent |
@@ -266,7 +267,7 @@ topic, so a relative anchor is an error there and a finale must name its destina
 ### `cliffhanger` fields
 
 | Field | Required | Type | Notes |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `hook` | yes | string | 80–140 words of **prose**, excluding any code artifact; no prose sentence over 25 words; ≤1 em-dash; no exclamation marks; no trailer language. Must not name the next topic's title or link to it. |
 | `teaser_questions` | no | list of strings | 1–3. More is a warning. |
 | `payoff.anchor` | yes | string | Where the loop is paid off (forms above). |
@@ -365,7 +366,7 @@ new headings pass, but a **renamed, re-levelled or deleted** heading fails, beca
 For the prompts sidecar specifically, the split is:
 
 | Hard error | Warning |
-|---|---|
+| --- | --- |
 | YAML does not parse; missing required field; `domain`/`topic_slug` disagree with the folder | Unknown key; `id` not matching `<topic-slug>-pNNN` |
 | Duplicate prompt `id` in the domain; missing `id` | Prompt body over 35 words |
 | `kind` or `tier` outside its set; tier C with no `success_criterion`; tier D with no `answer_shape` | Tier C with no `search_hint`; a tier whose `answer_in` form disagrees with the tier but still resolves |

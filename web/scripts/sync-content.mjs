@@ -22,7 +22,14 @@
  * own header, so we strip the first "# ..." line to avoid a duplicate H1. Documented
  * in CONTRACT.md.
  */
-import { readFile, writeFile, mkdir, rm, readdir, stat } from "node:fs/promises";
+import {
+  readFile,
+  writeFile,
+  mkdir,
+  rm,
+  readdir,
+  stat,
+} from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,7 +86,28 @@ const ASTRO_DATA_STORES = [
 // --- Domain configuration -------------------------------------------------
 
 /** Authored domains render as browsable cards; order here drives display order. */
-const AUTHORED_DOMAINS = ["system-design", "spring-boot", "spring-core", "java-jvm", "rest-api-design", "networking", "security", "messaging-databases", "testing", "observability", "devops-cicd", "docker", "kubernetes", "interview-craft", "dsa-coding", "lld-and-ood", "reliability-ops", "hibernate-jpa", "grpc", "system-design-case-studies"];
+const AUTHORED_DOMAINS = [
+  "system-design",
+  "spring-boot",
+  "spring-core",
+  "java-jvm",
+  "rest-api-design",
+  "networking",
+  "security",
+  "messaging-databases",
+  "testing",
+  "observability",
+  "devops-cicd",
+  "docker",
+  "kubernetes",
+  "interview-craft",
+  "dsa-coding",
+  "lld-and-ood",
+  "reliability-ops",
+  "hibernate-jpa",
+  "grpc",
+  "system-design-case-studies",
+];
 
 /** Not-yet-authored domains -> "Coming soon" cards. Titles from topics/<d>/README.md. */
 const COMING_SOON_DOMAINS = [];
@@ -225,7 +253,9 @@ function pointerHref(value, domain, slug) {
   if (!text || text === "external") return null;
   const own = text.match(/^concepts\.md#(.+)$/);
   if (own) return studyHref(domain, slug, own[1]);
-  const other = text.match(/^\/?(?:study\/)?([a-z0-9][a-z0-9-]*)\/([a-z0-9][a-z0-9-]*)#(.+)$/);
+  const other = text.match(
+    /^\/?(?:study\/)?([a-z0-9][a-z0-9-]*)\/([a-z0-9][a-z0-9-]*)#(.+)$/,
+  );
   if (other) return studyHref(other[1], other[2], other[3]);
   return null;
 }
@@ -258,7 +288,8 @@ function buildPrompts(raw, domain, slug, next) {
         out.answer_in = String(p.answer_in).trim();
         out.answerHref = pointerHref(p.answer_in, domain, slug);
       }
-      if (p.success_criterion) out.success_criterion = String(p.success_criterion).trim();
+      if (p.success_criterion)
+        out.success_criterion = String(p.success_criterion).trim();
       if (p.answer_shape) out.answer_shape = String(p.answer_shape).trim();
       if (p.search_hint) out.search_hint = String(p.search_hint).trim();
       return out;
@@ -285,11 +316,19 @@ function buildPrompts(raw, domain, slug, next) {
       : pointerHref(anchor, domain, slug);
     payload.cliffhanger = {
       hook: String(c.hook).trim(),
-      teaser_questions: (Array.isArray(c.teaser_questions) ? c.teaser_questions : []).map((q) =>
-        String(q).trim(),
-      ),
+      teaser_questions: (Array.isArray(c.teaser_questions)
+        ? c.teaser_questions
+        : []
+      ).map((q) => String(q).trim()),
       payoff: { anchor, claim: String(c.payoff?.claim ?? "").trim() },
-      nextTopic: next ? { domain, slug: next.slug, title: next.title, href: studyHref(domain, next.slug) } : null,
+      nextTopic: next
+        ? {
+            domain,
+            slug: next.slug,
+            title: next.title,
+            href: studyHref(domain, next.slug),
+          }
+        : null,
       payoffHref,
     };
   }
@@ -300,7 +339,10 @@ function buildPrompts(raw, domain, slug, next) {
  *  Drops explanation + tags (heavy / unused during the quiz); KEEPS difficulty
  *  so the client-side difficulty filter can work without the full pool. */
 function slimQuestion(q) {
-  const { explanation, tags, ...rest } = q;
+  const rest = { ...q };
+  delete rest.explanation;
+  delete rest.tags;
+  delete rest.rationales;
   return rest;
 }
 
@@ -348,7 +390,15 @@ const SD_GROUP_LABELS = {
   cdp: "AWS Cloud Design Patterns",
 };
 // Display order for system-design groups.
-const SD_GROUP_ORDER = ["core", "advanced", "patterns", "architecture", "ccp", "aws", "cdp"];
+const SD_GROUP_ORDER = [
+  "core",
+  "advanced",
+  "patterns",
+  "architecture",
+  "ccp",
+  "aws",
+  "cdp",
+];
 
 /**
  * `"<domain>/<slug>" -> { "<ref>": count }`, filled as each subtopic is processed and
@@ -420,6 +470,7 @@ async function processAuthoredDomain(domainSlug) {
         options: q.options,
         ...(isMulti ? { answers: q.answers } : { answer: q.answer }),
         explanation: q.explanation,
+        ...(Array.isArray(q.rationales) ? { rationales: q.rationales } : {}),
         ...(q.ref ? { ref: q.ref } : {}),
         domain: domainSlug,
         topic_slug: slug,
@@ -477,7 +528,11 @@ async function processAuthoredDomain(domainSlug) {
 
     // --- Register subtopic in its group ---
     if (!groupMap.has(groupKey)) {
-      groupMap.set(groupKey, { key: groupKey, label: groupLabel, subtopics: [] });
+      groupMap.set(groupKey, {
+        key: groupKey,
+        label: groupLabel,
+        subtopics: [],
+      });
     }
     groupMap.get(groupKey).subtopics.push({
       slug,
@@ -500,8 +555,14 @@ async function processAuthoredDomain(domainSlug) {
   }
 
   // --- Write per-domain explanations map (id -> explanation) ---
+  // A question with per-option `rationales` ships them alongside as `<id>:r`
+  // (an array parallel to `options`) so the quiz can flip each option card to its
+  // own reason without a second fetch. Keys with ":" can never collide with ids.
   const explanations = {};
-  for (const q of domainQuestions) explanations[q.id] = q.explanation;
+  for (const q of domainQuestions) {
+    explanations[q.id] = q.explanation;
+    if (Array.isArray(q.rationales)) explanations[`${q.id}:r`] = q.rationales;
+  }
   await writeFile(
     path.join(domQDir, "_explanations.json"),
     JSON.stringify(explanations),
@@ -554,7 +615,9 @@ async function processAuthoredDomain(domainSlug) {
     const prompts = buildPrompts(rec.prompts, domainSlug, rec.slug, next);
     if (prompts) promptedTopics++;
 
-    const strippedBody = stripLeadingH1(await readFile(rec.conceptsPath, "utf8"));
+    const strippedBody = stripLeadingH1(
+      await readFile(rec.conceptsPath, "utf8"),
+    );
     const fm = [
       "---",
       `title: ${yamlStr(rec.title)}`,
@@ -568,7 +631,11 @@ async function processAuthoredDomain(domainSlug) {
       "---",
       "",
     ].join("\n");
-    await writeFile(path.join(outConceptsDir, `${rec.slug}.md`), fm + strippedBody, "utf8");
+    await writeFile(
+      path.join(outConceptsDir, `${rec.slug}.md`),
+      fm + strippedBody,
+      "utf8",
+    );
   }
 
   const subtopicCount = groups.reduce((n, g) => n + g.subtopics.length, 0);
@@ -612,7 +679,8 @@ async function main() {
   await mkdir(CONCEPTS_OUT, { recursive: true });
 
   const domains = [];
-  for (const d of AUTHORED_DOMAINS) domains.push(await processAuthoredDomain(d));
+  for (const d of AUTHORED_DOMAINS)
+    domains.push(await processAuthoredDomain(d));
   for (const d of COMING_SOON_DOMAINS)
     domains.push(await processComingSoonDomain(d));
 
