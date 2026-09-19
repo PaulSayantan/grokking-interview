@@ -56,18 +56,23 @@ describe("the markdown pipeline matches §1", () => {
   /** The `rehypePlugins: [ … ]` array, brace-matched rather than regexed. */
   const rehypeArray = (() => {
     const at = config.indexOf("rehypePlugins:");
-    expect(at, "astro.config.mjs must configure rehypePlugins").toBeGreaterThan(-1);
+    expect(at, "astro.config.mjs must configure rehypePlugins").toBeGreaterThan(
+      -1,
+    );
     const open = config.indexOf("[", at);
     let depth = 0;
     for (let i = open; i < config.length; i++) {
       if (config[i] === "[") depth++;
-      else if (config[i] === "]" && --depth === 0) return config.slice(open + 1, i);
+      else if (config[i] === "]" && --depth === 0)
+        return config.slice(open + 1, i);
     }
     throw new Error("unterminated rehypePlugins array");
   })();
 
   it("registers the GRAFT 2 plate pass at all", () => {
-    expect(config).toMatch(/import\s+rehypePlates\s+from\s+"\.\/plugins\/rehype-plates\.mjs"/);
+    expect(config).toMatch(
+      /import\s+rehypePlates\s+from\s+"\.\/plugins\/rehype-plates\.mjs"/,
+    );
     expect(rehypeArray).toContain("rehypePlates");
   });
 
@@ -82,15 +87,20 @@ describe("the markdown pipeline matches §1", () => {
   });
 
   it("documents every plugin file it loads, and loads every file in plugins/", () => {
-    const imported = [...config.matchAll(/from\s+"\.\/plugins\/([\w-]+\.mjs)"/g)].map(
-      (m) => m[1],
-    );
-    const onDisk = readdirSync(fileURLToPath(new URL("../../plugins", import.meta.url)))
+    const imported = [
+      ...config.matchAll(/from\s+"\.\/plugins\/([\w-]+\.mjs)"/g),
+    ].map((m) => m[1]);
+    const onDisk = readdirSync(
+      fileURLToPath(new URL("../../plugins", import.meta.url)),
+    )
       .filter((f) => f.endsWith(".mjs"))
       .sort();
     expect(imported.sort()).toEqual(onDisk);
     for (const file of onDisk) {
-      expect(doc, `${file} is registered but undocumented in CONTRACT.md`).toContain(file);
+      expect(
+        doc,
+        `${file} is registered but undocumented in CONTRACT.md`,
+      ).toContain(file);
     }
   });
 });
@@ -120,7 +130,9 @@ describe("the values §13 quotes are the values the code ships", () => {
   });
 
   it("the study page's header offset is the number §13.5 prints", () => {
-    expect(doc).toContain(`--st-header-h: ${decl(pages.study, "--st-header-h")}`);
+    expect(doc).toContain(
+      `--st-header-h: ${decl(pages.study, "--st-header-h")}`,
+    );
   });
 
   it("GRAFT 1's raised body clamp is quoted verbatim", () => {
@@ -141,9 +153,9 @@ describe("the values §13 quotes are the values the code ships", () => {
   });
 
   it("the 3:1 state token's two hexes are quoted, both themes", () => {
-    const hexes = [...foundation.matchAll(/--atl-node-ring:\s*(#[0-9a-f]{6})/gi)].map(
-      (m) => m[1],
-    );
+    const hexes = [
+      ...foundation.matchAll(/--atl-node-ring:\s*(#[0-9a-f]{6})/gi),
+    ].map((m) => m[1]);
     expect(hexes.length, "one value per theme").toBe(2);
     for (const h of hexes) expect(doc, `${h} not in §13 rule 10`).toContain(h);
   });
@@ -175,7 +187,9 @@ describe("the values §13 quotes are the values the code ships", () => {
     // matching that test's notion of "verbatim", not a stricter one.
     const globalCss = read("../styles/global.css").replace(/\s+/g, " ");
     expect(globalCss).toContain(list);
-    expect(doc, "§13.1 must keep quoting the frozen list verbatim").toContain(list);
+    expect(doc, "§13.1 must keep quoting the frozen list verbatim").toContain(
+      list,
+    );
     expect(list.split(",").length).toBe(2);
     // The figure wrapper is a SEPARATE rule; the doc names it as such.
     expect(foundation).toContain(".atl .prose > figure.atl-plate");
@@ -218,8 +232,12 @@ describe("GRAFT 3's withdrawal in §13.1 is the withdrawal the pages ship", () =
   });
 
   it("no §13.1 binding table survives, and no doc row promises a key", () => {
-    const rows = [...contractRaw.matchAll(/^\| `\/(study|topic|domain)\/\*` \|/gm)];
-    expect(rows.length, "the withdrawn binding table is still in the doc").toBe(0);
+    const rows = [
+      ...contractRaw.matchAll(/^\| `\/(study|topic|domain)\/\*` \|/gm),
+    ];
+    expect(rows.length, "the withdrawn binding table is still in the doc").toBe(
+      0,
+    );
     expect(doc).not.toContain("__atlDomainKeys");
     expect(doc).not.toContain("__atlTopicKeys");
     expect(doc).not.toContain("__atlStudyKeys");
@@ -232,11 +250,15 @@ describe("GRAFT 3's withdrawal in §13.1 is the withdrawal the pages ship", () =
       expect(src, `${surface} re-added the handler`).not.toMatch(
         /\bonRouteKey\b|\bannounceRouteKeys\b/,
       );
-      expect(src, `${surface} re-added the once-only flag`).not.toMatch(/__atl\w*Keys/);
+      expect(src, `${surface} re-added the once-only flag`).not.toMatch(
+        /__atl\w*Keys/,
+      );
       expect(src, `${surface} binds a document-level keydown`).not.toMatch(
         /document\.addEventListener\(\s*["']keydown["']/,
       );
-      expect(src, `${surface} claims a keyboard shortcut`).not.toContain("aria-keyshortcuts");
+      expect(src, `${surface} claims a keyboard shortcut`).not.toContain(
+        "aria-keyshortcuts",
+      );
       expect(src, `${surface} still prints a keycap`).not.toMatch(/<kbd\b/);
     }
   });
@@ -263,15 +285,32 @@ describe("the gates themselves (§13.6)", () => {
   const marketing: string = pkg.scripts["check:marketing"];
 
   it("check:marketing still asserts global.css has not moved", () => {
-    expect(marketing).toContain("git diff --quiet HEAD -- src/styles/global.css");
+    expect(marketing).toContain(
+      "git diff --quiet HEAD -- src/styles/global.css",
+    );
   });
 
-  it("still bans every token §12 says it bans, in both marketing pages", () => {
-    const sentence = doc.slice(doc.indexOf("if any of"), doc.indexOf("reappears in either"));
+  it("still greps every transform token §12's location rule names, in both marketing pages", () => {
+    const sentence = doc.slice(
+      doc.indexOf("if any of"),
+      doc.indexOf("reappears in either"),
+    );
     const banned = [...sentence.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
-    expect(banned.length, "§12's guard paragraph must list the tokens").toBeGreaterThan(5);
+    // Since §14 (2026-09-19) this is a LOCATION rule, not a ban: the five CSS
+    // transform tokens must live in depth.css, so the grep still lists all five.
+    expect(
+      banned,
+      "§12's guard paragraph must list the five transform tokens",
+    ).toEqual([
+      "rotate",
+      "perspective(",
+      "translateZ",
+      "matrix3d",
+      "preserve-3d",
+    ]);
     const unescaped = marketing.replace(/\\/g, "");
-    for (const token of banned) expect(unescaped, `${token} no longer banned`).toContain(token);
+    for (const token of banned)
+      expect(unescaped, `${token} no longer banned`).toContain(token);
     for (const page of ["src/pages/index.astro", "src/pages/catalog.astro"]) {
       expect(marketing).toContain(page);
     }
@@ -291,7 +330,8 @@ describe("CONTRACT.md keeps up with the code", () => {
       .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
       .map((f) => f.replace(/\.ts$/, ""));
     for (const mod of mods) {
-      const named = doc.includes(`\`${mod}.ts\``) || doc.includes(`@lib/${mod}`);
+      const named =
+        doc.includes(`\`${mod}.ts\``) || doc.includes(`@lib/${mod}`);
       expect(named, `src/lib/${mod}.ts is undocumented (see §5)`).toBe(true);
     }
   });

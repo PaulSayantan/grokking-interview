@@ -1,0 +1,422 @@
+/* ------------------------------------------------------------------- */
+/* DEPTH — the site's 3D layer (CONTRACT.md §14).                        */
+/*                                                                       */
+/* Every rule here is compositor-only (transform / opacity / shadow).    */
+/* Every MOTION is gated behind prefers-reduced-motion: no-preference    */
+/* and has a fully readable static resting state declared OUTSIDE the    */
+/* gate. Pointer tilt is additionally gated behind (hover) and (pointer: */
+/* fine) so a touch device never gets a stuck tilt.                      */
+/*                                                                       */
+/* Primitives:                                                           */
+/*   .d3-scene       perspective container (shared vanishing point)      */
+/*   .d3-tilt        pointer-follow tilt; JS writes --d3-rx/--d3-ry/--d3-gx/--d3-gy */
+/*   .d3-flip        two-face card; [data-flipped="1"] shows the back     */
+/*   .d3-lift        hover: rise out of the page (translateZ + shadow)    */
+/*   .d3-stack       fanned card stack (hero); children carry --i         */
+/*   .d3-shelf       depth-as-progress rows; children carry --d3-depth 0..1 */
+/*   .d3-enter       one-shot rotateX entrance on mount                   */
+/* ------------------------------------------------------------------- */
+
+:root {
+  --d3-persp: 1100px;
+  --d3-max-rot: 9deg;
+  --d3-lift: 14px;
+  --d3-dur: 520ms;
+  --d3-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Ambient + contact shadow for a lifted object. Theme-aware via --shadow-*. */
+  --d3-shadow-rest: var(--shadow-1);
+  --d3-shadow-lift: var(--shadow-3);
+  /* Glare highlight for tilted cards. */
+  --d3-glare: rgb(255 255 255 / 0.09);
+}
+[data-theme="light"] {
+  --d3-glare: rgb(255 255 255 / 0.55);
+}
+
+/* ---- Scene -------------------------------------------------------- */
+.d3-scene {
+  perspective: var(--d3-persp);
+  perspective-origin: 50% 40%;
+}
+
+/* ---- Pointer tilt ------------------------------------------------- */
+.d3-tilt {
+  --d3-rx: 0deg;
+  --d3-ry: 0deg;
+  --d3-gx: 50%;
+  --d3-gy: 50%;
+  --d3-z: 0px;
+  position: relative;
+  transform-style: preserve-3d;
+  box-shadow: var(--d3-shadow-rest);
+}
+/* Glare sits ABOVE the content but never intercepts the pointer. */
+.d3-tilt::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    circle at var(--d3-gx) var(--d3-gy),
+    var(--d3-glare),
+    transparent 60%
+  );
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (
+    pointer: fine
+  ) {
+  .d3-tilt {
+    transition:
+      transform var(--d3-dur) var(--d3-ease),
+      box-shadow var(--d3-dur) var(--d3-ease);
+    transform: perspective(var(--d3-persp)) rotateX(var(--d3-rx))
+      rotateY(var(--d3-ry)) translateZ(var(--d3-z));
+  }
+  .d3-tilt::after {
+    transition: opacity var(--d3-dur) var(--d3-ease);
+  }
+  .d3-tilt[data-tilting="1"] {
+    /* Follow the pointer with no easing lag; ease only on release. */
+    transition: box-shadow var(--d3-dur) var(--d3-ease);
+    --d3-z: var(--d3-lift);
+    box-shadow: var(--d3-shadow-lift);
+    will-change: transform;
+  }
+  .d3-tilt[data-tilting="1"]::after {
+    opacity: 1;
+  }
+  /* The tilt owns `transform`; kill the flat hover lift from .card. */
+  .d3-tilt.card-interactive:hover,
+  a.card.d3-tilt:hover {
+    transform: perspective(var(--d3-persp)) rotateX(var(--d3-rx))
+      rotateY(var(--d3-ry)) translateZ(var(--d3-z));
+  }
+}
+
+/* ---- Lift (hover only; no pointer tracking) ----------------------- */
+.d3-lift {
+  box-shadow: var(--d3-shadow-rest);
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .d3-lift {
+    transition:
+      transform var(--d3-dur) var(--d3-ease),
+      box-shadow var(--d3-dur) var(--d3-ease);
+  }
+  .d3-lift:hover,
+  .d3-lift:focus-within {
+    transform: perspective(var(--d3-persp)) translateZ(var(--d3-lift))
+      rotateX(1.5deg);
+    box-shadow: var(--d3-shadow-lift);
+  }
+}
+
+/* ---- Flip card ---------------------------------------------------- */
+/* Structure:
+     <div class="d3-flip" data-flipped="0">
+       <div class="d3-flip__inner">
+         <div class="d3-flip__face d3-flip__front">…</div>
+         <div class="d3-flip__face d3-flip__back" aria-hidden="true" inert>…</div>
+       </div>
+     </div>
+   Both faces share ONE grid cell, so the card is as tall as its taller face
+   and flipping never shifts layout. The hidden face is `inert` + aria-hidden
+   so it is out of the tab order and the accessibility tree. */
+.d3-flip {
+  perspective: var(--d3-persp);
+}
+.d3-flip__inner {
+  display: grid;
+  transform-style: preserve-3d;
+  position: relative;
+}
+.d3-flip__face {
+  grid-area: 1 / 1;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  min-width: 0;
+}
+.d3-flip__back {
+  transform: rotateY(180deg);
+}
+/* Resting/reduced-motion state: the flip is an instant face swap. */
+.d3-flip[data-flipped="1"] .d3-flip__front {
+  visibility: hidden;
+}
+.d3-flip:not([data-flipped="1"]) .d3-flip__back {
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .d3-flip__inner {
+    transition: transform var(--d3-dur) var(--d3-ease);
+  }
+  .d3-flip[data-flipped="1"] .d3-flip__inner {
+    transform: rotateY(180deg);
+  }
+  /* With real rotation, backface-visibility does the hiding; keep both faces
+     painted so the turn is visible mid-way. */
+  .d3-flip[data-flipped="1"] .d3-flip__front,
+  .d3-flip:not([data-flipped="1"]) .d3-flip__back {
+    visibility: visible;
+  }
+  /* Text rasterises soft while a layer is mid-rotation; promote only then. */
+  .d3-flip[data-animating="1"] .d3-flip__inner {
+    will-change: transform;
+  }
+}
+/* Horizontal-axis variant (think-prompts turn over like a table card). */
+.d3-flip--x .d3-flip__back {
+  transform: rotateX(180deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .d3-flip--x[data-flipped="1"] .d3-flip__inner {
+    transform: rotateX(180deg);
+  }
+}
+
+/* ---- Fanned stack (hero) ------------------------------------------ */
+/* Children set `--i` (0 = front). Resting state IS the fanned stack: depth
+   comes from static translateZ/translateY offsets, so no motion is needed
+   for the object to read as 3D. Motion (a slow orbit) is gated. */
+.d3-stack {
+  position: relative;
+  transform-style: preserve-3d;
+}
+.d3-stack__card {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  transform: translate3d(
+      calc(var(--i) * 14px),
+      calc(var(--i) * -18px),
+      calc(var(--i) * -48px)
+    )
+    rotateZ(calc(var(--i) * -2deg));
+  z-index: calc(10 - var(--i));
+}
+.d3-stack__card:first-child {
+  position: relative;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .d3-stack {
+    animation: d3-orbit 14s ease-in-out infinite alternate;
+  }
+  .d3-stack:hover {
+    animation-play-state: paused;
+  }
+  .d3-stack__card {
+    transition: transform var(--d3-dur) var(--d3-ease);
+  }
+}
+@keyframes d3-orbit {
+  from {
+    transform: rotateY(-11deg) rotateX(5deg);
+  }
+  to {
+    transform: rotateY(11deg) rotateX(-3deg);
+  }
+}
+
+/* ---- Shelf: depth = progress -------------------------------------- */
+/* Children set `--d3-depth` in 0..1 (1 = fully covered / mastered). Covered
+   rows stand proud of the shelf; unvisited ones recede and lean back. The
+   resting state without motion support is the same static geometry. */
+/* Self-contained perspective per row (see the .prose note above): a shared
+   vanishing point on a 94-row list would slide the far rows sideways. */
+.d3-shelf__row {
+  --d3-depth: 0;
+  transform-style: preserve-3d;
+  transform-origin: 50% 100%;
+  transform: perspective(var(--d3-persp))
+    translateZ(calc(var(--d3-depth) * 22px - 14px))
+    rotateX(calc((1 - var(--d3-depth)) * 4deg));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .d3-shelf__row {
+    transition: transform var(--d3-dur) var(--d3-ease);
+  }
+}
+/* Anyone who prefers reduced motion still gets depth, just no transitions;
+   anyone on a narrow viewport gets a flat list (a 4° lean on a 360px row
+   costs legibility for nothing). */
+@media (max-width: 767px) {
+  .d3-shelf__row {
+    transform: none;
+  }
+}
+
+/* ---- One-shot entrance (mount) ------------------------------------ */
+.d3-enter {
+  transform: none;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .d3-enter {
+    animation: d3-enter var(--d3-dur) var(--d3-ease) both;
+    transform-origin: 50% 100%;
+  }
+}
+@keyframes d3-enter {
+  from {
+    opacity: 0;
+    transform: perspective(var(--d3-persp)) rotateX(-14deg) translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(var(--d3-persp)) rotateX(0) translateY(0);
+  }
+}
+
+/* =================================================================== */
+/* Surface recipes — where the primitives land.                         */
+/* =================================================================== */
+
+/* ---- Study: plates and callouts are physical cards on the page ------- */
+/* The prose column is the scene, so every plate shares one vanishing
+   point. Prose paragraphs never transform. */
+/* NOTE: no `perspective` on `.prose` itself. A vanishing point on a 10,000px
+   column makes a plate 4,000px away TRANSLATE when it should only grow; each
+   plate carries its own `perspective()` so it lifts about its own centre. */
+.atl.study-page .prose > figure.atl-plate,
+.atl.study-page .prose blockquote.callout {
+  box-shadow: var(--d3-shadow-rest);
+  transform-style: preserve-3d;
+}
+/* A lifted plate becomes a composited layer and would paint over the pinned
+   spine (the plate already bleeds to within 8px of it). Keep the spine on top. */
+.atl.study-page .toc-aside {
+  position: relative;
+  z-index: 2;
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .atl.study-page .prose > figure.atl-plate,
+  .atl.study-page .prose blockquote.callout {
+    transition:
+      transform var(--d3-dur) var(--d3-ease),
+      box-shadow var(--d3-dur) var(--d3-ease);
+  }
+  .atl.study-page .prose > figure.atl-plate:hover,
+  .atl.study-page .prose > figure.atl-plate:focus-within,
+  .atl.study-page .prose blockquote.callout:hover {
+    transform: perspective(var(--d3-persp)) translateZ(12px);
+    box-shadow: var(--d3-shadow-lift);
+  }
+}
+
+/* ---- Study: think-prompt row turns over like a face-down card -------- */
+/* The row is `[data-pd-state]` driven by the page script. Locked/armed =
+   face down (the label line). Open = turned to show the questions. The body
+   is display:none until open (global.css), so we animate the OPEN transition
+   only: the questions arrive already rotating up from the table. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-pd="on"] .prose .pd-row[data-pd-state="open"] .pd-body {
+    animation: d3-turn-up var(--d3-dur) var(--d3-ease) both;
+    transform-origin: 50% 0%;
+  }
+}
+@keyframes d3-turn-up {
+  from {
+    opacity: 0;
+    transform: perspective(var(--d3-persp)) rotateX(-70deg);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(var(--d3-persp)) rotateX(0);
+  }
+}
+
+/* ---- Study: the next leg peeks from behind the seam ----------------- */
+/* The onward card sits back in Z at rest and comes forward on hover, so
+   the "next topic is physically behind this one" reading is literal. */
+.atl.study-page .st-onward {
+  transform: perspective(var(--d3-persp)) translateZ(-26px) rotateX(3deg);
+  transform-origin: 50% 100%;
+  box-shadow: var(--d3-shadow-rest);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .atl.study-page .st-onward {
+    transition:
+      transform var(--d3-dur) var(--d3-ease),
+      box-shadow var(--d3-dur) var(--d3-ease);
+  }
+  .atl.study-page .st-onward:hover,
+  .atl.study-page .st-onward:focus-visible {
+    transform: perspective(var(--d3-persp)) translateZ(10px) rotateX(0);
+    box-shadow: var(--d3-shadow-lift);
+  }
+}
+@media (max-width: 767px) {
+  .atl.study-page .st-onward {
+    transform: none;
+  }
+}
+
+/* ---- Practice: option flashcards + results ------------------------- */
+.ps-options.d3-scene {
+  perspective-origin: 50% 20%;
+}
+.ps-optcard .d3-flip__face {
+  border-radius: 0.375rem;
+}
+.ps-optcard .d3-flip__back {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  min-height: 44px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  text-align: left;
+}
+.ps-optcard[data-verdict="pass"] .d3-flip__back {
+  border-color: var(--color-correct);
+  background: color-mix(
+    in srgb,
+    var(--color-correct) 10%,
+    var(--color-surface)
+  );
+}
+.ps-optcard[data-verdict="fail"] .d3-flip__back {
+  border-color: var(--color-incorrect);
+  background: color-mix(
+    in srgb,
+    var(--color-incorrect) 10%,
+    var(--color-surface)
+  );
+}
+.ps-optcard .ps-back-key {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: none;
+  border-radius: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-primary-contrast);
+}
+.ps-optcard[data-verdict="pass"] .ps-back-key {
+  background: var(--color-correct);
+}
+.ps-optcard[data-verdict="fail"] .ps-back-key {
+  background: var(--color-incorrect);
+}
+.ps-optcard .ps-back-label {
+  display: block;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 0.15rem;
+}
+.ps-optcard[data-verdict="pass"] .ps-back-label {
+  color: var(--color-correct);
+}
+.ps-optcard[data-verdict="fail"] .ps-back-label {
+  color: var(--color-incorrect);
+}

@@ -1,5 +1,8 @@
 # Foundation Contract — interview-prep web
 
+<!-- markdownlint-disable MD029 -->
+<!-- Rule lists deliberately continue numbering across paragraphs (§12 rules 4–6, §13 rules 7–10) so reviews can cite "§12 rule 5". -->
+
 This document is the **frozen contract** for feature agents building pages on top of the
 Foundation scaffold. The toolchain, data shapes, shared components, helpers, and route
 map below are stable. Do not change generated-data shapes, the `concepts` collection API,
@@ -110,7 +113,7 @@ learning order within a domain comes from that README's **table row order**.
 **Current generated volume: 20 domains, 460 subtopics, 28,064 questions.** Per domain:
 
 | Domain | Sub | Questions | | Domain | Sub | Questions |
-|---|--:|--:|---|---|--:|--:|
+| --- | --: | --: | --- | --- | --: | --: |
 | `system-design` | 94 | 6,611 | | `devops-cicd` | 21 | 1,065 |
 | `lld-and-ood` | 33 | 1,671 | | `messaging-databases` | 20 | 1,086 |
 | `java-jvm` | 25 | 1,555 | | `kubernetes` | 19 | 981 |
@@ -165,7 +168,7 @@ reading the file directly. Real excerpt (trimmed to one domain and one group):
 - **Groups:** `system-design` has **7** groups, in this order:
 
   | Key | Label | Subtopics | Rule |
-  |---|---|--:|---|
+  | --- | --- | --: | --- |
   | `core` | Core Topics | 27 | fallback — anything unmatched below |
   | `advanced` | Advanced & Expert Deep-Dives | 8 | membership in the `SD_ADVANCED` set |
   | `patterns` | Design Patterns | 7 | slug prefix `dp-` |
@@ -716,10 +719,10 @@ under reduced motion or without `animation-timeline` support every bar is alread
 whose length is the subject's own height. Never put it on a `<section>`.
 
 **Guard.** `npm run check:marketing` fails if `src/styles/global.css` has moved, or if any of
-`rotate`, `perspective(`, `translateZ`, `matrix3d`, `preserve-3d`, `tilt-pointer`, `depth-layer`,
-`deck-card`, `scene-3d`, `fq-chip`, `stat-card`, `btn-large`, `terminal-card` reappears in either
-marketing page. The zero-rotation thesis and the "global.css does not move" constraint are gates,
-not promises. The `git diff` half compares the working tree and index against `HEAD`, so it
+`rotate`, `perspective(`, `translateZ`, `matrix3d`, `preserve-3d` reappears in either
+marketing page's OWN CSS. That is no longer a ban on 3D — §14 lifted it on 2026-09-19 — it is a
+*location* rule: every 3D transform lives in `src/styles/depth.css`, and a page only ever applies
+the `d3-*` classes. The `git diff` half compares the working tree and index against `HEAD`, so it
 catches an uncommitted or staged edit; a PR-level gate against the merge base belongs in CI.
 
 ---
@@ -898,7 +901,7 @@ think-prompt rows. So the second cannot distinguish "not visited" from "not inst
 page therefore says:
 
 | Real signal | What the page says |
-|---|---|
+| --- | --- |
 | `seen > 0` in the answer map | `practised 24 · 88%` — questions seen, accuracy over them |
 | sections in `ip:read:v1`, nothing practised | `6 sections read` |
 | neither | `no record` — never "not visited" |
@@ -1140,7 +1143,7 @@ three are cheap enough that there is no excuse, and the fourth is the only one t
 corpus still renders.
 
 | Command | What it proves |
-|---|---|
+| --- | --- |
 | `npm run check` | sync + `astro check` — types, `getStaticPaths` shapes, collection schema. |
 | `npm test` | `vitest run` — the source-level invariants below. |
 | `npm run check:marketing` | **two** gates in one line: `git diff --quiet HEAD -- src/styles/global.css` (global.css has not moved, working tree *and* index) and the banned-token grep over the two marketing pages. Must stay **exit 0**. |
@@ -1163,7 +1166,7 @@ test is always the sanctioned move, which is why this refresh added **eleven** n
 empty.
 
 | Test file | Freezes |
-|---|---|
+| --- | --- |
 | `study-css.test.ts` (24) · `theme-css.test.ts` (8) | **FROZEN.** The reading contract and the two themes. |
 | `atlas-css.test.ts` (63) | The foundation: `.atl` inertness (properties only), the type ladder, computed contrast on all four planes in both themes, the channel-as-text audit list, `--atl-node-ring`'s 3:1, 44px targets, the 46px locator, and both halves of the GRAFT 2 bleed split. |
 | `domain-surface.test.ts` (30) · `topic-surface.test.ts` (38) · `study-surface.test.ts` (31) | Per surface: §12 rules 1-3 over that page's style block, the honesty vocabulary, the `[hidden]` companion rules, the **withdrawn** GRAFT 3 accelerators staying withdrawn (§13.1), heading order and landmarks, 360px overflow. |
@@ -1193,3 +1196,47 @@ cross-check above reaches. Contrast is computed from token **hex values**, not s
 it cannot see a wash an opacity introduces. No axe/Lighthouse run is wired in, so AA, focus order
 and screen-reader output are argued from source and were hand-checked, not gated. Treat a change
 that moves layout, opacity or a colour token as **unverified until re-measured in a browser**.
+
+---
+
+## 14. The depth layer (`src/styles/depth.css` + `src/scripts/depth.ts`) — 3D as the signature
+
+**Decision (2026-09-19, product owner).** §12's zero-rotation thesis and the matching assertion in
+`atlas-css.test.ts` are **withdrawn**. The site's 3D is now a feature learners are meant to notice
+in the first second, not a defect to be grepped out. What survives from the old thesis is its
+engineering: every rule below is compositor-only (`transform` / `opacity` / `box-shadow`), every
+motion is gated behind `prefers-reduced-motion: no-preference` with a fully readable static resting
+state declared OUTSIDE the gate, pointer tilt is additionally gated behind `(hover: hover) and
+(pointer: fine)` so a touch device can never hold a stuck tilt, and prose paragraphs never
+transform.
+
+**One file, one script.** All 3D CSS lives in `depth.css` (imported once by `BaseLayout`); pages and
+components only *apply* classes. `depth.ts` is the only 3D script: two `document`-level delegated
+listeners (pointer tilt, flip toggles) plus `hydrateDepth()`, so nothing rebinds per element and
+nothing leaks across a `ClientRouter` swap. Preact drives its own flips through `data-flipped`.
+
+| Primitive | Effect | Where it lands |
+| --- | --- | --- |
+| `.d3-scene` | perspective container (one shared vanishing point) | catalog grids, option lists, hero, matrix |
+| `.d3-tilt` | pointer-follow tilt + glare, `--d3-max-rot` / `--d3-lift` tunable | `DomainCard tilt`, hero front tile, library rows (3°) |
+| `.d3-flip` / `__inner` / `__face` / `__front` / `__back` | two-face card, `[data-flipped="1"]` shows the back; faces share one grid cell so the height never changes; hidden face is `inert` + `aria-hidden` | landing demo options, practice options |
+| `.d3-lift` | hover: `translateZ` + shadow step | landing "03" cells |
+| `.d3-stack` / `__card` | fanned card stack, children carry `--i`; slow orbit, paused on hover | landing hero (five biggest domains) |
+| `.d3-shelf` / `__row` | depth = progress via `--d3-depth` 0..1 | domain page legs |
+| `.d3-enter` | one-shot `rotateX` entrance | available; results card uses its own keyframe |
+
+Surface recipes (also in `depth.css`, so no page CSS gains an `animation:`): study plates and
+callouts lift on hover inside a `.prose` scene; the think-prompt body turns up from the table
+(`d3-turn-up`) when a row opens; the onward card at the seam sits back in Z and comes forward on
+hover; practice option backs are styled by `[data-verdict]`; `/progress` mastery cells stand at a
+Z set by `[data-level]`.
+
+**Per-option rationales.** `questions.yaml` gained an optional `rationales:` list (parallel to
+`options`, validated for length and blanks). `sync-content.mjs` strips it from the slim pool and
+publishes it in `_explanations.json` under `<id>:r`; the practice island and the landing demo read
+that key and fall back to the shared `explanation` when absent. Schema: `docs/content-schema.md`.
+
+**What changed in the gates.** `check:marketing` still freezes `global.css` and still greps the two
+marketing pages for transform tokens — as a *location* rule (§12 Guard). `atlas-css.test.ts` no
+longer asserts the zero-3D thesis; it asserts the foundation itself declares no transform, which is
+still true because the study recipes live in `depth.css`.

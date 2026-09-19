@@ -1,5 +1,11 @@
 /** @jsxImportSource preact */
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
 import type { Difficulty, Question } from "@lib/types";
 import {
   DEFAULT_SAMPLE_SIZE,
@@ -84,6 +90,9 @@ function selectionCorrect(
   return sel.every((i) => pq.correctSet.has(i));
 }
 
+/** `_explanations.json`: `id -> explanation`, plus `id:r -> rationales[]`. */
+type ExplanationsMap = Record<string, string | string[]>;
+
 interface StoredStats {
   attempts: number;
   best: number; // best score (count correct)
@@ -98,7 +107,12 @@ function statsKey(poolUrl: string): string {
 }
 
 function readStats(poolUrl: string): StoredStats {
-  const fallback: StoredStats = { attempts: 0, best: 0, bestPct: 0, lastPct: 0 };
+  const fallback: StoredStats = {
+    attempts: 0,
+    best: 0,
+    bestPct: 0,
+    lastPct: 0,
+  };
   try {
     const raw = localStorage.getItem(statsKey(poolUrl));
     if (!raw) return fallback;
@@ -114,7 +128,11 @@ function readStats(poolUrl: string): StoredStats {
   }
 }
 
-function writeStats(poolUrl: string, correct: number, total: number): StoredStats {
+function writeStats(
+  poolUrl: string,
+  correct: number,
+  total: number,
+): StoredStats {
   const prev = readStats(poolUrl);
   const pct = total > 0 ? Math.round((correct / total) * 100) : 0;
   const next: StoredStats = {
@@ -170,7 +188,9 @@ function prepare(pool: Question[], size: number): PreparedQuestion[] {
       originalCorrect(q).map((orig) => order.indexOf(orig)),
     );
     const isMulti = q.type === "multi";
-    const correctIndex = isMulti ? -1 : (correctSet.values().next().value ?? -1);
+    const correctIndex = isMulti
+      ? -1
+      : (correctSet.values().next().value ?? -1);
     return { q, options, correctIndex, correctSet, isMulti };
   });
 }
@@ -244,7 +264,7 @@ const ANIM_CSS = `
     to { opacity: 1; transform: translateY(0); }
   }
   @keyframes ps-results-in {
-    from { opacity: 0; transform: scale(0.96) translateY(8px); }
+    from { opacity: 0; transform: perspective(1100px) rotateX(-16deg) translateY(18px) scale(0.96); }
     to { opacity: 1; transform: none; }
   }
   @keyframes ps-score-in {
@@ -302,14 +322,19 @@ const ANIM_CSS = `
 }
 `;
 
-export default function PracticeSession({ poolUrl, backHref, title, groups }: Props) {
+export default function PracticeSession({
+  poolUrl,
+  backHref,
+  title,
+  groups,
+}: Props) {
   // Resolve the active pool + scope from an optional ?group= query param, and
   // detect ?review=1 (review-missed mode: filter the pool to missed questions).
   const resolved = useMemo(() => {
     const params =
-      typeof window !== "undefined"
-        ? new URLSearchParams(window.location.search)
-        : null;
+      typeof window === "undefined"
+        ? null
+        : new URLSearchParams(window.location.search);
     const review = params?.get("review") === "1";
     const due = params?.get("due") === "1";
     if (groups && groups.length && params) {
@@ -336,15 +361,20 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
   // Selected difficulty tiers; empty Set => all tiers (the default).
   const [tiers, setTiers] = useState<Set<Difficulty>>(new Set());
   // Per-tier counts for the chooser pills (null until the pool is sampled once).
-  const [tierCounts, setTierCounts] = useState<Record<string, number> | null>(null);
+  const [tierCounts, setTierCounts] = useState<Record<string, number> | null>(
+    null,
+  );
   // Why the pool ended up empty, so the empty state can explain it.
-  const [emptyReason, setEmptyReason] = useState<"pool" | "review" | "tiers" | "due">("pool");
+  const [emptyReason, setEmptyReason] = useState<
+    "pool" | "review" | "tiers" | "due"
+  >("pool");
   const [status, setStatus] = useState<
     "choosing" | "loading" | "error" | "empty" | "ready"
   >("choosing");
   const [prepared, setPrepared] = useState<PreparedQuestion[]>([]);
   // Lazily-loaded { questionId -> explanation } map (null until the fetch lands).
-  const [explanations, setExplanations] = useState<Record<string, string> | null>(
+  // `<id>:r` keys carry the optional per-option rationales array (sync-content.mjs).
+  const [explanations, setExplanations] = useState<ExplanationsMap | null>(
     null,
   );
   const [current, setCurrent] = useState(0);
@@ -378,7 +408,7 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
       try {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        setExplanations((await res.json()) as Record<string, string>);
+        setExplanations((await res.json()) as ExplanationsMap);
       } catch {
         // Allow a later loadPool() (e.g. Retry) to attempt the fetch again.
         explanationsUrlRef.current = null;
@@ -481,7 +511,8 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
         if (cancelled || !Array.isArray(pool)) return;
         const counts: Record<string, number> = {};
         for (const q of pool) {
-          if (q.difficulty) counts[q.difficulty] = (counts[q.difficulty] ?? 0) + 1;
+          if (q.difficulty)
+            counts[q.difficulty] = (counts[q.difficulty] ?? 0) + 1;
         }
         setTierCounts(counts);
       } catch {
@@ -509,9 +540,13 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
       prepared[i]?.isMulti ? !!submitted[i] : (selections[i]?.length ?? 0) > 0,
     [prepared, submitted, selections],
   );
-  const answeredCount = prepared.reduce((n, _pq, i) => (isAnswered(i) ? n + 1 : n), 0);
+  const answeredCount = prepared.reduce(
+    (n, _pq, i) => (isAnswered(i) ? n + 1 : n),
+    0,
+  );
   const score = prepared.reduce(
-    (n, pq, i) => (isAnswered(i) && selectionCorrect(pq, selections[i]) ? n + 1 : n),
+    (n, pq, i) =>
+      isAnswered(i) && selectionCorrect(pq, selections[i]) ? n + 1 : n,
     0,
   );
 
@@ -586,9 +621,10 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
     if (finished && !savedRef.current && total > 0) {
       savedRef.current = true;
       // Capture the previous attempt's pct BEFORE writeStats overwrites lastPct.
-      prevPctRef.current = readStats(resolved.url).attempts > 0
-        ? readStats(resolved.url).lastPct
-        : null;
+      prevPctRef.current =
+        readStats(resolved.url).attempts > 0
+          ? readStats(resolved.url).lastPct
+          : null;
       setStats(writeStats(resolved.url, score, total));
       recordAnswers(
         prepared.map((pq, i) => ({
@@ -677,16 +713,26 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
     return (
       <div class="card p-6">
         <style>{ANIM_CSS}</style>
-        <p class="text-sm font-semibold uppercase tracking-wide" style="color: var(--color-text-muted);">
+        <p
+          class="text-sm font-semibold uppercase tracking-wide"
+          style="color: var(--color-text-muted);"
+        >
           {resolved.scope}
         </p>
         <h2 class="mt-1 text-lg font-bold">Choose a session</h2>
 
         <div class="mt-4">
-          <p class="text-xs font-semibold uppercase tracking-wide" style="color: var(--color-text-muted);">
+          <p
+            class="text-xs font-semibold uppercase tracking-wide"
+            style="color: var(--color-text-muted);"
+          >
             Difficulty
           </p>
-          <div class="mt-2 flex flex-wrap gap-2" role="group" aria-label="Filter by difficulty">
+          <div
+            class="mt-2 flex flex-wrap gap-2"
+            role="group"
+            aria-label="Filter by difficulty"
+          >
             {DIFFICULTY_TIERS.map((t) => {
               const on = tiers.has(t.key);
               const count = tierCounts?.[t.key];
@@ -739,7 +785,10 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
                   {p.label}
                   {count != null && count > 0 ? ` (${count})` : ""}
                 </span>
-                <span class="mt-1 block text-sm" style="color: var(--color-text-muted);">
+                <span
+                  class="mt-1 block text-sm"
+                  style="color: var(--color-text-muted);"
+                >
                   {disabled ? emptyHint : p.hint}
                 </span>
               </button>
@@ -844,10 +893,17 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
     const delta = prevPct == null ? null : pct - prevPct;
 
     // Per-subtopic breakdown — only meaningful when the pool spans >1 subtopic.
-    const bySlug = new Map<string, { title: string; right: number; wrong: number }>();
+    const bySlug = new Map<
+      string,
+      { title: string; right: number; wrong: number }
+    >();
     prepared.forEach((pq, i) => {
       const key = pq.q.topic_slug;
-      const row = bySlug.get(key) ?? { title: humanizeSlug(key), right: 0, wrong: 0 };
+      const row = bySlug.get(key) ?? {
+        title: humanizeSlug(key),
+        right: 0,
+        wrong: 0,
+      };
       if (selectionCorrect(pq, selections[i])) row.right++;
       else row.wrong++;
       bySlug.set(key, row);
@@ -951,7 +1007,9 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
                 onClick={() => {
                   // Switching the preset re-triggers loadPool via its effect —
                   // don't also call loadPool here (avoids a double load).
-                  setPreset(SESSION_PRESETS.find((p) => p.key === "missed") ?? null);
+                  setPreset(
+                    SESSION_PRESETS.find((p) => p.key === "missed") ?? null,
+                  );
                   setFinished(false);
                 }}
               >
@@ -978,16 +1036,27 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
 
           {multiTopic && (
             <div class="mt-6 text-left">
-              <h3 class="mb-2 text-sm font-bold uppercase tracking-wide" style="color: var(--color-text-muted);">
+              <h3
+                class="mb-2 text-sm font-bold uppercase tracking-wide"
+                style="color: var(--color-text-muted);"
+              >
                 By subtopic
               </h3>
               <ul class="flex flex-col gap-1.5 text-sm">
                 {breakdown.map((row) => (
-                  <li key={row.title} class="flex items-center justify-between gap-3">
+                  <li
+                    key={row.title}
+                    class="flex items-center justify-between gap-3"
+                  >
                     <span style="color: var(--color-text);">{row.title}</span>
                     <span class="shrink-0 tabular-nums">
-                      <span style="color: var(--color-correct);">{row.right}</span>
-                      <span style="color: var(--color-text-muted);"> / {row.right + row.wrong}</span>
+                      <span style="color: var(--color-correct);">
+                        {row.right}
+                      </span>
+                      <span style="color: var(--color-text-muted);">
+                        {" "}
+                        / {row.right + row.wrong}
+                      </span>
                     </span>
                   </li>
                 ))}
@@ -1006,7 +1075,9 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
               <li class="card reveal p-4" key={pq.q.id}>
                 <div class="flex items-start justify-between gap-3">
                   <p class="font-medium">
-                    <span style="color: var(--color-text-muted);">{i + 1}.</span>{" "}
+                    <span style="color: var(--color-text-muted);">
+                      {i + 1}.
+                    </span>{" "}
                     {pq.q.question}
                     {pq.isMulti && (
                       <span
@@ -1020,9 +1091,13 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
                   <span
                     class="shrink-0 rounded px-2 py-0.5 text-xs font-semibold"
                     style={`background: color-mix(in srgb, ${
-                      correct ? "var(--color-correct)" : "var(--color-incorrect)"
+                      correct
+                        ? "var(--color-correct)"
+                        : "var(--color-incorrect)"
                     } 15%, transparent); color: ${
-                      correct ? "var(--color-correct)" : "var(--color-incorrect)"
+                      correct
+                        ? "var(--color-correct)"
+                        : "var(--color-incorrect)"
                     };`}
                   >
                     {correct ? "Correct" : "Incorrect"}
@@ -1046,7 +1121,9 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
                         {isChosen && !isCorrect && (
                           <span class="sr-only"> (your answer)</span>
                         )}
-                        {isCorrect && <span class="sr-only"> (correct answer)</span>}
+                        {isCorrect && (
+                          <span class="sr-only"> (correct answer)</span>
+                        )}
                       </li>
                     );
                   })}
@@ -1132,7 +1209,10 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
           </h2>
 
           {activeQ.isMulti && (
-            <p class="mt-1 text-sm font-medium" style="color: var(--color-text-muted);">
+            <p
+              class="mt-1 text-sm font-medium"
+              style="color: var(--color-text-muted);"
+            >
               Select all that apply, then submit.
             </p>
           )}
@@ -1141,13 +1221,21 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
               reader announces the new question when focus moves here on Next.
               Multi questions are a checkbox group; single stays a button list. */}
           <div
-            class="mt-4 flex flex-col gap-2"
+            class="ps-options d3-scene mt-4 flex flex-col gap-2"
             role="group"
             aria-labelledby={`ps-q-${current}`}
           >
             {activeQ.options.map((opt, oi) => {
               const chosen = activeSelection.includes(oi);
               const isCorrect = activeQ.correctSet.has(oi);
+              // Flashcard back: the chosen option and every correct option turn
+              // over once the answer locks. Per-option rationales ride in the
+              // explanations map under `<id>:r` (sync-content.mjs); without
+              // them the back says only PASS/FAIL and the explanation below
+              // carries the why.
+              const flips = isLocked && (chosen || isCorrect);
+              const rats = explanations?.[`${activeQ.q.id}:r`];
+              const rationale = Array.isArray(rats) ? rats[oi] : undefined;
               let bg = "var(--color-surface)";
               let border = "var(--color-border)";
               let fg = "var(--color-text)";
@@ -1156,17 +1244,20 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
                 // (For multi, a missed correct option still shows green so the
                 // learner sees what they should also have picked.)
                 if (isCorrect) {
-                  bg = "color-mix(in srgb, var(--color-correct) 14%, transparent)";
+                  bg =
+                    "color-mix(in srgb, var(--color-correct) 14%, transparent)";
                   border = "var(--color-correct)";
                   fg = "var(--color-correct)";
                 } else if (chosen) {
-                  bg = "color-mix(in srgb, var(--color-incorrect) 14%, transparent)";
+                  bg =
+                    "color-mix(in srgb, var(--color-incorrect) 14%, transparent)";
                   border = "var(--color-incorrect)";
                   fg = "var(--color-incorrect)";
                 }
               } else if (chosen) {
                 // Multi, pre-submit: show the checked state clearly (primary tint).
-                bg = "color-mix(in srgb, var(--color-primary) 12%, transparent)";
+                bg =
+                  "color-mix(in srgb, var(--color-primary) 12%, transparent)";
                 border = "var(--color-primary)";
               }
               // One-shot settle animation when the answer locks in: the correct
@@ -1178,138 +1269,178 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
                     ? " ps-answer-dip"
                     : "";
               return (
-                <button
+                <div
                   key={oi}
-                  type="button"
-                  ref={(el: HTMLButtonElement | null) => {
-                    optionRefs.current[oi] = el;
-                  }}
-                  class={`ps-press-opt${settleClass} flex min-h-[44px] w-full items-center gap-3 rounded-md border px-4 py-3 text-left text-sm`}
-                  style={{
-                    background: bg,
-                    borderColor: border,
-                    color: fg,
-                    cursor: isLocked ? "default" : "pointer",
-                  }}
-                  /* aria-disabled (not `disabled`) keeps locked options focusable
+                  class="ps-optcard d3-flip"
+                  data-flipped={flips ? "1" : "0"}
+                  data-animating={flips ? "1" : undefined}
+                  data-verdict={
+                    isLocked && isCorrect
+                      ? "pass"
+                      : isLocked && chosen
+                        ? "fail"
+                        : undefined
+                  }
+                >
+                  <div class="d3-flip__inner">
+                    <button
+                      type="button"
+                      ref={(el: HTMLButtonElement | null) => {
+                        optionRefs.current[oi] = el;
+                      }}
+                      class={`ps-press-opt${settleClass} d3-flip__face d3-flip__front flex min-h-[44px] w-full items-center gap-3 rounded-md border px-4 py-3 text-left text-sm`}
+                      style={{
+                        background: bg,
+                        borderColor: border,
+                        color: fg,
+                        cursor: isLocked ? "default" : "pointer",
+                      }}
+                      /* aria-disabled (not `disabled`) keeps locked options focusable
                      so a screen-reader user can review every choice + its marked
                      correctness after answering; select() still ignores re-answers.
                      role=checkbox + aria-checked for multi; single stays a plain
                      button whose selected state is aria-pressed. */
-                  role={activeQ.isMulti ? "checkbox" : undefined}
-                  aria-checked={activeQ.isMulti ? chosen : undefined}
-                  aria-disabled={isLocked}
-                  aria-pressed={activeQ.isMulti ? undefined : chosen}
-                  tabIndex={oi === focusIndex ? 0 : -1}
-                  onClick={() => select(oi)}
-                >
-                  <span
-                    class={`flex h-6 w-6 shrink-0 items-center justify-center border text-xs font-bold tabular-nums ${activeQ.isMulti ? "rounded-[4px]" : "rounded"}`}
-                    style={
-                      isLocked && isCorrect
-                        ? "background: var(--color-correct); color: var(--color-primary-contrast); border-color: var(--color-correct);"
-                        : isLocked && chosen
-                          ? "background: var(--color-incorrect); color: var(--color-primary-contrast); border-color: var(--color-incorrect);"
-                          : chosen
-                            ? "background: var(--color-primary); color: var(--color-primary-contrast); border-color: var(--color-primary);"
-                            : "background: var(--color-surface-2); color: var(--color-text-muted); border-color: var(--color-border); box-shadow: 0 1px 0 color-mix(in srgb, var(--color-border) 70%, transparent);"
-                    }
-                    aria-hidden="true"
-                  >
-                    {/* Multi pre-lock shows a check when ticked; otherwise the hotkey number. */}
-                    {activeQ.isMulti && chosen && !isLocked ? "✓" : oi + 1}
-                  </span>
-                  <span class="flex-1">{opt}</span>
-                  {/* Correctness conveyed by name, not color alone (WCAG 1.4.1). */}
-                  {isLocked && isCorrect && <span class="sr-only"> (correct answer)</span>}
-                  {isLocked && chosen && !isCorrect && (
-                    <span class="sr-only"> (your answer — incorrect)</span>
-                  )}
-                  {isLocked && isCorrect && (
-                    <span
-                      class="ps-mark-in ml-auto text-base font-bold"
-                      style="color: var(--color-correct);"
-                      aria-hidden="true"
+                      role={activeQ.isMulti ? "checkbox" : undefined}
+                      aria-checked={activeQ.isMulti ? chosen : undefined}
+                      aria-disabled={isLocked}
+                      aria-pressed={activeQ.isMulti ? undefined : chosen}
+                      tabIndex={oi === focusIndex ? 0 : -1}
+                      onClick={() => select(oi)}
                     >
-                      ✓
-                    </span>
-                  )}
-                  {isLocked && chosen && !isCorrect && (
-                    <span
-                      class="ps-mark-in ml-auto text-base font-bold"
-                      style="color: var(--color-incorrect);"
-                      aria-hidden="true"
+                      <span
+                        class={`flex h-6 w-6 shrink-0 items-center justify-center border text-xs font-bold tabular-nums ${activeQ.isMulti ? "rounded-[4px]" : "rounded"}`}
+                        style={
+                          isLocked && isCorrect
+                            ? "background: var(--color-correct); color: var(--color-primary-contrast); border-color: var(--color-correct);"
+                            : isLocked && chosen
+                              ? "background: var(--color-incorrect); color: var(--color-primary-contrast); border-color: var(--color-incorrect);"
+                              : chosen
+                                ? "background: var(--color-primary); color: var(--color-primary-contrast); border-color: var(--color-primary);"
+                                : "background: var(--color-surface-2); color: var(--color-text-muted); border-color: var(--color-border); box-shadow: 0 1px 0 color-mix(in srgb, var(--color-border) 70%, transparent);"
+                        }
+                        aria-hidden="true"
+                      >
+                        {/* Multi pre-lock shows a check when ticked; otherwise the hotkey number. */}
+                        {activeQ.isMulti && chosen && !isLocked ? "✓" : oi + 1}
+                      </span>
+                      <span class="flex-1">{opt}</span>
+                      {/* Correctness conveyed by name, not color alone (WCAG 1.4.1). */}
+                      {isLocked && isCorrect && (
+                        <span class="sr-only"> (correct answer)</span>
+                      )}
+                      {isLocked && chosen && !isCorrect && (
+                        <span class="sr-only"> (your answer — incorrect)</span>
+                      )}
+                      {isLocked && isCorrect && (
+                        <span
+                          class="ps-mark-in ml-auto text-base font-bold"
+                          style="color: var(--color-correct);"
+                          aria-hidden="true"
+                        >
+                          ✓
+                        </span>
+                      )}
+                      {isLocked && chosen && !isCorrect && (
+                        <span
+                          class="ps-mark-in ml-auto text-base font-bold"
+                          style="color: var(--color-incorrect);"
+                          aria-hidden="true"
+                        >
+                          ✗
+                        </span>
+                      )}
+                    </button>
+                    {/* Back face. Hidden from AT until the card turns; the front
+                    keeps its aria state so the option list stays reviewable. */}
+                    <div
+                      class="d3-flip__face d3-flip__back"
+                      aria-hidden={flips ? "false" : "true"}
+                      // @ts-expect-error `inert` is a boolean attribute Preact passes through
+                      inert={flips ? undefined : ""}
                     >
-                      ✗
-                    </span>
-                  )}
-                </button>
+                      <span class="ps-back-key" aria-hidden="true">
+                        {oi + 1}
+                      </span>
+                      <span class="flex-1">
+                        <span class="ps-back-label">
+                          {isCorrect ? "Correct" : "Not this one"}
+                        </span>
+                        {rationale ?? opt}
+                      </span>
+                    </div>
+                  </div>
+                </div>
               );
             })}
           </div>
 
           {/* Feedback (announced) */}
           <div aria-live="polite" class="mt-4">
-            {isLocked && (() => {
-              const correct = selectionCorrect(activeQ, activeSelection);
-              // For an incorrect answer, name every correct option (1-based positions).
-              const correctList = [...activeQ.correctSet]
-                .sort((a, b) => a - b)
-                .map((i) => `${i + 1}. ${activeQ.options[i]}`)
-                .join("; ");
-              return (
-              <div class="ps-feedback-in">
-                <p
-                  class="text-sm font-semibold"
-                  style={`color: ${
-                    correct ? "var(--color-correct)" : "var(--color-incorrect)"
-                  };`}
-                >
-                  {correct
-                    ? "Correct"
-                    : activeQ.isMulti
-                      ? `Incorrect — the correct answers are: ${correctList}`
-                      : `Incorrect — the correct answer is ${correctList}`}
-                </p>
-                {(() => {
-                  // Slim pools carry no explanation; look it up in the lazily
-                  // loaded map (fall back to an inline field if present).
-                  const explanation =
-                    explanations?.[activeQ.q.id] ?? activeQ.q.explanation;
-                  if (explanation) {
-                    return (
-                      <p
-                        class="mt-2 text-sm"
-                        style="color: var(--color-text-muted); white-space: pre-wrap;"
+            {isLocked &&
+              (() => {
+                const correct = selectionCorrect(activeQ, activeSelection);
+                // For an incorrect answer, name every correct option (1-based positions).
+                const correctList = [...activeQ.correctSet]
+                  .sort((a, b) => a - b)
+                  .map((i) => `${i + 1}. ${activeQ.options[i]}`)
+                  .join("; ");
+                return (
+                  <div class="ps-feedback-in">
+                    <p
+                      class="text-sm font-semibold"
+                      style={`color: ${
+                        correct
+                          ? "var(--color-correct)"
+                          : "var(--color-incorrect)"
+                      };`}
+                    >
+                      {correct
+                        ? "Correct"
+                        : activeQ.isMulti
+                          ? `Incorrect — the correct answers are: ${correctList}`
+                          : `Incorrect — the correct answer is ${correctList}`}
+                    </p>
+                    {(() => {
+                      // Slim pools carry no explanation; look it up in the lazily
+                      // loaded map (fall back to an inline field if present).
+                      const fromMap = explanations?.[activeQ.q.id];
+                      const explanation =
+                        (typeof fromMap === "string" ? fromMap : undefined) ??
+                        activeQ.q.explanation;
+                      if (explanation) {
+                        return (
+                          <p
+                            class="mt-2 text-sm"
+                            style="color: var(--color-text-muted); white-space: pre-wrap;"
+                          >
+                            {explanation.trim()}
+                          </p>
+                        );
+                      }
+                      if (explanations === null) {
+                        return (
+                          <p
+                            class="mt-2 text-sm italic"
+                            style="color: var(--color-text-muted);"
+                          >
+                            Loading explanation…
+                          </p>
+                        );
+                      }
+                      return null;
+                    })()}
+                    {href && (
+                      <a
+                        href={href}
+                        class="mt-2 inline-block text-sm font-medium"
+                        style="color: var(--color-primary);"
                       >
-                        {explanation.trim()}
-                      </p>
-                    );
-                  }
-                  if (explanations === null) {
-                    return (
-                      <p
-                        class="mt-2 text-sm italic"
-                        style="color: var(--color-text-muted);"
-                      >
-                        Loading explanation…
-                      </p>
-                    );
-                  }
-                  return null;
-                })()}
-                {href && (
-                  <a
-                    href={href}
-                    class="mt-2 inline-block text-sm font-medium"
-                    style="color: var(--color-primary);"
-                  >
-                    Learn more →
-                  </a>
-                )}
-              </div>
-              );
-            })()}
+                        Learn more →
+                      </a>
+                    )}
+                  </div>
+                );
+              })()}
           </div>
 
           {/* Multi, pre-submit: a Submit button commits the checked set. */}
@@ -1363,7 +1494,13 @@ export default function PracticeSession({ poolUrl, backHref, title, groups }: Pr
           {!isLocked && (
             <p class="mt-4 text-xs" style="color: var(--color-text-muted);">
               Tip: press{" "}
-              <kbd style="border: 1px solid var(--color-border); color: var(--color-text-muted); border-radius: var(--radius-sm); padding: 0 0.25rem;">1</kbd>–<kbd style="border: 1px solid var(--color-border); color: var(--color-text-muted); border-radius: var(--radius-sm); padding: 0 0.25rem;">{String(activeQ.options.length)}</kbd>{" "}
+              <kbd style="border: 1px solid var(--color-border); color: var(--color-text-muted); border-radius: var(--radius-sm); padding: 0 0.25rem;">
+                1
+              </kbd>
+              –
+              <kbd style="border: 1px solid var(--color-border); color: var(--color-text-muted); border-radius: var(--radius-sm); padding: 0 0.25rem;">
+                {String(activeQ.options.length)}
+              </kbd>{" "}
               {activeQ.isMulti
                 ? "to toggle options, then Enter to submit."
                 : "or use arrow keys + Enter to answer."}

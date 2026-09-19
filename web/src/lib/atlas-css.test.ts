@@ -27,7 +27,9 @@ import { TRACKS } from "./channels";
 import { atlasChannel } from "./atlas";
 
 const foundationRaw = readFileSync(
-  fileURLToPath(new URL("../components/AtlasFoundation.astro", import.meta.url)),
+  fileURLToPath(
+    new URL("../components/AtlasFoundation.astro", import.meta.url),
+  ),
   "utf8",
 );
 const globalRaw = readFileSync(
@@ -60,7 +62,10 @@ const consumers: Record<string, string> = Object.fromEntries(
  */
 const styleBlock = (() => {
   const open = foundationRaw.lastIndexOf("<style is:global>");
-  expect(open, "AtlasFoundation must carry a <style is:global> block").toBeGreaterThan(-1);
+  expect(
+    open,
+    "AtlasFoundation must carry a <style is:global> block",
+  ).toBeGreaterThan(-1);
   const close = foundationRaw.lastIndexOf("</style>");
   expect(close).toBeGreaterThan(open);
   return foundationRaw.slice(open + "<style is:global>".length, close);
@@ -69,7 +74,10 @@ const styleBlock = (() => {
 /** Comments carry prose about the very properties we assert are absent. */
 const css = styleBlock.replace(/\/\*[\s\S]*?\*\//g, "");
 /** …and @keyframes bodies would otherwise parse as bare `from`/`to` rules. */
-const cssNoFrames = css.replace(/@keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+const cssNoFrames = css.replace(
+  /@keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g,
+  "",
+);
 
 interface Rule {
   selector: string;
@@ -106,7 +114,7 @@ function hex(h: string): number[] {
 function luminance([r, g, b]: number[]): number {
   const [R, G, B] = [r, g, b].map((v) => {
     const c = v / 255;
-    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * R + 0.7152 * G + 0.0722 * B;
 }
@@ -127,7 +135,8 @@ function tokenIn(blockBody: string, name: string): string {
 /** A `--accent-*` / `--color-*` value out of global.css, per theme. */
 function globalToken(name: string, theme: "dark" | "light"): string {
   const cut = globalRaw.indexOf('[data-theme="light"]');
-  const region = theme === "dark" ? globalRaw.slice(0, cut) : globalRaw.slice(cut);
+  const region =
+    theme === "dark" ? globalRaw.slice(0, cut) : globalRaw.slice(cut);
   const m = region.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`));
   if (!m) throw new Error(`global token not found: ${name} (${theme})`);
   return m[1];
@@ -141,18 +150,21 @@ const themeBlock = { dark: darkBlock, light: lightBlock };
 describe("the .atl discipline (CONTRACT.md §12 rules, §13 scope)", () => {
   it("rule 1: every selector contains `.atl`", () => {
     for (const r of rules(cssNoFrames)) {
-      expect(r.selector, `${r.selector} can be beaten by a Tailwind utility`).toContain(
-        ".atl",
-      );
+      expect(
+        r.selector,
+        `${r.selector} can be beaten by a Tailwind utility`,
+      ).toContain(".atl");
     }
   });
 
   it("rule 2: no accent hex outside the two theme token blocks", () => {
     for (const r of rules(cssNoFrames)) {
-      if (r.selector === ".atl" || r.selector === '[data-theme="light"] .atl') continue;
-      expect(r.body, `${r.selector} hardcodes a colour; one theme will be wrong`).not.toMatch(
-        /#[0-9a-fA-F]{3,8}\b/,
-      );
+      if (r.selector === ".atl" || r.selector === '[data-theme="light"] .atl')
+        continue;
+      expect(
+        r.body,
+        `${r.selector} hardcodes a colour; one theme will be wrong`,
+      ).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
   });
 
@@ -176,13 +188,18 @@ describe("the .atl discipline (CONTRACT.md §12 rules, §13 scope)", () => {
     const before = css.slice(0, at);
     const rm = before.lastIndexOf("prefers-reduced-motion: no-preference");
     expect(rm).toBeGreaterThan(0);
-    expect(before.lastIndexOf("@supports (animation-timeline: view())")).toBeGreaterThan(rm);
+    expect(
+      before.lastIndexOf("@supports (animation-timeline: view())"),
+    ).toBeGreaterThan(rm);
     // The range's length is the subject's own height, so this class is only ever
     // for elements well under one viewport tall.
     expect(css).toMatch(/animation-range:\s*entry 0% entry 70%/);
   });
 
-  it("keeps the marketing pages' zero-rotation / zero-3D thesis", () => {
+  it("declares no 3D transform of its own — the depth layer lives in depth.css (§14)", () => {
+    // §12's zero-3D thesis was withdrawn on 2026-09-19. What remains is a LOCATION
+    // rule: the foundation stays flat, and every rotate/perspective/translateZ the
+    // learning surfaces show comes from src/styles/depth.css applying to `.atl` hooks.
     for (const banned of [
       "rotate",
       "perspective(",
@@ -190,7 +207,10 @@ describe("the .atl discipline (CONTRACT.md §12 rules, §13 scope)", () => {
       "matrix3d",
       "preserve-3d",
     ]) {
-      expect(css, `${banned} reappears in the atlas foundation`).not.toContain(banned);
+      expect(
+        css,
+        `${banned} belongs in depth.css, not the atlas foundation`,
+      ).not.toContain(banned);
     }
   });
 });
@@ -219,9 +239,10 @@ describe("adding the `atl` class is visually inert", () => {
     // the study page's own >=1024px block. Re-declaring one here would make the
     // outcome depend on emit order.
     for (const frozen of ["--measure", "--measure-wide", "--prose-bleed"]) {
-      expect(cssNoFrames, `${frozen} must not be re-declared in the foundation`).not.toMatch(
-        new RegExp(`(^|[;{\\s])${frozen}\\s*:`),
-      );
+      expect(
+        cssNoFrames,
+        `${frozen} must not be re-declared in the foundation`,
+      ).not.toMatch(new RegExp(`(^|[;{\\s])${frozen}\\s*:`));
     }
   });
 
@@ -230,7 +251,9 @@ describe("adding the `atl` class is visually inert", () => {
     expect(globalRaw).toMatch(/--measure-wide:\s*80ch/);
     expect(globalRaw).toMatch(/--prose-bleed:\s*4rem/);
     const page = readFileSync(
-      fileURLToPath(new URL("../pages/study/[domain]/[slug].astro", import.meta.url)),
+      fileURLToPath(
+        new URL("../pages/study/[domain]/[slug].astro", import.meta.url),
+      ),
       "utf8",
     );
     // 79ch, not the earlier 104ch: the line is now CAPPED so it stops growing
@@ -240,7 +263,9 @@ describe("adding the `atl` class is visually inert", () => {
     expect(page).toMatch(/line-height:\s*1\.68/);
     expect(page).toMatch(/margin-top:\s*1\.35em/);
     // The TOC stays pinned flush to the viewport's right edge.
-    expect(page).toMatch(/margin-right:\s*calc\(1rem - \(100vw - 100%\) \/ 2\)/);
+    expect(page).toMatch(
+      /margin-right:\s*calc\(1rem - \(100vw - 100%\) \/ 2\)/,
+    );
   });
 });
 
@@ -261,7 +286,9 @@ describe("GRAFT 1 — a bigger prose body, delivered through the existing hook",
     // the study article column is 984px and Inter's average advance in the prose
     // is 0.4818em, so 984 / (0.4818 * size) is the character count. 17.6px gave
     // 116; the cap below is the size that gives 103 in the SAME column.
-    const m = darkBlock.match(/--atl-prose-body:\s*clamp\([^,]+,[^,]+,\s*([\d.]+)rem\s*\)/);
+    const m = darkBlock.match(
+      /--atl-prose-body:\s*clamp\([^,]+,[^,]+,\s*([\d.]+)rem\s*\)/,
+    );
     expect(m, "--atl-prose-body must cap at a rem value").toBeTruthy();
     const capPx = parseFloat(m![1]) * 16;
     const cpl = 984 / (0.4818 * capPx);
@@ -301,12 +328,17 @@ describe("GRAFT 2 — numbered plates do not kill the frozen bleed", () => {
         r.selector.includes("figure.atl-plate") &&
         /width:\s*max\(var\(--measure-wide\)/.test(r.body),
     );
-    expect(plate, "a plated pre must still bleed right at >=1024px").toBeTruthy();
+    expect(
+      plate,
+      "a plated pre must still bleed right at >=1024px",
+    ).toBeTruthy();
     // It is a SEPARATE rule: it must not be the frozen list with `figure` bolted on.
     expect(plate!.selector).not.toContain(".prose > pre");
     expect(plate!.selector).not.toContain(".prose > table");
     // …and the bleed is capped so a plate can never reach the pinned spine.
-    expect(plate!.body).toMatch(/max-width:\s*calc\(100% \+ var\(--prose-bleed\)\)/);
+    expect(plate!.body).toMatch(
+      /max-width:\s*calc\(100% \+ var\(--prose-bleed\)\)/,
+    );
   });
 
   it("the plated block itself fills the figure instead of re-bleeding", () => {
@@ -361,7 +393,9 @@ describe("GRAFT 3 is withdrawn — no single-character accelerator survives", ()
       expect(src, `${name} re-added the route-key handler`).not.toMatch(
         /\bonRouteKey\b|\bannounceRouteKeys\b|\binEditable\b/,
       );
-      expect(src, `${name} re-added the once-only key guard`).not.toMatch(/__atl\w*Keys/);
+      expect(src, `${name} re-added the once-only key guard`).not.toMatch(
+        /__atl\w*Keys/,
+      );
       // Any document-level keydown at all: the accelerator can only come back
       // through one, and a scoped (element-level) handler is what 2.1.4 permits.
       expect(src, `${name} binds a document-level keydown`).not.toMatch(
@@ -374,7 +408,9 @@ describe("GRAFT 3 is withdrawn — no single-character accelerator survives", ()
     // An announced shortcut that does not exist is worse than no shortcut: a
     // screen-reader user is told to press a key that now does nothing.
     for (const [name, src] of Object.entries(consumers)) {
-      expect(src, `${name} claims a keyboard shortcut`).not.toContain("aria-keyshortcuts");
+      expect(src, `${name} claims a keyboard shortcut`).not.toContain(
+        "aria-keyshortcuts",
+      );
     }
     expect(foundationRaw).not.toContain("aria-keyshortcuts");
   });
@@ -384,9 +420,9 @@ describe("GRAFT 3 is withdrawn — no single-character accelerator survives", ()
 
 describe("token hygiene", () => {
   it("every colour token declared in dark is overridden in light", () => {
-    const darkColours = [...darkBlock.matchAll(/(--atl-[a-z0-9-]+):\s*#[0-9a-fA-F]{6}/g)].map(
-      (m) => m[1],
-    );
+    const darkColours = [
+      ...darkBlock.matchAll(/(--atl-[a-z0-9-]+):\s*#[0-9a-fA-F]{6}/g),
+    ].map((m) => m[1]);
     expect(darkColours.length).toBeGreaterThanOrEqual(8);
     for (const name of darkColours) {
       expect(lightBlock, `${name} has no light override`).toMatch(
@@ -408,7 +444,9 @@ describe("token hygiene", () => {
   });
 
   it("the channel arrives as ONE property with an always-resolvable default", () => {
-    expect(darkBlock).toMatch(/--atl-ch:\s*var\(--topic-accent,\s*var\(--color-primary\)\)/);
+    expect(darkBlock).toMatch(
+      /--atl-ch:\s*var\(--topic-accent,\s*var\(--color-primary\)\)/,
+    );
   });
 
   it("the type ladder mirrors --ins-t-* and adds the two prose steps", () => {
@@ -435,9 +473,23 @@ describe("token hygiene", () => {
     );
     // Same coefficients as the shipped `.ins` ladder: ONE cap viewport, so a
     // learning page and a marketing page never out-typeset each other.
-    for (const step of ["micro", "label", "body", "lead", "h3", "h4", "fig", "h2", "h1"]) {
-      const mine = darkBlock.match(new RegExp(`--atl-t-${step}:\\s*(clamp\\([^)]*\\))`));
-      const theirs = index.match(new RegExp(`--ins-t-${step}:\\s*(clamp\\([^)]*\\))`));
+    for (const step of [
+      "micro",
+      "label",
+      "body",
+      "lead",
+      "h3",
+      "h4",
+      "fig",
+      "h2",
+      "h1",
+    ]) {
+      const mine = darkBlock.match(
+        new RegExp(`--atl-t-${step}:\\s*(clamp\\([^)]*\\))`),
+      );
+      const theirs = index.match(
+        new RegExp(`--ins-t-${step}:\\s*(clamp\\([^)]*\\))`),
+      );
       expect(mine, `--atl-t-${step}`).toBeTruthy();
       expect(theirs, `--ins-t-${step}`).toBeTruthy();
       expect(mine![1].replace(/\s+/g, "")).toBe(theirs![1].replace(/\s+/g, ""));
@@ -458,7 +510,11 @@ describe("token hygiene", () => {
 
 describe("contrast (computed, both themes)", () => {
   /** Ink and channel text never sit deeper than plane-2 in either theme. */
-  const INK_PLANES = ["--atl-plane-0", "--atl-plane-1", "--atl-plane-2"] as const;
+  const INK_PLANES = [
+    "--atl-plane-0",
+    "--atl-plane-1",
+    "--atl-plane-2",
+  ] as const;
 
   for (const theme of THEMES) {
     for (const ink of ["--atl-ink", "--atl-ink-2", "--atl-ink-3"] as const) {
@@ -517,7 +573,9 @@ describe("contrast (computed, both themes)", () => {
       const declared = c.name.startsWith("--atl-")
         ? new RegExp(`${c.name}\\s*:`).test(darkBlock)
         : new RegExp(`${c.name}:\\s*#`).test(globalRaw);
-      expect(declared, `${c.label} -> var(${c.name}) resolves to nothing`).toBe(true);
+      expect(declared, `${c.label} -> var(${c.name}) resolves to nothing`).toBe(
+        true,
+      );
     }
   });
 
@@ -546,7 +604,10 @@ describe("contrast (computed, both themes)", () => {
     it(`${theme}: every channel clears 4.5:1 as TEXT on plane-0`, () => {
       for (const c of channels) {
         const value = channelValue(c.name, theme);
-        const ratio = contrast(value, tokenIn(themeBlock[theme], "--atl-plane-0"));
+        const ratio = contrast(
+          value,
+          tokenIn(themeBlock[theme], "--atl-plane-0"),
+        );
         expect(
           ratio,
           `${c.label} (${value}) on plane-0 in ${theme} is ${ratio.toFixed(2)}:1`,
@@ -557,7 +618,10 @@ describe("contrast (computed, both themes)", () => {
     it(`${theme}: at least one channel FAILS as text on plane-1 (why the rule exists)`, () => {
       const worst = Math.min(
         ...channels.map((c) =>
-          contrast(channelValue(c.name, theme), tokenIn(themeBlock[theme], "--atl-plane-1")),
+          contrast(
+            channelValue(c.name, theme),
+            tokenIn(themeBlock[theme], "--atl-plane-1"),
+          ),
         ),
       );
       // Dark: violet 4.49:1. Light: amber 4.57:1 — which passes, so this only
@@ -590,13 +654,15 @@ describe("mobile: 44px targets, and the locator costs exactly 46px", () => {
       ".atl .atl-route__list",
       ".atl .atl-locator__sum",
     ]) {
-      expect(ruleFor(cssNoFrames, sel).body, `${sel} has no 44px floor`).toMatch(
-        /min-height:\s*(44px|var\(--atl-locator-h\))/,
-      );
+      expect(
+        ruleFor(cssNoFrames, sel).body,
+        `${sel} has no 44px floor`,
+      ).toMatch(/min-height:\s*(44px|var\(--atl-locator-h\))/);
     }
     // A waypoint's own label is the target, not its 7px node.
     expect(
-      ruleFor(cssNoFrames, ".atl .atl-wp a, .atl .atl-wp > span:last-child").body,
+      ruleFor(cssNoFrames, ".atl .atl-wp a, .atl .atl-wp > span:last-child")
+        .body,
     ).toMatch(/min-height:\s*44px/);
   });
 
@@ -617,6 +683,8 @@ describe("mobile: 44px targets, and the locator costs exactly 46px", () => {
     const meter = ruleFor(cssNoFrames, ".atl .atl-meter");
     expect(meter.body).toMatch(/overflow-x:\s*auto/);
     expect(meter.body).toMatch(/overscroll-behavior-x:\s*contain/);
-    expect(ruleFor(cssNoFrames, ".atl .atl-cell").body).toMatch(/min-width:\s*5px/);
+    expect(ruleFor(cssNoFrames, ".atl .atl-cell").body).toMatch(
+      /min-width:\s*5px/,
+    );
   });
 });
