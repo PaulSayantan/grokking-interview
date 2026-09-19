@@ -68,7 +68,10 @@ const globalCss = readFileSync(
 /** The page's `<style is:global>` body. */
 const pageCss = (() => {
   const open = pageSrc.lastIndexOf("<style is:global>");
-  expect(open, "the /study page must carry a <style is:global> block").toBeGreaterThan(-1);
+  expect(
+    open,
+    "the /study page must carry a <style is:global> block",
+  ).toBeGreaterThan(-1);
   const close = pageSrc.lastIndexOf("</style>");
   expect(close).toBeGreaterThan(open);
   return pageSrc.slice(open + "<style is:global>".length, close);
@@ -100,11 +103,15 @@ function rules(src: string): Rule[] {
 const pageMarkup = (() => {
   let m = pageSrc.slice(pageSrc.indexOf("---", 3) + 3);
   m = m.slice(0, m.lastIndexOf("<style is:global>"));
-  return m.replace(/<script[^>]*\/>/g, "").replace(/<script[\s\S]*?<\/script>/g, "");
+  return m
+    .replace(/<script[^>]*\/>/g, "")
+    .replace(/<script[\s\S]*?<\/script>/g, "");
 })();
 
 /** Every `<script>` body on the page. */
-const pageScripts = (pageSrc.match(/<script[\s\S]*?<\/script>/g) ?? []).join("\n");
+const pageScripts = (pageSrc.match(/<script[\s\S]*?<\/script>/g) ?? []).join(
+  "\n",
+);
 
 // --- 1. the frozen reading contract ---------------------------------------
 
@@ -158,7 +165,9 @@ describe("the frozen reading contract survives the redesign", () => {
         ".atl.study-page .study-prose > pre, .atl.study-page .study-prose > table",
     );
     expect(cap, "the bleed cap for bare pre/table is gone").toBeTruthy();
-    expect(cap!.body).toMatch(/max-width:\s*calc\(100% \+ var\(--prose-bleed\)\)/);
+    expect(cap!.body).toMatch(
+      /max-width:\s*calc\(100% \+ var\(--prose-bleed\)\)/,
+    );
   });
 
   it("declares nothing on :root and no accent hex outside a theme block", () => {
@@ -168,14 +177,17 @@ describe("the frozen reading contract survives the redesign", () => {
     // `var()` fallbacks are exempt — the mermaid pre-render colour carries the same
     // hex global.css gives `--color-text-muted`, and dropping it would leave the
     // raw diagram source unstyled if the token ever went missing.
-    expect(pageCss.replace(/var\([^)]*\)/g, "")).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(pageCss.replace(/var\([^)]*\)/g, "")).not.toMatch(
+      /#[0-9a-fA-F]{3,8}\b/,
+    );
   });
 
   it("prefixes every selector with .atl (§12 rule 1)", () => {
     for (const r of rules(pageCss)) {
-      expect(r.selector, `${r.selector} is missing the .atl namespace`).toContain(
-        ".atl",
-      );
+      expect(
+        r.selector,
+        `${r.selector} is missing the .atl namespace`,
+      ).toContain(".atl");
     }
   });
 
@@ -199,16 +211,24 @@ describe("the frozen reading contract survives the redesign", () => {
 describe("the page claims position, never knowledge", () => {
   it("never uses a word the stores cannot justify", () => {
     const lower = pageSrc.toLowerCase();
-    for (const word of ["not visited", "mastered", "sections read", "legs read"]) {
-      expect(lower, `"${word}" is a claim this page cannot compute`).not.toContain(
-        word,
-      );
+    for (const word of [
+      "not visited",
+      "mastered",
+      "sections read",
+      "legs read",
+    ]) {
+      expect(
+        lower,
+        `"${word}" is a claim this page cannot compute`,
+      ).not.toContain(word);
     }
   });
 
   it("names the three spine states in words, so colour is never the only carrier", () => {
     for (const word of ["Passed", "Here", "Ahead"]) {
-      expect(pageMarkup, `the spine legend is missing "${word}"`).toContain(word);
+      expect(pageMarkup, `the spine legend is missing "${word}"`).toContain(
+        word,
+      );
     }
   });
 
@@ -221,8 +241,8 @@ describe("the page claims position, never knowledge", () => {
   });
 
   it("ships the locator's server state as the first stop, not as a guess", () => {
-    // `&nbsp;`, so "§" and its number can never break across two lines in a 46px bar.
-    expect(pageMarkup).toMatch(/data-st-folio>§&nbsp;01</);
+    // `&nbsp;`, so "Section" and its number can never break across two lines in a 46px bar.
+    expect(pageMarkup).toMatch(/data-st-folio>Section&nbsp;01</);
     expect(pageMarkup).toMatch(/data-st-n>1</);
     // Cell 1 is `is-here` at load because it is where the page starts — the one
     // state on this surface that needs no store at all.
@@ -249,7 +269,8 @@ describe("restyling the prompt row cannot shift the page", () => {
   it("no prompt STATE variant in the page block declares a box property", () => {
     const variants = rules(pageCss).filter(
       (r) =>
-        (r.selector.includes("pd-line--") || r.selector.includes("data-pd-state")) &&
+        (r.selector.includes("pd-line--") ||
+          r.selector.includes("data-pd-state")) &&
         !r.selector.endsWith(".pd-line"),
     );
     for (const r of variants) {
@@ -337,12 +358,14 @@ describe("GRAFT 2 — plates keep the bleed and never touch a diagram", () => {
 describe("the withdrawn R/P accelerators cannot come back", () => {
   it("keeps both routes as ordinary anchors", () => {
     expect(pageMarkup).toContain('id="st-route-practice"');
-    expect(pageMarkup).toContain('st-route-next');
+    expect(pageMarkup).toContain("st-route-next");
   });
 
   it("declares no ROUTES map and binds no keydown at all", () => {
     expect(pageScripts).not.toMatch(/\bROUTES\b/);
-    expect(pageScripts).not.toMatch(/\bonRouteKey\b|\bannounceRouteKeys\b|\binEditable\b/);
+    expect(pageScripts).not.toMatch(
+      /\bonRouteKey\b|\bannounceRouteKeys\b|\binEditable\b/,
+    );
     expect(pageScripts).not.toMatch(/__atl\w*Keys/);
     expect(pageScripts).not.toMatch(/addEventListener\(\s*["']keydown["']/);
   });
@@ -357,7 +380,9 @@ describe("the withdrawn R/P accelerators cannot come back", () => {
 
   it("gives exactly one anchor the onward id, whichever branch renders", () => {
     const ids = pageMarkup.match(/id=\{?"?st-route-next"?\}?/g) ?? [];
-    expect(ids.length, "the onward route is declared in three branches").toBe(2);
+    expect(ids.length, "the onward route is declared in three branches").toBe(
+      2,
+    );
     // …and the pager only claims it when the seam did not.
     expect(pageMarkup).toMatch(/seamOnward \? undefined : "st-route-next"/);
   });
@@ -372,16 +397,26 @@ describe("no-JS works, and nothing atlas replaced creeps back", () => {
     expect((pageMarkup.match(/<StudyRoute /g) ?? []).length).toBe(2);
     // Scoped to the position observer: the mermaid island legitimately writes
     // `innerHTML` with the SVG it just rendered, and that is a different script.
-    const observer = (pageScripts.match(/<script is:inline>[\s\S]*?<\/script>/g) ?? [])
+    const observer = (
+      pageScripts.match(/<script is:inline>[\s\S]*?<\/script>/g) ?? []
+    )
       .filter((s) => s.includes("data-toc-link"))
       .join("\n");
     expect(observer, "the position observer is gone").toBeTruthy();
-    expect(observer).not.toMatch(/cloneNode|createElement|innerHTML|appendChild/);
+    expect(observer).not.toMatch(
+      /cloneNode|createElement|innerHTML|appendChild/,
+    );
     expect(routeSrc).toMatch(/data-toc-link/);
   });
 
   it("keeps the shipped TOC hooks the observer and the styles both depend on", () => {
-    for (const hook of ["toc-aside", "toc-panel", "toc-label", "toc-rail", "toc-progress"]) {
+    for (const hook of [
+      "toc-aside",
+      "toc-panel",
+      "toc-label",
+      "toc-rail",
+      "toc-progress",
+    ]) {
       expect(pageMarkup, `${hook} is gone`).toContain(hook);
     }
     for (const hook of ["toc-list", "toc-link", "data-slug"]) {
@@ -390,7 +425,9 @@ describe("no-JS works, and nothing atlas replaced creeps back", () => {
   });
 
   it("drives every position mark from ONE observer", () => {
-    expect((pageScripts.match(/new IntersectionObserver/g) ?? []).length).toBe(3);
+    expect((pageScripts.match(/new IntersectionObserver/g) ?? []).length).toBe(
+      3,
+    );
     // …and the two extra observers are the reveal client's, not a second locator.
     expect(pageScripts).toContain("blockIO");
     expect(pageScripts).toContain("deptIO");
@@ -405,18 +442,26 @@ describe("no-JS works, and nothing atlas replaced creeps back", () => {
       "DomainSidebar",
       "reveal-fade-up",
     ]) {
-      expect(pageSrc, `${gone} was replaced by an atlas device`).not.toContain(gone);
+      expect(pageSrc, `${gone} was replaced by an atlas device`).not.toContain(
+        gone,
+      );
     }
   });
 
   it("animates one thing, gated, with a visible resting state", () => {
     // DECLARATIONS only: the string also appears in the `@supports` condition.
     const anims = pageCss.match(/^\s*animation-timeline:/gm) ?? [];
-    expect(anims.length, "one scroll-driven idea per page (§12 rule 6)").toBe(1);
+    expect(anims.length, "one scroll-driven idea per page (§12 rule 6)").toBe(
+      1,
+    );
     const at = pageCss.search(/^\s*animation-timeline:/m);
     const before = pageCss.slice(0, at);
-    expect(before.lastIndexOf("prefers-reduced-motion: no-preference")).toBeGreaterThan(0);
-    expect(before.lastIndexOf("@supports (animation-timeline")).toBeGreaterThan(0);
+    expect(
+      before.lastIndexOf("prefers-reduced-motion: no-preference"),
+    ).toBeGreaterThan(0);
+    expect(before.lastIndexOf("@supports (animation-timeline")).toBeGreaterThan(
+      0,
+    );
     // The resting state is declared OUTSIDE the gates.
     expect(pageCss).toMatch(/\.toc-progress \{[^}]*transform:\s*scaleY\(0\)/);
   });
