@@ -6,6 +6,7 @@ Update this file at the end of every session. It is the single source of truth f
 ## Phases
 
 ### Phase 0 — Foundation ✅ (Session 1)
+
 - [x] Decide content model (linked YAML MCQs). Delivery stack: **Astro web app**
       (an early Python/Textual TUI idea was dropped — see CLAUDE.md).
 - [x] Scaffold repo structure.
@@ -16,6 +17,7 @@ Update this file at the end of every session. It is the single source of truth f
 - [x] Content validation script (`scripts/validate_content.py`).
 
 ### Phase 1 — Content authoring (multiple sessions)
+
 Author `concepts.md` + `questions.yaml` per topic. Track per-topic below.
 Suggested order: start with high-frequency domains (Docker, Kubernetes,
 Spring Boot, System Design fundamentals).
@@ -28,6 +30,7 @@ See the per-domain checklist in **"Content progress"** below (generated from TOP
 
 _All six shipped, deployed, tested and CI'd. These boxes sat unchecked long after the
 fact; corrected 2026-08-23 against disk._
+
 - [x] Scaffold Astro + Tailwind + Preact in `web/`; content sync (`sync-content.mjs`)
       that reads `topics/` → content collection + per-pool question JSON.
 - [x] Pages: landing → grouped catalog → domain (grouped subtopics + filter) →
@@ -45,26 +48,26 @@ Khan Academy, Duolingo, Anki, Exercism, GitBook et al.; all localStorage-only). 
 plan lives in Claude memory (`web-design-enhancement-plan.md`). Highlights:
 
 - [x] **P0** Mastery grid + `/progress` page (per-subtopic cells from quiz accuracy),
-      headline stats, per-domain progress bars. *(Session 14; commit 0ad4aa2)*
+      headline stats, per-domain progress bars. _(Session 14; commit 0ad4aa2)_
 - [x] **P0** Streak counter with 1-day grace + header flame pill; milestone
-      celebrations (7/14/30/50/100). *(Sessions 14–15)*
+      celebrations (7/14/30/50/100). _(Sessions 14–15)_
 - [x] **P0** "Review missed questions" — per-subtopic (`?review=1`), domain-level CTA,
-      and per-card "N to review" badges. *(Sessions 14–15)*
+      and per-card "N to review" badges. _(Sessions 14–15)_
 - [x] **P1** Session presets (Quick 10 / Focused 25 / All missed) + end-of-session
-      summary (per-subtopic breakdown, trend vs last, smart next CTA). *(Session 15)*
-- [x] **P1** Client-side search (Pagefind, Cmd+K / "/"), scoped to study content. *(Session 15)*
+      summary (per-subtopic breakdown, trend vs last, smart next CTA). _(Session 15)_
+- [x] **P1** Client-side search (Pagefind, Cmd+K / "/"), scoped to study content. _(Session 15)_
 - [x] **P1** Callout blocks (TIP/WARNING/INTERVIEW/KEY-TAKEAWAY) + reading time +
-      page-top scroll-progress bar. *(Session 15)*
-- [x] Catalog mastery bars + header "% mastered" pill. *(Session 15)*
+      page-top scroll-progress bar. _(Session 15)_
+- [x] Catalog mastery bars + header "% mastered" pill. _(Session 15)_
 - [x] **P2** Domain sidebar nav (disclosure) + prev/next topic pager; per-domain
       Nerd Font icons (subset woff2); welcome-back warm-up banner; difficulty filter
       (difficulty re-added to slim pools); keyboard-shortcut hints; split
-      progress/activity reset. *(Session 16)*
+      progress/activity reset. _(Session 16)_
       _Sidebar is disclosure-only (not a persistent rail) and omitted on the domain
       page (cards already list subtopics) — deliberate scope calls._
-- [x] **P3** SRS-light scheduling (Leitner 1/3/7/14/30d). *(commit `db791e6`)*
+- [x] **P3** SRS-light scheduling (Leitner 1/3/7/14/30d). _(commit `db791e6`)_
 - [x] Multi-answer question type (select-all-that-apply, all-or-nothing scoring).
-      *(Session 45, commit `0df37de`)* — but only **79 questions across 8 of 460
+      _(Session 45, commit `0df37de`)_ — but only **79 questions across 8 of 460
       topics**, and the quiz UI was never click-through tested.
 - [ ] **P3** Achievement badges; self-test `<details>` blocks; code-snippet question type.
 - [ ] Import/export progress. **The last genuinely-open Phase 3 item** — and the only
@@ -90,7 +93,7 @@ Note: taxonomies for the 6 originally-unauthored domains were revised (Session 1
 and 5 new domains added; counts below reflect the current READMEs.
 
 | Domain | Topics | Authored |
-|---|---|---|
+| --- | --- | --- |
 | [System Design](topics/system-design/README.md) | 23 core + 8 adv + 7 design-patterns + 6 arch-patterns + 26 AWS | 70 ✅ (all tiers) |
 | [Spring Boot](topics/spring-boot/README.md) | 18 | 18 ✅ |
 | [Spring Framework Core](topics/spring-core/README.md) | 19 | 19 ✅ (all tiers) |
@@ -114,6 +117,20 @@ and 5 new domains added; counts below reflect the current READMEs.
 <!-- CONTENT-PROGRESS-END -->
 
 ## Session log
+
+- **Session 49 (2026-09-19) — 3D "showpiece" depth layer across every surface; §12's zero-3D ban
+  lifted by product decision.** Branch `feat/web-3d-showpiece`. Three competing proposals
+  (restrained / showpiece / learning-mechanic) were generated and compared; the user chose full
+  showpiece. Shipped: `web/src/styles/depth.css` + `web/src/scripts/depth.ts` (one file, one
+  delegated script — CONTRACT.md §14); hero = five real domain tiles fanned in Z with a slow orbit
+  and pointer tilt; landing demo + practice options are two-face flashcards that flip to a
+  per-option rationale; catalog tiles tilt toward the pointer with glare; `/domain` legs are a
+  shelf where depth = coverage; study plates/callouts lift on hover, think-prompt bodies turn up,
+  the seam's onward card peeks from behind; `/progress` cells stand at a Z set by mastery level.
+  New optional `rationales:` field in `questions.yaml` (validator + schema + sync → `<id>:r` in
+  `_explanations.json`); authored for `caching-and-cdn-031` (the landing demo). All motion
+  reduced-motion gated with static resting states; tilt never binds on touch. `check:marketing`
+  is now a _location_ rule (transforms live only in depth.css). Tests 377/377, `astro check` 0.
 
 - **Session 48 (2026-09-15) — five pages redesigned + java-jvm clarity topic 1/25, BOTH MERGED TO MAIN.**
   `main` is `3afd01a`. Two independent efforts, landed as separate commits.
@@ -201,7 +218,7 @@ and 5 new domains added; counts below reflect the current READMEs.
   `landing-3d-depth-2026-08` (`a470c5c`, `c0ebf91`): the 3D depth system (sticky deck,
   hero parallax, pointer tilt), the brand mark + full favicon set + a new
   `manifest.webmanifest` (the `icon-192/512` pair had been orphaned; `gen-csp-headers.mjs`
-  was *already* emitting `manifest-src 'self'`), and two WCAG AA contrast fixes.
+  was _already_ emitting `manifest-src 'self'`), and two WCAG AA contrast fixes.
   Browser-verified with Playwright before committing rather than trusting green gates:
   **0 contrast failures** across dark/light/mobile and 6 routes, primary-CTA hover 8.16:1,
   pointer tilt confirmed producing real rotation, reduced-motion fully visible, and no-JS
@@ -344,7 +361,7 @@ and 5 new domains added; counts below reflect the current READMEs.
   request — still shown on all other pages. (3) Added **gRPC** as a coming-soon domain
   (topics/grpc/README.md, 16-topic taxonomy; in COMING_SOON_DOMAINS). (4) **Hibernate & JPA Pass 1**
   (NEW authored domain) — 18 topics, **868 MCQs**, 34 Mermaid (all render clean). Current Jakarta
-  Persistence 3.1/3.2 (jakarta.* namespace) + Hibernate 6/7 + Spring Data JPA. Senior mechanism depth:
+  Persistence 3.1/3.2 (jakarta.*namespace) + Hibernate 6/7 + Spring Data JPA. Senior mechanism depth:
   persistence context/identity, dirty checking, flush order, lazy proxies + LazyInitializationException,
   the N+1 problem + full fix menu, cascade vs orphanRemoval, @Version optimistic locking, entity
   equals/hashCode pitfalls. Boundaries cross-ref messaging-databases (SQL/ACID)/spring-* (@Transactional)/
@@ -371,7 +388,7 @@ and 5 new domains added; counts below reflect the current READMEs.
   Same 3-stage deepen pattern as rest-api/networking/security. NEXT: performance-engineering.
 - **Session 37 (2026-07-22):** **Reliability Engineering & Operations Pass 1** (NEW domain, sequence)
   — 16 topics, **796 MCQs**, 43 Mermaid diagrams (all render 0-error, headless sweep). Grounded in the
-  Google SRE books, Nygard's *Release It!*, and the AWS Well-Architected Reliability pillar. Three
+  Google SRE books, Nygard's _Release It!_, and the AWS Well-Architected Reliability pillar. Three
   clusters: foundations & SLOs (availability/nines math, error-budgets & velocity tradeoff); resilience
   patterns (retries/timeouts/backoff, circuit breakers & bulkheads, load shedding & backpressure,
   graceful degradation, redundancy/failover/health checks, cascading failures & anti-patterns);
@@ -544,10 +561,10 @@ and 5 new domains added; counts below reflect the current READMEs.
   Hexagonal, Clean, Onion, Microkernel, +Blackboard added by verify), data-flow/event
   (Event-Driven, Pipe-and-Filter, CQRS, Event Sourcing, Batch), UI (MVC/MVP/MVVM), specialized
   (Blackboard, Primary-Replica, Broker). Each style: "Problem it solves" + diagram + trade-offs
-  + "differs-from"; overlapping styles CROSS-REFERENCE existing deep-dives (not duplicated).
+  - "differs-from"; overlapping styles CROSS-REFERENCE existing deep-dives (not duplicated).
   Inclusive language: Primary-Replica (one sanctioned recognition note + one teaching MCQ). Built
   via `architectural-patterns-authoring.js` (research → author → verify, 0 errors). Verify caught
-  + rebalanced SEVERE answer clustering (index 1 at 65-79% in 3 topics) and added a missing
+  - rebalanced SEVERE answer clustering (index 1 at 65-79% in 3 topics) and added a missing
   Blackboard section. Validator clean; my post-check confirmed no clustering (top ≤35%). System
   Design domain now 70 topics. Content-only commit.
 - **Session 25 (2026-07-20):** Messaging & Databases **Pass 1** — authored all 15 topics,
