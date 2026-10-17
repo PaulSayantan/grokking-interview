@@ -149,6 +149,10 @@ const SIMPLE_ENGLISH = [
   '',
   'Writing skills to apply: the authoritative standard is ' + SKILL + ' (C1–C13). C13 and the VOICE block above are the plain-English and no-machine-tells rules; follow both.',
   '',
+  '**Two structural overrides from the owner — these WIN over SKILL.md S2 and S6:**',
+  '- **The opening must set context.** Directly under the H1, write 3 to 5 short sentences that say plainly what this topic is, what the reader will learn (name the main areas in plain words, drawn from the H2 sections), and why it matters for what comes next. A plain "This topic teaches..." opener is WANTED here, even though S2 normally discourages it. A scenario-only opener that never says what the topic covers is the failure the owner rejected on topic 1.',
+  '- **No reading map.** Do not add a "Reading map" callout or any time-to-read / where-to-start block, even though S6 normally requires one. If your brief lists a missing reading map as a defect, ignore that item. `clarity_report.py` will print an S2 or S6 flag for this; that flag is expected and is not a failure.',
+  '',
   '**The one thing short sentences must never cost — fact safety.** When you split a long sentence, carry EVERY condition, qualifier, hedge and number into the new sentences. "X is usually Y under load" must not become "X is Y." Removing "usually", "often", "can" or "under load" invents a fact even though no number changed. If a sentence cannot be shortened without losing a condition, keep it longer.',
 ].join('\n')
 
