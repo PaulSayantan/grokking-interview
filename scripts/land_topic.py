@@ -290,7 +290,12 @@ def main() -> int:
         run([PY, "scripts/validate_content.py"])
         run([PY, "scripts/validate_content.py", "--check-lock"])
         cp = run([PY, "scripts/rewrite_audit.py", "--base", "HEAD", "--file", rel_c, "--no-ledger"], check=False)
-        if re.search(r"\bHARD\b", cp.stdout + cp.stderr):
+        # Gate on the exit code, not on the text. rewrite_audit returns 1 only when it has a
+        # HARD finding (or a ledger regression), but it ALWAYS prints a "HARD findings: N"
+        # summary line — so the old `re.search(r"\bHARD\b", …)` matched "HARD findings: 0"
+        # and stopped every landing, passing ones included.
+        if cp.returncode != 0:
+            print(cp.stdout[-2000:])
             die("rewrite_audit reports a HARD finding; read it, allowlist with a reason, or send back")
         cp = run([PY, "scripts/clarity_report.py", "--file", rel_c, "--json"], check=False)
         try:
