@@ -1,8 +1,32 @@
 # System Design Fundamentals and Interview Framework
 
-The foundations of system design include a framework for running a system design interview. You will turn vague prompts into requirements, make back-of-the-envelope estimates, learn key latency numbers, and use a structured interview method. You will set reliability targets, calculate availability, compare latency with throughput, and reason about scaling, state, failure, workload shape, CAP, consistency, and trade-offs. Every later system design topic builds on this vocabulary and method.
+The foundations of system design include a framework for running a system design interview. You will learn a structured interview method, turn vague prompts into requirements, make back-of-the-envelope estimates, and learn key latency numbers. You will set reliability targets, calculate availability, compare latency with throughput, and reason about scaling, state, failure, workload shape, CAP, consistency, and trade-offs. Every later system design topic builds on this vocabulary and method.
 
 The Appendix covers tail latency, durability, MTBF and MTTR, and modern architecture patterns.
+
+---
+
+## Structured interview approach
+
+A structured system design interview follows a fixed path from a vague prompt to a testable design.
+
+The structure keeps the API discussion from using up a 45-to-60-minute session. It reserves time for scale, failures, and trade-offs.
+
+RESHADED is a memory aid for requirements, estimation, storage schema, high-level design, API design, detailed design, evaluation, and a distinctive deep dive.
+
+A simple 45-minute schedule is:
+
+| Time | Work |
+|---:|---|
+| 0–7 min | Clarify scope and requirements. |
+| 7–12 min | Estimate traffic, storage, network, and memory. |
+| 12–15 min | Name the core entities and API. |
+| 15–30 min | Draw the main design and trace reads and writes. |
+| 30–45 min | Examine scaling, failures, and trade-offs. |
+
+Adapt the path to the problem. A pipeline needs sources, sinks, schemas, and data flow more than endpoints.
+
+The [Appendix](#detailed-interview-timing-and-reshaded) keeps the full sequence, diagram, timing notes, and senior-level expectations.
 
 ---
 
@@ -54,30 +78,6 @@ That last trip can consume most of a 200 ms p99 budget. A nearby cache or replic
 Treat these values as a teaching hierarchy, not permanent hardware facts. Measure the device, load, and route used by the real system.
 
 The [Appendix](#latency-ratios-and-request-path-implications) preserves the historical table, exact ratios, sequential versus random access, and request-path examples.
-
----
-
-## Structured interview approach
-
-A structured system design interview follows a fixed path from a vague prompt to a testable design.
-
-The structure keeps the API discussion from using up a 45-to-60-minute session. It reserves time for scale, failures, and trade-offs.
-
-RESHADED is a memory aid for requirements, estimation, storage schema, high-level design, API design, detailed design, evaluation, and a distinctive deep dive.
-
-A simple 45-minute schedule is:
-
-| Time | Work |
-|---:|---|
-| 0–7 min | Clarify scope and requirements. |
-| 7–12 min | Estimate traffic, storage, network, and memory. |
-| 12–15 min | Name the core entities and API. |
-| 15–30 min | Draw the main design and trace reads and writes. |
-| 30–45 min | Examine scaling, failures, and trade-offs. |
-
-Adapt the path to the problem. A pipeline needs sources, sinks, schemas, and data flow more than endpoints.
-
-The [Appendix](#detailed-interview-timing-and-reshaded) keeps the full sequence, diagram, timing notes, and senior-level expectations.
 
 ---
 
@@ -265,6 +265,39 @@ These sections go deeper than a first chapter needs. Return to them after the fu
 
 The detail sections follow the body in order, followed by advanced sections on modern patterns, tail latency, reliability, durability, NFR budgets, and senior-level trade-offs.
 
+### Detailed interview timing and RESHADED
+
+A system design interview usually runs 45 to 60 minutes, so it needs a structured track.
+
+A 45-minute session can lose its design depth when an API discussion consumes the first 20 minutes. Lack of structure is the #1 failure mode because it leaves no time for the hard trade-offs.
+
+The first 5 to 10 minutes should fix the scope and usable targets. Adjust that split when the prompt needs more discovery.
+
+Use the RESHADED steps in this order:
+
+1. Requirements fix the features, operating targets, and scope.
+2. Estimation converts those targets into QPS, storage, network, and memory.
+3. Storage schema names the core entities and their relationships.
+4. High-level design places clients, load balancers, services, databases, caches, and queues.
+5. API design fixes endpoints, request and response shapes, and pagination.
+6. Detailed design explains the hard mechanism, such as sharding, fan-out, or deduplication.
+7. Evaluation tests the design against its targets and finds bottlenecks or single points of failure.
+8. The distinctive deep dive explains the component that makes this problem different.
+
+```mermaid
+flowchart LR
+    A["Requirements"] --> B["Estimation"] --> C["Entities and API"] --> D["High-level design"]
+    D --> E["Deep dives, scale, and trade-offs"]
+```
+
+Use the sequence as a time guard and adapt its steps to the system. For a pipeline, replace most endpoint work with schemas, sources, sinks, and data flow. For a machine-learning system, add training data, evaluation, model serving, and feedback paths.
+
+A mid-level answer may stop after producing a sound high-level design. A senior or staff answer uses the back half to trace hard paths, quantify trade-offs, and lead the discussion. The first action on an open prompt is still to clarify scope and operating targets. Those decisions make every later component testable.
+
+A structured session produces targets such as “99.9% successful requests over 30 days.” Reliability vocabulary turns that sentence into a metric, a target, and a contract.
+
+---
+
 ### Requirement details and operating targets
 
 A useful design starts by fixing its features and measurable operating targets.
@@ -395,39 +428,6 @@ Cross-region latency depends on distance and route. An illustrative intercontine
 Modern NVMe random-read latency may fall around 20 to 100 µs under some workloads. Device, queue depth, block size, and load control the exact value. Measure the device you plan to use. The historical table still supplies the useful hierarchy.
 
 Latency estimates constrain individual operations. A timed interview also needs a sequence that protects enough time for the hard design choices.
-
----
-
-### Detailed interview timing and RESHADED
-
-A system design interview usually runs 45 to 60 minutes, so it needs a structured track.
-
-A 45-minute session can lose its design depth when an API discussion consumes the first 20 minutes. Lack of structure is the #1 failure mode because it leaves no time for the hard trade-offs.
-
-The first 5 to 10 minutes should fix the scope and usable targets. Adjust that split when the prompt needs more discovery.
-
-Use the RESHADED steps in this order:
-
-1. Requirements fix the features, operating targets, and scope.
-2. Estimation converts those targets into QPS, storage, network, and memory.
-3. Storage schema names the core entities and their relationships.
-4. High-level design places clients, load balancers, services, databases, caches, and queues.
-5. API design fixes endpoints, request and response shapes, and pagination.
-6. Detailed design explains the hard mechanism, such as sharding, fan-out, or deduplication.
-7. Evaluation tests the design against its targets and finds bottlenecks or single points of failure.
-8. The distinctive deep dive explains the component that makes this problem different.
-
-```mermaid
-flowchart LR
-    A["Requirements"] --> B["Estimation"] --> C["Entities and API"] --> D["High-level design"]
-    D --> E["Deep dives, scale, and trade-offs"]
-```
-
-Use the sequence as a time guard and adapt its steps to the system. For a pipeline, replace most endpoint work with schemas, sources, sinks, and data flow. For a machine-learning system, add training data, evaluation, model serving, and feedback paths.
-
-A mid-level answer may stop after producing a sound high-level design. A senior or staff answer uses the back half to trace hard paths, quantify trade-offs, and lead the discussion. The first action on an open prompt is still to clarify scope and operating targets. Those decisions make every later component testable.
-
-A structured session produces targets such as “99.9% successful requests over 30 days.” Reliability vocabulary turns that sentence into a metric, a target, and a contract.
 
 ---
 
