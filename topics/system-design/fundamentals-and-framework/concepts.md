@@ -16,28 +16,20 @@ you gain, (2) what you give up, and (3) the condition under which you'd flip the
 
 ## Functional and non-functional requirements
 
-**Intuition.** Requirements gathering is the first 5-10 minutes and it silently decides
-whether you pass. An interviewer opens with a deliberately vague prompt ("design Twitter")
-to see if you scope. Under-scoping means you design the wrong system; over-scoping means you
-run out of time.
+**Intuition:** Requirements gathering during the first 5-10 minutes of the interview silently decides whether you pass. An interviewer opens with a deliberately vague prompt ("design Twitter") to see if you can scope some follow-up queries regarding the designing requirements. Under-scoping means the interviewer will understand that you will design the wrong system, while over-scoping means you might run out of time.
 
-**Functional requirements (FRs)** describe *what* the system does — the features and API
-surface. For a Twitter-like feed: post a tweet, follow users, view a home timeline, like.
-They map directly to endpoints and entities.
+**Functional requirements (FRs):** discuss and describe *what* the system does or expected to do — the features and API surface. For a Twitter-like feed: post a tweet, follow users, view a home timeline, like. They map directly to endpoints and entities.
 
-**Non-functional requirements (NFRs)** describe *how well* the system does it — the quality
-attributes that dictate architecture: scale (DAU, QPS), latency budget (p99 < 200 ms),
-availability target (99.99%), consistency model (read-your-writes? eventual?), durability,
-security/compliance, and cost. **NFRs, not FRs, drive the interesting design decisions.**
+**Non-functional requirements (NFRs):** This discussion can be scoped once the preliminary functional requirement are designed. After that's done, discuss and describe *how well* the system needs to perform — certain quality attributes may dictate changes in the architecture: scale (DAU, QPS), latency budget (p99 < 200 ms), availability target (99.99%), consistency model (read-your-writes? eventual?), durability, security/compliance, and cost. **NFRs, not FRs, drive the interesting design decisions.**
 Two systems with identical features but different NFRs (a bank ledger vs a like-counter)
 have completely different architectures.
 
 **How to run it.**
 1. List 3-5 core FRs and *explicitly defer* the rest ("I'll treat DMs as out of scope").
-2. Nail the NFRs with numbers: DAU, read:write ratio, latency p99, availability, consistency.
+2. (Optional) Nail the NFRs with numbers: DAU, read:write ratio, latency p99, availability, consistency.
 3. Confirm scope with the interviewer before drawing anything.
 
-**Trade-offs woven in.** The consistency NFR is where CAP shows up: if the interviewer says
+**Trade-offs woven in:** The consistency NFR is where CAP shows up: if the interviewer says
 "followers can see a tweet a few seconds late" they've handed you permission to choose
 availability + eventual consistency (AP), which unlocks caching, replication, and async
 fan-out. If they say "account balance must never be wrong," you're in CP territory and pay
@@ -72,7 +64,7 @@ graded on precision — you're graded on whether your architecture is *sized cor
 
 Time: 1 day ≈ 86,400 s ≈ **~100K seconds** (round up for easy math). 1 month ≈ 2.5M s.
 
-**QPS.** `average QPS = daily requests / 86,400`. Peak QPS is typically **2-10x** average;
+**QPS:** `average QPS = daily requests / 86,400`. Peak QPS is typically **2-10x** average;
 use ~2x unless told otherwise.
 
 *Worked example — Twitter writes.* 200M DAU, each posts 2 tweets/day → 400M writes/day.
@@ -80,19 +72,19 @@ use ~2x unless told otherwise.
 timeline 20x/day → 4B reads/day → **40K read QPS**, ~80K peak. Read:write ≈ 10:1 → strongly
 read-heavy → cache the timeline, replicate reads.
 
-**Storage.** `daily bytes = writes/day × bytes/write`. A tweet ≈ 300 bytes text + metadata,
+**Storage:** `daily bytes = writes/day × bytes/write`. A tweet ≈ 300 bytes text + metadata,
 say 1 KB with indexes. 400M × 1 KB = **400 GB/day** → ~146 TB/year → multiply by replication
 factor (×3) → ~440 TB/year. Media dominates: 10% of tweets carry a 200 KB image → 40M ×
 200 KB = **8 TB/day** just for images. This is why you separate blob storage (S3) from the
 metadata DB.
 
-**Bandwidth.** `read bandwidth = read QPS × response size`. 80K QPS × 1 KB = 80 MB/s egress
+**Bandwidth:** `read bandwidth = read QPS × response size`. 80K QPS × 1 KB = 80 MB/s egress
 for text; media pushes this to GB/s → CDN.
 
-**Memory (cache sizing).** Apply the 80/20 rule: cache the hot 20%. If daily reads touch
+**Memory (cache sizing):** Apply the 80/20 rule: cache the hot 20%. If daily reads touch
 100 GB of distinct data and 20% is hot → **~20 GB cache** → fits on a handful of Redis nodes.
 
-**Trade-offs.** Estimation *is* trade-off justification: showing "40K read QPS, 4K write
+**Trade-offs:** Estimation *is* trade-off justification: showing "40K read QPS, 4K write
 QPS" is the evidence that lets you say "read replicas + cache, single-primary writes."
 Skipping the math means your scaling decisions are unfounded assertions the interviewer
 will poke holes in. Round aggressively — a candidate who spends 4 minutes on long division
@@ -141,11 +133,10 @@ Modern note: NVMe SSDs (~20-100 µs) and datacenter networks have improved, but 
 
 ---
 
-## The RESHADED and structured interview approach
+## Structured interview approach
 
 **Intuition.** A 45-60 minute interview needs a *track to run on*. Lack of structure is the
-#1 failure mode. RESHADED (Educative) and the equivalent Hello Interview "Delivery
-Framework" both give you an ordered checklist so you never freeze.
+#1 failure mode.
 
 **RESHADED** — the mnemonic:
 - **R**equirements — functional + non-functional, scope explicitly.
