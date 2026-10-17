@@ -31,6 +31,17 @@ const SOURCES = A.sources ||               // domain-specific primary sources fo
 // path (e.g. docs/continuity/system-design.core.yaml); the default is the unsharded file.
 const LEDGER = A.ledger ? ROOT + '/' + A.ledger : ROOT + '/docs/continuity/' + DOMAIN + '.yaml'
 
+// WHICH MODEL WRITES. `args.engine: 'pi'` hands the two prose-producing stages (write,
+// repair) to an external model through the `pi` CLI; brief, verify and fact-check stay
+// on the workflow's own model, so the reviewer is a DIFFERENT model from the writer.
+// Workflow agents cannot call a non-Claude model directly, so a thin driver agent writes
+// the task to disk, launches `pi` in the background, polls for its exit marker, and
+// reports. The driver is forbidden to touch the prose itself.
+const ENGINE = A.engine || 'claude'
+const PI_MODEL = A.piModel || 'kiro/gpt-5-6-sol'
+const PI_THINKING = A.piThinking || 'max'
+const PI_MAX_HOURS = A.piMaxHours || 6
+
 const SLUG = A.slug
 const POS = A.position
 const OUT = A.out
@@ -119,6 +130,28 @@ const VOICE = [
   '`python3 scripts/clarity_report.py --file <path>` reports every `c13_*` count and FLAGS em dashes above 4/1k. Run it on your output before you finish and fix what it finds; the verifier runs it too.',
 ].join('\n')
 
+// The owner's explicit sentence-level instruction for this wave. It OVERRIDES the VOICE
+// block's "C13 never licenses shortening sentences for their own sake": short sentences
+// are now the goal. What does not change is fact safety — a split may never drop a
+// condition, a hedge or a number.
+const SIMPLE_ENGLISH = [
+  '# SENTENCE STYLE — the owner\'s instruction for this wave (binding)',
+  '',
+  'The owner asked for this in their own words: explain each topic in **smaller, crisp, easy-to-understand sentences, in easy English that is grammatically correct**, using the right writing skills.',
+  '',
+  'What that means in practice:',
+  '- **One idea per sentence.** If a sentence carries two claims, split it. Aim for an average of about 15 words and treat 25 words as a ceiling you need a reason to cross.',
+  '- **Plain, everyday words first.** Use the technical term when it is the right term, but explain it in plain words the first time it appears.',
+  '- **Active voice, clear subject.** Say who or what does the action. "The load balancer sends the request", not "the request is sent".',
+  '- **Correct grammar and punctuation.** Complete sentences, matching tenses, consistent spelling (this domain is American English). No sentence fragments used for drama.',
+  '- **Short paragraphs.** Three to five sentences. Start each with the point, then support it.',
+  '- **Concrete before abstract.** Lead with an example or a number, then name the general rule it shows.',
+  '',
+  'Writing skills to apply: the authoritative standard is ' + SKILL + ' (C1–C13). C13 and the VOICE block above are the plain-English and no-machine-tells rules; follow both.',
+  '',
+  '**The one thing short sentences must never cost — fact safety.** When you split a long sentence, carry EVERY condition, qualifier, hedge and number into the new sentences. "X is usually Y under load" must not become "X is Y." Removing "usually", "often", "can" or "under load" invents a fact even though no number changed. If a sentence cannot be shortened without losing a condition, keep it longer.',
+].join('\n')
+
 // ---------------------------------------------------------------- 1. brief
 //
 // args.skipBrief lets the orchestrator reuse an existing OUT/brief.md after a crash
@@ -182,6 +215,57 @@ log('Brief ' + (A.skipBrief ? 'REUSED from disk' : 'done') + ' for ' + SLUG + (b
 
 // ---------------------------------------------------------------- 2. write
 
+// ---------------------------------------------------------------- the pi driver
+//
+// Runs one prose stage on PI_MODEL via the `pi` CLI. The driver agent is plumbing only:
+// it writes the task verbatim, launches pi detached (a 10-minute Bash cap would kill a
+// long `--thinking max` run otherwise), polls an exit marker in short sleeps so no single
+// tool call goes long, retries pi ONCE if the expected files are missing, then reports
+// from pi's own JSON report. It must never write or edit the prose.
+function viaPi(stage, taskPrompt, expectedFiles, opts) {
+  const task = OUT + '/' + stage + '-task.md'
+  const log = OUT + '/' + stage + '-pi.log'
+  const exit = OUT + '/' + stage + '-pi.exit'
+  const report = OUT + '/' + stage + '-report.json'
+  const keys = Object.keys(opts.schema.properties)
+  const fullTask = [
+    taskPrompt,
+    '',
+    '# HOW YOU ARE RUNNING',
+    '',
+    'You are running headless through the `pi` CLI with read, write, edit and bash tools, working directory ' + ROOT + '. Nobody will answer questions mid-run, so make every judgement call yourself and record it in your report.',
+    '',
+    '**When every file above is written, write ' + report + '** — a single JSON object with exactly these keys: ' + keys.map(k => '`' + k + '`').join(', ') + '. Strings where the brief asks for text, integers where it asks for counts, arrays where it asks for lists. This report replaces a structured-output tool you do not have, so it must be valid JSON.',
+  ].join('\n')
+
+  return agent([
+    '# YOU ARE A DRIVER, NOT A WRITER',
+    '',
+    'Your only job is to run the `' + stage + '` stage of a content rewrite on a different model (' + PI_MODEL + ') through the `pi` CLI, wait for it, and report what it produced. **You must not write, edit, summarise or "improve" any of its output files yourself** — the owner asked for this stage to be done by ' + PI_MODEL + ', and an output you touched is an output it did not write. If pi fails, you report failure; you do not fill the gap.',
+    '',
+    '## Steps',
+    '',
+    '1. `mkdir -p ' + OUT + '`. Then write the TASK below **verbatim, byte for byte** to `' + task + '` with your Write tool. Do not edit it, trim it or reformat it.',
+    '2. Remove any stale markers: `rm -f ' + exit + ' ' + report + '`.',
+    '3. Launch pi DETACHED so your Bash call returns at once:',
+    '   ```',
+    '   cd ' + ROOT + ' && nohup sh -c \'pi -p --no-session --model ' + PI_MODEL + ' --thinking ' + PI_THINKING + ' "$(cat ' + task + ')" > ' + log + ' 2>&1; echo $? > ' + exit + '\' >/dev/null 2>&1 &',
+    '   ```',
+    '4. Poll until `' + exit + '` exists. Use Bash calls of the form `for i in 1 2 3; do [ -f ' + exit + ' ] && break; sleep 170; done; ls -la ' + exit + ' 2>/dev/null; tail -c 400 ' + log + '` — never a single sleep longer than 170 seconds. Give up after ' + PI_MAX_HOURS + ' hours total and report a timeout.',
+    '5. When it exits: read the exit code and check that every expected file exists and is non-empty: ' + expectedFiles.map(f => '`' + OUT + '/' + f + '`').join(', ') + '.',
+    '6. **If pi exited non-zero OR any expected file is missing or empty, relaunch it ONCE** (steps 2–4 again; it will see its partial files and should continue from them). If the second run also fails, return what you know with the failure stated plainly.',
+    '7. Read `' + report + '`. Return its fields in your structured output. Where a key is missing or not valid JSON, say so in that field rather than inventing a value. For any integer field you cannot read, run `python3 scripts/clarity_report.py --file ' + OUT + '/' + expectedFiles[0] + '` and use the real measured figure, or 0 with the reason stated.',
+    '',
+    'Keep your structured output SHORT — paths, counts, pi\'s own verdicts. Never paste a file into it.',
+    '',
+    '---',
+    '',
+    '# TASK (write this verbatim to ' + task + ')',
+    '',
+    fullTask,
+  ].join('\n'), { ...opts, effort: 'low' })
+}
+
 phase('Write')
 
 // The writer returned an EMPTY response (0 output tokens, no tool call, stopReason
@@ -189,7 +273,7 @@ phase('Write')
 // ~13.5K-char prompt; the brief, verifier and fact-checker never did. So: 'high', and one
 // retry on a null result before the loop is allowed to fall through to verify.
 const WRITER_PROMPT = [
-    WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE,
+    WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE, '', SIMPLE_ENGLISH,
     '',
     '# YOUR TASK: rewrite ' + DOMAIN + ' topic ' + POS + ' of ' + COUNT + ' — `' + SLUG + '`',
     '',
@@ -248,10 +332,18 @@ const WRITER_OPTS = {
     },
 }
 
-let written = await agent(WRITER_PROMPT, WRITER_OPTS)
+// On engine 'pi' the driver already relaunches pi once on a failed run, so this outer
+// retry only fires if the DRIVER itself died.
+const WRITER_FILES = ['concepts.md', 'prompts.yaml', 'audit.md', 'ledger-append.yaml']
+const runWriter = (o) => ENGINE === 'pi'
+  ? viaPi('write', WRITER_PROMPT, WRITER_FILES, o)
+  : agent(WRITER_PROMPT, o)
+
+log('Writer engine for ' + SLUG + ': ' + (ENGINE === 'pi' ? PI_MODEL + ' (thinking ' + PI_THINKING + ')' : 'workflow model'))
+let written = await runWriter(WRITER_OPTS)
 if (written === null) {
   log('Writer returned nothing for ' + SLUG + '; retrying once')
-  written = await agent(WRITER_PROMPT, { ...WRITER_OPTS, label: 'write-retry:' + SLUG })
+  written = await runWriter({ ...WRITER_OPTS, label: 'write-retry:' + SLUG })
 }
 if (written === null) {
   log('Writer failed twice for ' + SLUG + '; stopping before verify so no agent reviews an absent file')
@@ -270,7 +362,7 @@ const [verify, factcheck] = await parallel([
   () =>
     agent(
       [
-        WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE,
+        WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE, '', SIMPLE_ENGLISH,
         '',
         '# YOUR TASK: adversarially verify this rewrite. You did not write it.',
         '',
@@ -380,9 +472,8 @@ const [verify, factcheck] = await parallel([
 
 phase('Repair')
 
-const repair = await agent(
-  [
-    WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE,
+const REPAIR_PROMPT = [
+    WHY, '', CONSTRAINTS, '', FACTS, '', ANTISTALL, '', VOICE, '', SIMPLE_ENGLISH,
     '',
     '# YOUR TASK: apply the verified findings and write the final files',
     '',
@@ -403,8 +494,9 @@ const repair = await agent(
     '## ADVERSARIAL VERIFIER', JSON.stringify(verify, null, 1),
     '',
     '## WEB FACT-CHECKER', JSON.stringify(factcheck, null, 1),
-  ].join('\n'),
-  {
+  ].join('\n')
+
+const REPAIR_OPTS = {
     label: 'repair:' + SLUG,
     phase: 'Repair',
     effort: 'xhigh',
@@ -421,7 +513,11 @@ const repair = await agent(
       },
       required: ['files_written', 'findings_applied', 'findings_rejected', 'facts_corrected', 'final_deltas', 'residual_risks', 'verdict'],
     },
-  }
-)
+}
+
+const REPAIR_FILES = ['final-concepts.md', 'final-prompts.yaml', 'final-ledger-append.yaml', 'repair-log.md']
+const repair = ENGINE === 'pi'
+  ? await viaPi('repair', REPAIR_PROMPT, REPAIR_FILES, REPAIR_OPTS)
+  : await agent(REPAIR_PROMPT, REPAIR_OPTS)
 
 return { slug: SLUG, position: POS, brief, written, verify, factcheck, repair }
