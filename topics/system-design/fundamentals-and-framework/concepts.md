@@ -156,8 +156,6 @@ The first 5 to 10 minutes should fix the scope and usable targets. In the exampl
 7. Evaluation tests the design against its targets and finds bottlenecks or single points of failure.
 8. The distinctive deep dive explains the component that makes this problem different.
 
-Hello Interview describes a similar route: requirements, core entities, API or interface, high-level design, and deep dives. A data pipeline can insert data flow before the high-level design.
-
 The following schedule protects the back half of a 45-minute session:
 
 | Time | Work |
@@ -344,7 +342,7 @@ Once state and traffic can move between instances, inspect every component whose
 
 ## Single points of failure
 
-Two application servers still fail together when both depend on one database primary or one TLS certificate.
+Two application servers or services can still fail together when both depend on common database primary or one TLS certificate.
 
 A **single point of failure (SPOF)** is a component whose failure stops the required service. The component may be a machine, a zone, a control plane, a credential, or a synchronous dependency. Finding it requires tracing the full request path and its recovery controls.
 
@@ -363,27 +361,11 @@ The following table maps each failed component to an independent replacement pat
 
 Replication means keeping data on at least two nodes.
 
-A load balancer may expose a floating virtual IP or use DNS failover between independent balancers. Round-robin and least-connections algorithms distribute traffic among healthy backends; they do not fail over the load balancer itself. Each failover method needs independent control and health paths.
-
-Kafka normally restricts leadership to replicas that are safe to lead. When unclean leader election is enabled, it can choose an out-of-sync replica after no safe candidate remains. That choice restores availability but can lose committed data. Newer Kafka releases may also track eligible leader replicas outside the current ISR; check the version and cluster settings.
+A **load balancer** may expose a floating virtual IP or use DNS failover between independent balancers. Round-robin and least-connections algorithms distribute traffic among healthy backends; they do not fail over the load balancer itself. Each failover method needs independent control and health paths.
 
 A **circuit breaker** stops calls after repeated failures and probes later for recovery. The circuit breaker keeps one failing dependency from consuming every worker.
 
 A **bulkhead** limits the resources one dependency or workload can consume. Timeouts and fallbacks then keep the limited failure from spreading through the request path.
-
-Database failover needs more than a replica. The system detects an unhealthy primary, chooses a sufficiently current replica, and stops the old primary from accepting writes. It then promotes the new primary and redirects clients. A noisy health check can cause flapping between leaders, and a false positive can promote a replica while the old primary still works.
-
-A **quorum** requires agreement from a majority or another configured threshold before leadership changes. A fencing token is a monotonically increasing number that lets storage reject writes from an older leader.
-
-Without fencing, the old primary can recover after a network split and continue writing. The new primary may write at the same time, creating split brain. Quorum limits which side may elect a leader, and fencing gives the data store a way to reject the stale side.
-
-Three replicas in one availability zone share power and network failure. Replicas in different zones can still share a bad deployment, configuration service, certificate, account limit, or destructive request. These shared causes make nominally separate copies fail together.
-
-Fault isolation reduces that correlation. Multi-zone placement separates facilities. Staggered deployments separate software versions over time. Independent cells limit a failed deployment or overload to one customer subset. Graceful degradation removes optional dependencies from the required path.
-
-Perfect independence is unavailable, so prioritize by probability and blast radius. Fix likely failures that remove the whole service before rare failures that affect a small optional feature. Test the promotion and fallback paths because unused redundancy can fail when needed.
-
-After the failure path is credible, the read-to-write ratio determines which storage and caching mechanisms deserve capacity.
 
 ---
 
