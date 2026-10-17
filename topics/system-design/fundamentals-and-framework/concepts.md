@@ -1,9 +1,6 @@
 # System Design Fundamentals and Interview Framework
 
-A timeline for 200 million daily users may look simple: post, follow, and load a feed. The design changes when the feed must stay below 200 ms during traffic peaks and survive a regional failure. Those numbers determine where data lives, how many copies exist, and which work can wait. Every later choice needs the same discipline. What must the system do, how well must it do it, and what price does each choice impose?
-
-> [!TIP]
-> **Reading map.** Allow about 56 minutes. Read the first five sections for the shared vocabulary. If you already estimate traffic and know the latency tiers, start at [SLA, SLO, SLI and error budgets](#sla-slo-sli-and-error-budgets). For a focused review, jump to [Tail latency, percentiles, and coordinated omission](#tail-latency-percentiles-and-coordinated-omission) and [Numbers and NFR budgets that drive the design](#numbers-and-nfr-budgets-that-drive-the-design).
+This topic teaches the foundations of system design and a framework for running a system design interview. You will turn vague prompts into requirements, make back-of-the-envelope estimates, learn key latency numbers, and use a structured interview method. You will set reliability targets, calculate availability, and reason about tail latency, durability, and recovery needs. You will compare stateless and stateful services, read-heavy and write-heavy systems, scaling choices, CAP, and consistency, then defend each trade-off. Every later system design topic builds on this vocabulary and method.
 
 ---
 
