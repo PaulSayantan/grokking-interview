@@ -1,10 +1,271 @@
 # System Design Fundamentals and Interview Framework
 
-This topic teaches the foundations of system design and a framework for running a system design interview. You will turn vague prompts into requirements, make back-of-the-envelope estimates, learn key latency numbers, and use a structured interview method. You will set reliability targets, calculate availability, and reason about tail latency, durability, and recovery needs. You will compare stateless and stateful services, read-heavy and write-heavy systems, scaling choices, CAP, and consistency, then defend each trade-off. Every later system design topic builds on this vocabulary and method.
+The foundations of system design include a framework for running a system design interview. You will turn vague prompts into requirements, make back-of-the-envelope estimates, learn key latency numbers, and use a structured interview method. You will set reliability targets, calculate availability, compare latency with throughput, and reason about scaling, state, failure, workload shape, CAP, consistency, and trade-offs. Every later system design topic builds on this vocabulary and method.
+
+The Appendix covers tail latency, durability, MTBF and MTTR, and modern architecture patterns.
 
 ---
 
 ## Functional and non-functional requirements
+
+Functional requirements describe what a system must do.
+
+Non-functional requirements describe how well it must work.
+
+For a timeline, posting and following are functional requirements. A target where 99 of 100 requests finish under 200 ms is non-functional. This is a p99 latency target. Availability, consistency, data survival, security, compliance, and cost are also non-functional.
+
+These requirements matter because the same feature can need different designs. A bank balance must stay exact. A social feed may arrive a few seconds late. That tolerance allows caches and asynchronous updates.
+
+Start with three to five core features. When the prompt supplies targets, record them. Otherwise label estimates as assumptions. Confirm both before choosing components.
+
+The [Appendix](#requirement-details-and-operating-targets) defines availability, p99 latency, daily active users (DAU), queries per second (QPS), and other detailed targets.
+
+---
+
+## Back-of-the-envelope estimation
+
+**Back-of-the-envelope estimation** turns expected usage into approximate traffic, storage, memory, and network needs.
+
+Estimates show whether one machine can handle the system or a fleet is necessary. Preserve the order of magnitude and state each assumption.
+
+Suppose 200 million daily users load a timeline 20 times per day. That makes 4 billion daily reads. A day has 86,400 seconds, which you can round to 100,000. The result is about 40,000 average read QPS. Assuming a 2-times peak gives about 80,000 QPS.
+
+Use these basic formulas:
+
+| Quantity | Formula |
+|---|---|
+| Average QPS | requests per day ÷ 86,400 |
+| Peak QPS | average QPS × assumed peak factor |
+| Daily storage | writes per day × stored bytes per write |
+| Network rate | QPS × bytes per response |
+
+The [Appendix](#estimation-details-and-capacity-arithmetic) keeps the powers of two (`2^10`, `2^20`, and `2^30` roughly map to KB, MB, and GB) and the full storage, media, network, cache, and replica arithmetic.
+
+---
+
+## Latency numbers every engineer should know
+
+Latency measures how long one operation takes. Remember the relative cost of memory, storage, and network operations.
+
+A memory access takes nanoseconds. A random SSD read takes microseconds. A data-center round trip takes fractions of a millisecond. A cross-continent round trip can take about 150 ms.
+
+That last trip can consume most of a 200 ms p99 budget. A nearby cache or replica can avoid a longer disk or network path.
+
+Treat these values as a teaching hierarchy, not permanent hardware facts. Measure the device, load, and route used by the real system.
+
+The [Appendix](#latency-ratios-and-request-path-implications) preserves the historical table, exact ratios, sequential versus random access, and request-path examples.
+
+---
+
+## Structured interview approach
+
+A structured system design interview follows a fixed path from a vague prompt to a testable design.
+
+The structure keeps the API discussion from using up a 45-to-60-minute session. It reserves time for scale, failures, and trade-offs.
+
+RESHADED is a memory aid for requirements, estimation, storage schema, high-level design, API design, detailed design, evaluation, and a distinctive deep dive.
+
+A simple 45-minute schedule is:
+
+| Time | Work |
+|---:|---|
+| 0–7 min | Clarify scope and requirements. |
+| 7–12 min | Estimate traffic, storage, network, and memory. |
+| 12–15 min | Name the core entities and API. |
+| 15–30 min | Draw the main design and trace reads and writes. |
+| 30–45 min | Examine scaling, failures, and trade-offs. |
+
+Adapt the path to the problem. A pipeline needs sources, sinks, schemas, and data flow more than endpoints.
+
+The [Appendix](#detailed-interview-timing-and-reshaded) keeps the full sequence, diagram, timing notes, and senior-level expectations.
+
+---
+
+## SLA, SLO, SLI and error budgets
+
+A service level indicator (SLI) measures service behavior.
+
+A **service level objective (SLO)** sets a target for that measurement.
+
+A service level agreement (SLA) is a customer contract that may add consequences.
+
+Suppose a service records 99.94% successful requests. Its internal target is 99.95%, while its customer promise is 99.9%. These are the SLI, the SLO, and the SLA, in that order.
+
+An error budget is the failure allowance left by an SLO. A 99.9% objective permits 0.1% bad events. Over a 30-day month, a time-based approximation allows 43.2 minutes of failure.
+
+Teams can accept measured release risk while most of the budget remains. They may freeze risky launches when failures consume it early.
+
+The [Appendix](#slo-windows-error-budgets-and-target-costs) explains measurement windows, failed-request budgets, burn rates, target costs, and contract examples.
+
+---
+
+## Availability nines and downtime math
+
+Availability is the share of time, or of eligible requests, in which the service works correctly. The table below uses time.
+
+Each extra nine cuts the allowed failure time by a factor of ten. The following values use a 30-day month.
+
+| Availability | Downtime per 30-day month |
+|---:|---:|
+| 99% | 7.2 hours |
+| 99.9% | 43.2 min |
+| 99.99% | 4.32 min |
+| 99.999% | about 25.9 s |
+
+Required dependencies reduce end-to-end availability. Three independent services at 99.9% compose to about 99.7% when every request needs all three.
+
+Replicas help only as far as their failures are independent. Two replicas in one availability zone can fail together.
+
+The [Appendix](#availability-composition-and-dependency-math) contains yearly and daily downtime, series and parallel formulas, dependency examples, and cross-region caveats.
+
+---
+
+## Latency versus throughput
+
+Throughput measures completed work per unit of time.
+
+Improving one can worsen the other. Batching can raise throughput by sharing setup costs. The first item waits for the batch to fill, so its latency rises.
+
+A queue can absorb a short burst. During sustained overload, arrivals exceed completions, so the queue and latency grow. Backpressure slows producers. Load shedding rejects lower-value work before the service becomes unusable.
+
+The [Appendix](#queueing-saturation-and-littles-law) explains Little's Law, parallel work, fan-out, saturation math, headroom, and latency percentiles.
+
+---
+
+## Vertical versus horizontal scaling
+
+**Vertical scaling** gives one machine more CPU, memory, or faster storage.
+
+Horizontal scaling adds machines and distributes the work.
+
+A PostgreSQL database may grow from one modest machine to a larger one. This keeps data and coordination local. Hardware eventually reaches a ceiling, and one host may remain a failure risk.
+
+More machines offer greater capacity. They can keep serving when one machine fails, if the copies sit in separate failure domains.
+
+More machines also require load balancing, partitioning, replication, and recovery from partial failures.
+
+| Choice | Main benefit | Main price |
+|---|---|---|
+| Larger machine | simple local coordination | hardware ceiling and one-host risk |
+| More machines | capacity and failure tolerance | distributed coordination |
+
+Start with the larger machine while measured capacity and recovery targets allow it. Add machines when those limits become real.
+
+The [Appendix](#scaling-limits-and-distributed-coordination) compares cost curves, scaling events, shared bottlenecks, and database growth paths.
+
+---
+
+## Stateless versus stateful services
+
+A stateless service keeps no per-client state between requests. Any healthy instance can serve the next request.
+
+A **stateful service** keeps local data or connections that later work needs. Databases, Kafka brokers, and WebSocket servers are common examples.
+
+Three stateless API instances can share traffic while Redis stores their sessions. Losing one instance removes compute capacity, but it does not lose the authoritative session. Redis then becomes a shared latency and availability dependency.
+
+A WebSocket connection stays on one server. A failure requires reconnection, migration, or routing to the state owner.
+
+Keep replaceable compute stateless when the shared-store call fits the latency budget. Keep state local when its speed or ownership benefit justifies harder recovery.
+
+The [Appendix](#state-ownership-tokens-and-connection-routing) explains JWT limits, session stores, consistent hashing, and state rebalancing.
+
+---
+
+## Single points of failure
+
+A single point of failure (SPOF) is one component whose failure stops a required service.
+
+Two application servers still share a SPOF when both need one database primary or one certificate for TLS, the encryption protocol behind HTTPS. Trace the full request path, including control planes and credentials.
+
+**Failover** moves work from a failed component to a healthy replacement.
+
+A **correlated failure** takes down several components through one shared cause.
+
+For each required component, name its replacement path and the decision that activates it. Replication alone is incomplete protection.
+
+The [Appendix](#failover-correlated-failures-and-split-brain) covers split brain, quorum, fencing, graceful degradation, automated promotion, shared failure causes, and fault isolation.
+
+---
+
+## Read-heavy versus write-heavy systems
+
+A **read-heavy system** performs far more reads than writes.
+
+A **write-heavy system** receives enough writes that ingestion and storage become its main limits.
+
+A timeline with 40,000 average read QPS and 4,000 write QPS has a 10:1 ratio. Caches, read replicas, and precomputed views can reduce read work. Their price is staleness, invalidation, and extra write work.
+
+A sensor service receiving 500,000 events each second may partition by device and append events to a durable log. Consumers can process batches at a sustainable rate. This adds queue delay and broker operation.
+
+Use the ratio as a starting clue. Measure the actual bottleneck before adding caches, replicas, or partitions.
+
+The [Appendix](#read-and-write-path-mechanics) explains cache choices, replica lag, read-your-writes, denormalization, LSM trees, compaction, and timeline fan-out.
+
+---
+
+## CAP, PACELC and consistency trade-offs
+
+A network partition is a network fault that splits nodes into groups that cannot reach each other. Clients may still reach both sides.
+
+**Consistency** describes which values reads may return after writes.
+
+**Linearizable consistency** makes operations behave as if every client used one current copy. It also preserves real-time order.
+
+The CAP theorem says a partitioned system cannot guarantee both linearizable consistency and availability for every request. A CP system rejects or delays work that cannot reach enough nodes. An AP system keeps serving and reconciles divergent values later.
+
+An inventory reservation may reject checkout rather than sell the final item twice. A social like counter may accept temporary disagreement rather than return an error.
+
+PACELC adds the normal case. During a partition, choose availability or consistency. Else, choose lower latency or consistency.
+
+The business invariant decides the trade. Balances, reservations, locks, and leader election often need stronger consistency. Feeds, likes, counters, and catalogs often tolerate bounded staleness.
+
+The [Appendix](#deep-cap-pacelc-quorum-and-spanner-details) covers system examples, TrueTime, commit wait, quorum overlap, sloppy quorums, repair, and per-operation choices.
+
+---
+
+## Trade-offs and when to use what
+
+A **trade-off** exchanges one useful property for another. Every component should buy a named benefit at a stated price.
+
+| Decision | Choose the first option when | Choose the second option when | Price being compared |
+|---|---|---|---|
+| Vertical or horizontal scaling | one machine meets capacity and recovery targets | capacity or failure tolerance requires a fleet | local simplicity or distributed capacity |
+| Stateless or stateful service | any instance should serve a request | local data or a live connection needs an owner | easy replacement or local-state speed |
+| Strong or eventual consistency | stale data can break an invariant | bounded staleness causes less harm than rejection | current reads or availability and latency |
+| Synchronous call or event | the caller needs an answer now | consumers may process later | immediate coupling or delayed visibility |
+| Cache or origin-only reads | repeated reads tolerate a freshness rule | every read needs the current value | latency and capacity or freshness simplicity |
+| Batching or immediate work | throughput matters most | interactive latency matters most | throughput or waiting time |
+
+A payment ledger usually chooses transactions and strong consistency. A large timeline can use caches and read replicas when seconds of staleness are acceptable.
+
+State the requirement, mechanism, price, and condition that would change each choice. The [Appendix](#detailed-trade-off-boundaries) keeps the complete comparison and regional examples.
+
+---
+
+## Common interview follow-up questions
+
+Some of these draw on material in the Appendix.
+
+1. You estimated 40,000 read QPS. How did you derive it, and how would you size the cache?
+2. What happens when the database primary fails, and what do users observe during failover?
+3. The measured p99 is 400 ms against a 200 ms objective. Which path measurements would you inspect first?
+4. Show one stale-read scenario under eventual consistency and one way to protect read-your-writes.
+5. A publisher has 50 million followers. Which part of fan-out-on-write reaches its limit?
+6. Which SLO would you choose, and what business need would justify 99.999%?
+7. How would the service survive an availability-zone or regional failure?
+8. Why would this workflow use events instead of a synchronous call, and what price does that impose?
+9. Two required components each provide 99.9% availability. What is their independent series availability?
+10. Write traffic rises tenfold. Which bottleneck would you measure first, and which write-scaling mechanism fits it?
+
+---
+
+## Appendix
+
+These sections go deeper than a first chapter needs. Return to them after the fundamentals feel solid.
+
+The detail sections follow the body in order, followed by advanced sections on modern patterns, tail latency, reliability, durability, NFR budgets, and senior-level trade-offs.
+
+### Requirement details and operating targets
 
 A useful design starts by fixing its features and measurable operating targets.
 
@@ -39,7 +300,7 @@ Once scope and targets are fixed, estimation turns 200 million users into traffi
 
 ---
 
-## Back-of-the-envelope estimation
+### Estimation details and capacity arithmetic
 
 A design for 200 million daily users needs numbers before it needs a cache or database.
 
@@ -86,7 +347,7 @@ Cache sizing starts with the distinct bytes touched during the chosen window. Us
 > [!INTERVIEW]
 > Can you round each calculation aloud, preserve its order of magnitude, and connect the result to one component choice?
 
-### From estimates to design choices
+#### From estimates to design choices
 
 The arithmetic supports the choices. About 40,000 read QPS and 4,000 write QPS justify a read cache and replicas. About 8 TB of new media per day justifies separate blob storage and a CDN. Long division adds little value once a safe rounded result fixes the design class.
 
@@ -94,7 +355,7 @@ Traffic volume tells you how much work exists; latency numbers show which operat
 
 ---
 
-## Latency numbers every engineer should know
+### Latency ratios and request-path implications
 
 One cross-continent round trip can consume 150 ms of a 200 ms p99 budget before the service does any work.
 
@@ -123,7 +384,7 @@ The table puts a 100 ns RAM access and a 150 µs random SSD read about 1,500 tim
 
 Sequential access changes the comparison. An SSD can read a contiguous 1 MB block in about 1 ms in the teaching table. Fifty serial 4 KB reads move only 200 KB and cost about 7.5 ms before queueing. At the same 150 µs per read, 250 serial reads move about 1 MB and cost 37.5 ms. Logs append records in order rather than rewriting scattered records in place. A log-structured merge tree collects writes in memory, flushes them as sorted files, and merges those files later. Kafka brokers append records to ordered log segments. These patterns turn scattered updates into larger sequential writes.
 
-### What the ratios imply for a request path
+#### What the ratios imply for a request path
 
 A service that performs 100 sequential 0.5 ms data-center round trips spends about 50 ms on network waits alone. Batching combines work into fewer calls. Parallel calls overlap waits, although the slowest call still controls completion.
 
@@ -137,15 +398,15 @@ Latency estimates constrain individual operations. A timed interview also needs 
 
 ---
 
-## Structured interview approach
+### Detailed interview timing and RESHADED
 
 A system design interview usually runs 45 to 60 minutes, so it needs a structured track.
 
 A 45-minute session can lose its design depth when an API discussion consumes the first 20 minutes. Lack of structure is the #1 failure mode because it leaves no time for the hard trade-offs.
 
-The first 5 to 10 minutes should fix the scope and usable targets. In the example 45-minute schedule below, clarification and requirements occupy the first 7 minutes. Adjust that split when the prompt needs more discovery.
+The first 5 to 10 minutes should fix the scope and usable targets. Adjust that split when the prompt needs more discovery.
 
-**RESHADED** is a mnemonic for requirements, estimation, storage schema, high-level design, API design, detailed design, evaluation, and a distinctive deep dive.
+Use the RESHADED steps in this order:
 
 1. Requirements fix the features, operating targets, and scope.
 2. Estimation converts those targets into QPS, storage, network, and memory.
@@ -155,17 +416,6 @@ The first 5 to 10 minutes should fix the scope and usable targets. In the exampl
 6. Detailed design explains the hard mechanism, such as sharding, fan-out, or deduplication.
 7. Evaluation tests the design against its targets and finds bottlenecks or single points of failure.
 8. The distinctive deep dive explains the component that makes this problem different.
-
-The following schedule protects the back half of a 45-minute session:
-
-| Time | Work |
-|---:|---|
-| 0–2 min | Clarify the prompt. |
-| 2–7 min | Write functional and non-functional requirements. |
-| 7–12 min | Estimate traffic, storage, network, and memory. |
-| 12–15 min | Name core entities and the API. |
-| 15–30 min | Draw the high-level design and trace reads and writes. |
-| 30–45 min | Examine scaling, failures, and trade-offs. |
 
 ```mermaid
 flowchart LR
@@ -181,7 +431,7 @@ A structured session produces targets such as “99.9% successful requests over 
 
 ---
 
-## SLA, SLO, SLI and error budgets
+### SLO windows, error budgets, and target costs
 
 A service can record 99.94% successful requests this month, target 99.95%, and promise customers 99.9%.
 
@@ -197,7 +447,7 @@ The team can use that budget to balance releases and reliability work. When most
 
 A **burn-rate alert** compares the current bad-event rate with the rate the SLO can sustain. A burn rate of 1 would use the full budget across the compliance window. A fast-burn window catches a sharp outage. A slower window catches persistent low-level errors.
 
-### What the target costs
+#### What the target costs
 
 Each extra nine cuts the allowed failures by a factor of ten. Moving from 99.9% to 99.99% cuts a 30-day time budget from 43.2 minutes to 4.32 minutes. The design may need more fault isolation, faster failover, additional regions, and fewer synchronous dependencies.
 
@@ -213,7 +463,7 @@ An SLO states the target for one service. Availability composition shows whether
 
 ---
 
-## Availability nines and downtime math
+### Availability composition and dependency math
 
 A 99.99% target permits about 52.6 minutes of failure per year.
 
@@ -246,7 +496,7 @@ The formulas give a ceiling only after you identify shared failure causes. Reque
 
 ---
 
-## Latency versus throughput
+### Queueing, saturation, and Little's Law
 
 A service can finish 2,000 requests each second while each request spends 50 ms inside it.
 
@@ -258,13 +508,9 @@ The example has 2,000 requests per second and 0.05 seconds of latency. Little’
 
 The three quantities describe one flow. Throughput counts completions per second. Latency measures each request’s residence time. In-flight work counts requests currently using or waiting for the service. If any two are known under stable conditions, the third follows.
 
-Batching waits for several items and processes them together. It can raise throughput by spreading setup cost across the batch. Each early item waits for the batch to fill, so its latency rises. Kafka writes, bulk database operations, and graphics-processing-unit inference can make this exchange worthwhile.
-
 Pipelining and parallel work can raise throughput by overlapping independent waits. They do not guarantee lower latency because contention and the slowest branch can still control completion. A fan-out request that waits for 100 branches completes when its slowest required branch does.
 
-A queue can absorb a short burst while workers keep a sustainable completion rate. During sustained overload, arrivals outpace completions and the queue grows. Backpressure slows producers. Load shedding rejects lower-value work before the queue consumes all time and memory.
-
-### Why saturation bends the curve
+#### Why saturation bends the curve
 
 Let `ρ` mean the fraction of capacity in use. In this idealized single-server queue, total mean response time grows in proportion to `1 / (1 − ρ)`. Incoming work waits longer because fewer idle intervals remain as the server fills. The response-time multiplier is 2 at 50%, 5 at 80%, 10 at 90%, and 100 at 99%. The waiting portion alone follows `ρ / (1 − ρ)`.
 
@@ -283,7 +529,7 @@ Capacity can grow through a larger machine or through more machines, and those c
 
 ---
 
-## Vertical versus horizontal scaling
+### Scaling limits and distributed coordination
 
 A small product may run for years on one large PostgreSQL machine and a few read replicas.
 
@@ -312,7 +558,7 @@ Horizontal application tiers work best when any machine can serve any request, w
 
 ---
 
-## Stateless versus stateful services
+### State ownership, tokens, and connection routing
 
 Three application instances can share traffic freely only when a later request does not depend on memory inside one chosen instance.
 
@@ -340,9 +586,9 @@ Once state and traffic can move between instances, inspect every component whose
 
 ---
 
-## Single points of failure
+### Failover, correlated failures, and split brain
 
-Two application servers or services can still fail together when both depend on common database primary or one TLS certificate.
+Two application servers or services can still fail together when both depend on one database primary or one TLS certificate.
 
 A **single point of failure (SPOF)** is a component whose failure stops the required service. The component may be a machine, a zone, a control plane, a credential, or a synchronous dependency. Finding it requires tracing the full request path and its recovery controls.
 
@@ -367,9 +613,21 @@ A **circuit breaker** stops calls after repeated failures and probes later for r
 
 A **bulkhead** limits the resources one dependency or workload can consume. Timeouts and fallbacks then keep the limited failure from spreading through the request path.
 
+Database failover needs more than a replica. The system detects an unhealthy primary, chooses a sufficiently current replica, and stops the old primary from accepting writes. It then promotes the new primary and redirects clients. A noisy health check can cause flapping between leaders, and a false positive can promote a replica while the old primary still works.
+
+A **quorum** requires agreement from a majority or another configured threshold before leadership changes. A fencing token is a monotonically increasing number that lets storage reject writes from an older leader.
+
+Without fencing, the old primary can recover after a network split and continue writing. The new primary may write at the same time, creating split brain. Quorum limits which side may elect a leader, and fencing gives the data store a way to reject the stale side.
+
+Three replicas in one availability zone share power and network failure. Replicas in different zones can still share a bad deployment, configuration service, certificate, account limit, or destructive request. These shared causes make nominally separate copies fail together.
+
+Fault isolation reduces that correlation. Multi-zone placement separates facilities. Staggered deployments separate software versions over time. Independent cells limit a failed deployment or overload to one customer subset. Graceful degradation removes optional dependencies from the required path.
+
+Perfect independence is unavailable, so prioritize by probability and blast radius. Fix likely failures that remove the whole service before rare failures that affect a small optional feature. Test the promotion and fallback paths because unused redundancy can fail when needed.
+
 ---
 
-## Read-heavy versus write-heavy systems
+### Read and write path mechanics
 
 The 200M-DAU timeline handles about 40,000 average read QPS and 4,000 average write QPS.
 
@@ -405,7 +663,7 @@ Replication and caches introduce stale views, so the design needs a precise rule
 
 ---
 
-## CAP, PACELC and consistency trade-offs
+### Deep CAP, PACELC, quorum, and Spanner details
 
 Two database replicas can remain healthy while a broken network link prevents either one from hearing the other.
 
@@ -421,7 +679,7 @@ CAP describes the forced choice during a partition. **PACELC** adds the normal c
 
 Google Spanner uses bounded clock uncertainty from TrueTime to order transactions across machines. **External consistency** means committed transactions appear in one order that respects real time: if one finishes before another starts, every observer sees them in that order. Spanner delays acknowledgment until the chosen commit timestamp is definitely in the past. That delay is called commit wait. Spanner can overlap it with Paxos, the protocol replicas use to agree on a value, so the extra delay may be small.
 
-### Why quorum sets overlap
+#### Why quorum sets overlap
 
 Suppose a key has `N = 3` replicas. The write contacts two replicas. The read also contacts two replicas. With only three replicas, those two sets must share one member. The arithmetic says `R + W = 4 > N = 3`. The shared replica can carry the newest acknowledged version when the protocol compares versions correctly.
 
@@ -435,11 +693,28 @@ Choose consistency for balances, inventory reservations, unique constraints, loc
 
 Choose availability and later reconciliation for feeds, likes, counters, sessions, and catalogs when bounded staleness causes less harm than an error. Read-your-writes handling can protect a user’s own recent changes without making every read globally linearizable.
 
-A synchronous inventory check needs a current answer before checkout continues. An analytics event can arrive later. Event-driven, CQRS, and CDC patterns address timing and data-flow needs. Cells address fault isolation.
+A synchronous inventory check needs a current answer before checkout continues. An analytics event can arrive later.
 
 ---
 
-## Modern patterns event-driven, CQRS, CDC, and cell-based
+### Detailed trade-off boundaries
+
+For each decision, state the requirement, the chosen mechanism, its price, and the condition that would change it.
+
+| Decision | Choose the first option when | Choose the second option when | Price being compared |
+|---|---|---|---|
+| Fan-out on write or read | ordinary accounts dominate and reads must be cheap | very large publishers make write fan-out excessive | read speed or write amplification |
+| SQL or a non-relational store | transactions, joins, and relational constraints dominate | access patterns need partitioned scale or flexible records | relational guarantees or distribution freedom |
+| Additional nines | outage cost exceeds added isolation and automation cost | reduced service is acceptable | failure allowance or money and operational work |
+| CQRS or one model | read and write shapes need independent scaling, with event sourcing when a replayable event log is worth its cost | simple CRUD meets the targets | specialized paths and history or one source shape |
+
+A region-outage requirement changes placement and capacity. The service needs data and enough spare compute in another region, plus routing that has been tested. Synchronous writes across three regions can preserve a stronger invariant for chat, but their network delay may violate an interactive target. Local acknowledgment with later replication gives lower latency and accepts a recovery or conflict window.
+
+Use the table to check whether each component follows from a measured requirement. A measured requirement points to the mechanism. Its stated boundary prevents premature complexity.
+
+---
+
+### Modern patterns event-driven, CQRS, CDC, and cell-based
 
 An order service can accept an order while email and analytics consumers remain offline for ten minutes.
 
@@ -459,7 +734,7 @@ This separation helps extreme read-to-write skew and complex read shapes. It als
 
 A **write-ahead log (WAL)** records a database change before the database writes the changed data page. The WAL must reach durable storage before the changed page does, or recovery may see a page without its preceding log record. Tools can publish committed changes to search indexes, caches, warehouses, and other services.
 
-### How an outbox closes the dual-write gap
+#### How an outbox closes the dual-write gap
 
 Suppose one request updates an order row and then publishes `OrderCreated` to Kafka. A crash between those actions leaves the database and broker inconsistent. Reversing the order creates the opposite inconsistency.
 
@@ -475,7 +750,7 @@ Asynchronous work and wide fan-out make averages less useful because one slow br
 
 ---
 
-## Tail latency, percentiles, and coordinated omission
+### Tail latency, percentiles, and coordinated omission
 
 A service with 1 million daily requests and p99 of 2 seconds places roughly 10,000 requests in its slowest 1%. With a continuous distribution, about 1% exceed the p99 threshold.
 
@@ -497,7 +772,7 @@ A request that waits for 100 independent backends amplifies a 1% slow event. The
 
 The fan-out calculation puts the node-level p99 value near the request’s p37 under the stated independence assumptions. About 63.4% of requests take at least that value, so about 36.6% finish below it.
 
-### How systems cut and measure the tail
+#### How systems cut and measure the tail
 
 A hedged request sends a duplicate to another replica after the original crosses a delay threshold, then uses the first result. Triggering near p95 duplicates about 5% of calls under that measured distribution. This can cut p99 sharply when rare replica delays dominate. Cancellation timing and downstream work determine the real added load. Hedging needs spare capacity and independent replicas.
 
@@ -521,7 +796,7 @@ Tail behavior affects both recovery time and the amount of failure an availabili
 
 ---
 
-## Availability math, MTBF, MTTR, and the cost of nines
+### Availability math, MTBF, MTTR, and the cost of nines
 
 A service that fails once every 720 hours and needs 1 hour to recover reaches `720 / 721 = 99.86%` steady-state availability.
 
@@ -557,7 +832,7 @@ Availability measures whether the service can answer now. Durability measures wh
 
 ---
 
-## Durability, RPO, RTO, and data-loss math
+### Durability, RPO, RTO, and data-loss math
 
 A database can answer every read now and still lose the last 2 seconds of acknowledged writes after its primary fails.
 
@@ -588,7 +863,7 @@ The design can now turn latency, availability, consistency, and durability targe
 
 ---
 
-## Numbers and NFR budgets that drive the design
+### Numbers and NFR budgets that drive the design
 
 A 200 ms p99 target already fails when serial work costs `40 + 5 + 20 + 140 = 205 ms`.
 
@@ -612,7 +887,7 @@ A consistency target can remove otherwise useful shortcuts. Linearizable reads m
 
 A durability target can add synchronous WAL and replica work. An availability target can require extra zones, fallback paths, and automated promotion. Those choices add cost and may add latency, so budgets interact rather than standing alone.
 
-### From budgets to capacity
+#### From budgets to capacity
 
 The cache formula works with either average or peak traffic. At 100,000 read QPS, a 95% hit rate sends 5,000 QPS to the database:
 
@@ -644,7 +919,7 @@ A useful design discussion now has enough evidence to defend each choice and cha
 
 ---
 
-## Driving the interview and defending trade-offs at senior level
+### Driving the interview and defending trade-offs at senior level
 
 When someone challenges a cache choice at 40,000 read QPS, restate the freshness and p99 targets before changing the design.
 
@@ -658,7 +933,7 @@ Numbers make the argument testable. A fan-out of 100 independent calls hits a 1%
 
 Volunteer failures while the relevant component is on the board. For a primary database, state detection, promotion, fencing, RPO, and RTO. For a cache, state origin capacity, request coalescing, and jittered expiry. For a zone, state placement and available failover capacity.
 
-### How to respond when a constraint changes
+#### How to respond when a constraint changes
 
 First restate the requirement that supported the choice. Then identify whether the challenge changes that requirement or exposes a missing failure. Keep the choice when its evidence still holds. Change it when the new condition crosses the stated boundary.
 
@@ -669,48 +944,6 @@ Explain asynchronous communication with the same structure. The separation lets 
 Avoid component names without workload reasons. Avoid averages when the target uses a percentile. Treat replicas as correlated until placement and control paths show independence. Stop adding components after the design meets the stated targets with credible headroom.
 
 A defensible answer states the requirement, gives the supporting number, names the price, and identifies the condition that changes the choice.
-
-The final comparison table turns that decision structure into a compact review aid.
-
----
-
-## Trade-offs and when to use what
-
-For each decision, state the requirement, the chosen mechanism, its price, and the condition that would change it.
-
-| Decision | Choose the first option when | Choose the second option when | Price being compared |
-|---|---|---|---|
-| Vertical or horizontal scaling | one machine meets capacity and recovery targets | capacity, elasticity, or machine-failure tolerance requires a fleet | local simplicity or distributed capacity |
-| Stateless or stateful service | any application instance should serve a request | local data or a live connection must stay with an owner | easy replacement or local-state speed |
-| Strong or eventual consistency | stale data can violate a business invariant | bounded staleness causes less harm than rejection | current reads or availability and latency |
-| Synchronous RPC or events | the caller needs an immediate answer | consumers may process later and bursts need buffering | one call path or temporal separation |
-| Cache or origin-only reads | repeated reads tolerate a freshness policy | every read needs the current origin value | latency and capacity or freshness simplicity |
-| Fan-out on write or read | ordinary accounts dominate and reads must be cheap | very large publishers make write fan-out excessive | read speed or write amplification |
-| SQL or a non-relational store | transactions, joins, and relational constraints dominate | access patterns need partitioned scale or flexible records | relational guarantees or distribution freedom |
-| Additional nines | outage cost exceeds added isolation and automation cost | reduced service is acceptable | failure allowance or money and operational work |
-| Batching or immediate processing | total throughput dominates per-item delay | interactive latency dominates setup efficiency | throughput or waiting time |
-| CQRS or one model | read and write shapes need independent scaling, with event sourcing when a replayable event log is worth its cost | simple CRUD meets the targets | specialized paths and history or one source shape |
-
-A payment ledger usually needs transactions and strong consistency. A timeline read path for 200 million daily users can use caches and read replicas when seconds of staleness are allowed. An analytics pipeline can batch records, while an interactive API should protect p99 latency.
-
-A region-outage requirement changes placement and capacity. The service needs data and enough spare compute in another region, plus routing that has been tested. Synchronous writes across three regions can preserve a stronger invariant for chat, but their network delay may violate an interactive target. Local acknowledgment with later replication gives lower latency and accepts a recovery or conflict window.
-
-Use the table to check whether each component follows from a measured requirement. A measured requirement points to the mechanism. Its stated boundary prevents premature complexity.
-
----
-
-## Common interview follow-up questions
-
-1. You estimated 40,000 read QPS. How did you derive it, and how would you size the cache?
-2. What happens when the database primary fails, and what do users observe during failover?
-3. The measured p99 is 400 ms against a 200 ms objective. Which path measurements would you inspect first?
-4. Show one stale-read scenario under eventual consistency and one way to protect read-your-writes.
-5. A publisher has 50 million followers. Which part of fan-out-on-write reaches its limit?
-6. Which SLO would you choose, and what business need would justify 99.999%?
-7. How would the service survive an availability-zone or regional failure?
-8. Why would this workflow use events instead of a synchronous call, and what price does that impose?
-9. Two required components each provide 99.9% availability. What is their independent series availability?
-10. Write traffic rises tenfold. Which bottleneck would you measure first, and which write-scaling mechanism fits it?
 
 ---
 
