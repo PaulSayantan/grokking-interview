@@ -1,1011 +1,597 @@
 # Scalability and Load Balancing
 
-Scalability is the property of a system to handle growing load — more users, more
-requests per second (RPS/QPS), more data — by adding resources, ideally *without*
-a proportional increase in per-request latency or per-request cost. Load balancing
-is the mechanism that makes horizontal scaling *usable*: it spreads traffic across a
-fleet so that no single node is a bottleneck and the failure of one node does not
-take down the service.
+Topic 1 estimated a 63-server fleet and left its serial fraction unexplained. Scalability means handling more users, requests, or data by adding resources without a proportional increase in latency or cost per request. Load balancing makes horizontal scaling useful by spreading traffic across a fleet and routing around failed nodes. You will learn about sublinear gains, scaling choices, traffic steering, overload control, failure isolation, global routing, cells, and data-tier limits. It prepares you for caching by showing why one hot key can defeat an otherwise balanced fleet.
 
-In a system-design interview, almost nobody gets full marks for naming a technique.
-You get marks for **trade-offs**: for every choice (scale up vs out, L4 vs L7, sticky
-vs stateless, sync vs async, single-region vs multi-region), you must state *what you
-gain, what you give up, and the conditions under which you'd pick it over the
-alternative*. This document is organized around that discipline.
-
-A mental model to carry throughout:
+The request path connects the mechanisms in the order that traffic meets them:
 
 ```mermaid
 flowchart TD
-    Clients["Clients"]
-    DNS["DNS / GSLB — geo + coarse LB, TTL-bound, layer 0"]
-    CDN["Anycast edge / CDN — terminate TLS close to user, cache, DDoS scrub"]
-    L4["L4 LB — fast, connection-level (NLB, IPVS, Maglev)"]
-    L7["L7 LB / reverse proxy — routing, retries, headers (ALB, Envoy, NGINX)"]
-    subgraph AppTier["stateless horizontal fleet (auto-scaled)"]
-        App1["app"]
-        App2["app"]
-        App3["app"]
-    end
-    subgraph Absorb["absorb read load / smooth write spikes"]
-        Cache["cache"]
-        Queue["queue"]
-    end
-    Data["data tier: primary + replicas / shards — the hard part to scale"]
-    Clients --> DNS --> CDN --> L4 --> L7
-    L7 --> AppTier
-    AppTier --> Absorb
-    Absorb --> Data
+    Clients["clients"]
+    DNS["DNS or GSLB: choose a region"]
+    CDN["Anycast edge and CDN: cache, terminate TLS, scrub DDoS traffic"]
+    L4["L4 load balancer: place connections"]
+    L7["L7 proxy: route requests, retry, and enforce policy"]
+    App["stateless application fleet"]
+    Cache["cache: absorb repeated reads"]
+    Queue["queue: smooth write spikes"]
+    Data["data tier: primary, replicas, or shards"]
+    Clients --> DNS --> CDN --> L4 --> L7 --> App
+    App --> Cache --> Data
+    App --> Queue --> Data
 ```
-
-The app tier is the *easy* part to scale (stateless boxes behind a balancer). The
-**data tier** is where scaling gets genuinely hard, because state has to live
-*somewhere* and consistency, durability, and coordination don't parallelize for
-free. Keep that asymmetry front of mind.
 
 ---
 
 ## Why scaling is sublinear, Amdahl and the Universal Scalability Law
 
-**Intuition.** People say "just add more servers" as if throughput scales linearly with
-node count. It doesn't — and knowing *why* is what separates a good answer from a
-staff-level one. Two laws explain the shape of the curve.
+The 200-million-DAU service from topic 1 needs 63 servers for 80,000 peak reads per second under its linear estimate. That estimate assumes each new server adds the same useful capacity. A shared write path, lock, counter, or coordinator breaks that assumption. The **serial fraction** is the share of work that only one worker can perform at a time.
 
-**Amdahl's Law — the serial fraction caps you.** Any workload has a part that *must*
-run serially (a lock, a single shared counter, a coordinator, a not-parallelizable
-data dependency). If a fraction **s** of the work is serial and (1−s) can be
-parallelized across **N** workers, the best speedup you can ever get is:
+Amdahl's Law turns that fraction into an upper bound. If `s` is the serial fraction and `N` is the number of workers, the best possible speedup is:
 
-```
-speedup(N) = 1 / ( s + (1 - s)/N )
-as N -> infinity, speedup -> 1/s   (hard ceiling)
+```text
+speedup(N) = 1 / (s + (1 - s) / N)
+as N approaches infinity, speedup approaches 1 / s
 ```
 
-*Worked example.* Suppose 5% of a request's work is serial (s = 0.05):
-- N = 1 → speedup = 1 / (0.05 + 0.95/1) = 1 / 1.00 = **1.0×** (baseline).
-- N = 10 → speedup = 1 / (0.05 + 0.95/10) = 1 / (0.05 + 0.095) = 1 / 0.145 = **6.9×**
-  (not 10× — you already lost 31% of the ideal).
-- N = 100 → speedup = 1 / (0.05 + 0.0095) = 1 / 0.0595 = **16.8×** (not 100×).
-- N = ∞ → speedup → 1 / 0.05 = **20×**, a hard ceiling. Buying the 1000th node past
-  this point buys essentially nothing.
+Suppose 5% of the work must run serially, so `s = 0.05`.
 
-So a mere 5% serial fraction caps you at 20× *no matter how many nodes you add*. That
-is exactly why "consistency, durability, and coordination don't parallelize for free"
-and why "the data tier is the hard part" — the data tier is where the serial fraction
-concentrates (a single primary's write path, a lock, a transaction coordinator).
+- With 1 worker, speedup is `1 / (0.05 + 0.95 / 1) = 1.0×`.
+- With 10 workers, speedup is `1 / (0.05 + 0.95 / 10) = 6.9×`. The result is 31% below the ideal 10× gain.
+- With 100 workers, speedup is `1 / (0.05 + 0.95 / 100) = 16.8×`.
+- With infinitely many workers, speedup approaches `1 / 0.05 = 20×`.
 
-**Universal Scalability Law (USL) — it can go *negative*.** Amdahl assumes extra nodes
-never make things slower. Real distributed systems have a second penalty: **coherency /
-crosstalk** — the cost of nodes coordinating *with each other* (cache-coherency traffic,
-lock contention, gossip, cross-shard chatter). This term grows like N², so beyond some
-peak N the system gets *slower* as you add nodes:
+The same bound changes the running fleet estimate. A 40-server fleet delivers at most 13.6 server-equivalents under this model. A 63-server fleet delivers 15.4, and 400 servers deliver 19.1. The 400-server forecast of 520,000 QPS therefore cannot hold when 5% of each request stays serial. The shared path caps the gain at 20×, regardless of the hardware count.
 
-```
-capacity(N) = N / ( 1 + α(N-1) + β·N(N-1) )
-   α = contention (serial sharing, ~ Amdahl's s)
-   β = coherency/crosstalk (pairwise coordination, the N^2 killer)
+The data tier often concentrates this serial work. One primary may order writes. A lock may protect shared state. A transaction coordinator may wait for every participant. Removing that shared step lowers `s` and raises the ceiling.
+
+### When coordination reverses the curve
+
+A 63-node load test can slow down even when every node has spare CPU. Nodes may contend for one dependency. They may also exchange invalidations, gossip, or cross-shard messages. The **Universal Scalability Law (USL)** adds both costs to Amdahl's bound:
+
+```text
+capacity(N) = N / (1 + α(N - 1) + βN(N - 1))
+
+α = contention from sharing a serial resource
+β = coherency cost from pairwise coordination
 ```
 
-The curve has three regions: a near-linear region at low N → a flattening region as
-contention (α) bites → an actual *decline* once coherency cost (β·N²) dominates. This
-is why you sometimes see throughput *drop* after adding replicas or DB nodes: the extra
-coordination outweighs the extra capacity.
+**Contention** is the delay caused when workers wait for the same resource.
+
+**Coherency cost** is the work required to keep workers' views consistent. With `N` nodes, there are `N(N - 1)` ordered node pairs that can exchange coordination traffic. That pair count grows in proportion to `N²`.
+
+The USL curve first rises, then flattens, and can decline. Its peak occurs at:
+
+```text
+N* = sqrt((1 - α) / β)
+```
+
+The coefficients come from fitted load-test results. They summarize the measured workload and its shared dependencies. Each service and workload produces its own coefficients.
+
+Consider a labeled illustration with `α = 0.005` and `β = 0.000001`. At 63 nodes, `capacity(63) = 47.95`, so the fleet delivers about 48 server-equivalents. The running example needs `80,000 / (2,000 × 0.65) = 61.5` server-equivalents at 65% target use. Under these fitted values, it takes about 90 servers to reach that capacity.
+
+A second illustration uses `α = 0.01` and `β = 0.00001`. The curve peaks near 315 nodes, where capacity is about 61.4 server-equivalents. This fitted system never reaches the 61.5 needed by the running example. Added nodes increase coordination faster than useful work near the peak.
 
 > [!KEY-TAKEAWAY]
-> Adding nodes has diminishing (Amdahl) and eventually *negative* (USL) returns. The
-> engineering goal of every technique in this doc — statelessness, sharding, caching,
-> cells — is to **shrink the serial fraction (α) and the coordination cost (β)** so the
-> linear region extends further. You scale by *removing coordination*, not just by
-> adding hardware.
+> A 5% serial fraction caps ideal speedup at 20×. Measured contention and pairwise coordination can set a lower peak. Scaling works longer when you remove shared work and coordination before adding hardware.
+
+These limits explain why the next choice, a larger machine or more machines, depends on where shared work lives.
 
 ---
 
 ## Horizontal versus vertical scaling
 
-**Intuition.** Vertical scaling (scale up) = make one machine bigger: more vCPU, more
-RAM, faster NVMe, a bigger DB instance. Horizontal scaling (scale out) = add more
-machines and divide the work among them.
+A Postgres database with heavy cross-row transactions often grows on one machine before it splits across machines. Vertical scaling makes that machine larger. Horizontal scaling adds machines and divides work among them, as introduced in [fundamentals and framework](/study/system-design/fundamentals-and-framework).
 
-**How it works.**
-- *Vertical*: change the instance type (e.g., AWS `m5.large` → `m5.24xlarge`), or move
-  a DB from a 4-core to a 128-core box. Usually requires a restart/failover. No
-  application change needed — the code doesn't know the box got bigger.
-- *Horizontal*: run N identical replicas behind a load balancer; add/remove replicas
-  as load changes. Requires the app tier to be **stateless** (no per-node session
-  state that other nodes can't reconstruct) so any replica can serve any request.
+A vertical change may add vCPUs, RAM, faster NVMe storage, or a larger database instance. One historical AWS example moves from `m5.large` to `m5.24xlarge`. Available instance families change, but the scale-up mechanism stays the same. A database might move from 4 cores to 128 cores. The application usually needs no distribution logic. The resize usually requires a restart or failover and can cause downtime.
 
-**Real-world usage.** Modern web/app tiers are almost always horizontal (Kubernetes
-Deployments, EC2 Auto Scaling Groups, Lambda concurrency). Databases are frequently
-scaled *vertically first* (it's simpler and preserves ACID/single-node consistency)
-and only sharded horizontally when a single primary can no longer hold the working
-set or absorb the write throughput.
+A horizontal change runs `N` replicas behind a load balancer. The platform adds or removes replicas as demand changes. The application must keep reconstructable client state outside each replica. That condition lets any replica serve the next request.
 
-**Trade-offs.**
+Most web and application tiers scale horizontally through Kubernetes Deployments, EC2 Auto Scaling Groups, or Lambda concurrency. Databases often scale vertically first because one node preserves simple ACID transactions. Teams shard only when one primary cannot hold the working set or sustain write demand.
 
-| Dimension            | Vertical (scale up)                         | Horizontal (scale out)                          |
-|----------------------|---------------------------------------------|-------------------------------------------------|
-| Ceiling              | Hard cap — biggest instance that exists     | Effectively unbounded (add nodes)               |
-| Complexity           | Low — no distribution logic                 | High — LB, service discovery, distributed state |
-| Fault tolerance      | Poor — one big SPOF                          | Good — lose 1 of N, degrade gracefully          |
-| Consistency          | Easy — single node, single source of truth  | Hard — coordination, replication lag            |
-| Cost curve           | Superlinear at the top (premium for big HW) | Near-linear with commodity HW                   |
-| Downtime to scale    | Often requires restart/failover             | Rolling, zero-downtime                          |
-| Latency              | No network hop added                        | Adds coordination / network hops                |
+| Dimension | Vertical scaling | Horizontal scaling |
+| --- | --- | --- |
+| Capacity ceiling | The largest available machine | More nodes can extend capacity |
+| Application complexity | Little distribution logic | Load balancing, discovery, and distributed state |
+| Fault tolerance | One machine can remain a SPOF | Losing one of `N` nodes can reduce capacity without ending service |
+| Consistency | One source of truth is simpler | Replication and coordination add lag and failure cases |
+| Cost curve | Large machines can carry a premium | Commodity nodes tend to add cost more evenly |
+| Scaling event | Often needs a restart or failover | Can use a rolling change without downtime |
+| Request path | Adds no network hop | Distribution can add network and coordination hops |
 
-**When to pick which.** Scale *up* when: you're early, the workload is a single logical
-unit that resists partitioning (e.g., a relational DB with heavy cross-row
-transactions), or you need the simplicity. Scale *out* when: you need fault tolerance,
-you've hit the vertical ceiling, or load is spiky and you want elasticity. The mature
-answer in an interview: **"scale up until it's uneconomical or hits a ceiling, then
-scale out — and design the app tier stateless from day one so scaling out is cheap
-later."**
+Scale vertically while one machine meets the requirement at an acceptable cost. This choice fits early systems and transaction-heavy databases. Scale horizontally after a ceiling, for fault tolerance, or for elastic response to spikes. A common mature posture uses a larger multi-AZ database and keeps the application stateless from the start.
 
-**Failure modes.** Vertical: the single big box dies → total outage; also "resize"
-events cause downtime. Horizontal: you inherit *every* distributed-systems problem —
-partial failures, network partitions, the need for idempotency, thundering herds on
-cold caches after a scale-out event.
+A vertical primary without a working standby fails as one unit, which can cause a total outage. Horizontal fleets keep serving after one node fails, but they introduce other failure cases. One replica may fail while the rest serve traffic. A network partition can leave groups unable to communicate. An operation must be **idempotent** when safe retries may run it more than once without changing the result after the first success. A new replica also starts with an empty cache, so many simultaneous misses can overload the source. State placement determines whether adding application replicas remains easy.
 
 ---
 
 ## Stateless design and scaling the app tier
 
-**Intuition.** Horizontal scaling only works cleanly if any request can hit any node.
-That requires the app tier to be **stateless**: the node holds no client-specific data
-that would be lost if that node vanished and no other node could reconstruct.
+A user can log in through app node A and send the next request to node B. Both requests succeed when each node can rebuild the needed state. A stateless service, introduced in topic 1, keeps no private client state between requests. Any healthy instance can therefore serve any request.
 
-**How it works.** Push state *out* of the app process:
-- Session/auth state → signed tokens (JWT — JSON Web Tokens, self-contained
-  signed credentials the client carries) held by the client, or a shared session
-  store (Redis/Memcached/DynamoDB).
-  - *The JWT catch:* a signed bearer token avoids a session-store lookup on every
-    request, but you give up **instant revocation** — the token stays valid until it
-    expires, so logout, password change, or a stolen token can't be cheaply cancelled.
-    Mitigate with **short TTLs + refresh tokens** (a fresh access token every few
-    minutes so a leak has a small window) or a **revocation denylist** of still-valid
-    token IDs. Both reintroduce some shared state — so "stateless auth" is rarely
-    fully stateless once you need real logout/compromise handling.
-- File uploads / working data → object storage (S3) not local disk.
-- In-flight work → a queue (SQS/Kafka), so any worker can pick it up.
+Move durable or recoverable state out of the app process. Store uploads and working files in object storage such as S3. Put in-flight jobs on SQS or Kafka so another worker can process them again from a durable message. Keep shared sessions in Redis, Memcached, or DynamoDB when the server must own session state.
 
-Then the app node becomes a pure function of (request, shared state) and you can add or
-kill nodes freely.
+A signed token can move authentication state to the client. A **JSON Web Token (JWT)** is a signed credential that carries claims in JSON form. The server verifies the signature instead of reading a session on every request.
 
-**Real-world usage.** "12-factor app" principle VI ("processes are stateless and
-share-nothing"). This is what lets Kubernetes reschedule pods and lets an ASG replace
-an unhealthy instance without anyone noticing.
+JWTs make immediate revocation harder. A **bearer token** authorizes whoever presents it, so theft transfers that authority. The token remains valid until expiry after logout or a password change.
 
-**Trade-offs.** You trade a network hop (to the session/cache store) for elasticity and
-fault tolerance. That external store now needs to be scaled and made HA itself — you
-haven't eliminated state, you've *centralized and specialized* it. The centralized
-store can become the new bottleneck/SPOF, which is why session stores are themselves
-replicated and often sharded.
+A short-lived access token reduces this exposure window. A **refresh token** is a longer-lived credential that obtains a new access token without another login. A denylist can reject selected token IDs before expiry. Refresh and denylist checks restore some shared server state.
 
-**When to use what.** Default to stateless. Only keep local state as an *optimization*
-(e.g., a local LRU cache) where losing it merely costs a cache miss, never correctness.
+The resulting app node behaves like a function of the request and shared state. Kubernetes can reschedule it, and an Auto Scaling Group can replace it, without losing authoritative data. This matches the 12-factor app's process rule, which says processes are stateless and share nothing.
+
+Statelessness buys elasticity and failover at the price of network calls to external stores. Those stores then need their own replication, partitioning, and capacity controls. Local state remains useful for disposable optimizations such as an LRU cache. Losing such state may cause a cache miss, but it must not corrupt a result.
+
+Once any node can serve a request, a load balancer can choose which healthy node receives it.
 
 ---
 
 ## Load balancer fundamentals, L4 versus L7
 
-**Intuition.** A load balancer is a traffic cop sitting in front of the fleet. The key
-question is *how deep does it look into the traffic?* A Layer-4 (transport) LB looks at
-IP/TCP/UDP — source/dest IP and port — and forwards packets/connections. A Layer-7
-(application) LB terminates the connection, parses HTTP(S)/gRPC, and can route on URL
-path, headers, cookies, method, etc.
+A client opens a TLS connection to `api.example.com`, and a fleet of proxies must send it to one app instance. A **load balancer** accepts or forwards traffic and spreads it across healthy backends. Its network layer determines which facts it can inspect and which routing choices it can make.
 
-**How it works.**
-- *L4*: operates on connections. Two modes: (a) **DSR / direct server return** or NAT
-  where it just rewrites/forwards packets extremely cheaply; it does not read the
-  payload. Because it doesn't terminate TLS, it can pass encrypted bytes straight
-  through. Think AWS NLB, LVS/IPVS, Google Maglev.
-- *L7*: terminates TCP+TLS, reads the HTTP request, applies routing rules, can modify
-  headers, do path-based routing, retries, rate limiting, request buffering,
-  compression, and re-encrypt to the backend. Think AWS ALB, NGINX, HAProxy (http
-  mode), Envoy, Traefik.
+An **L4 load balancer** routes at the transport layer. It sees source and destination IP addresses, ports, and the TCP or UDP protocol. It can preserve end-to-end TLS by forwarding encrypted bytes without reading the application payload.
 
-**Concrete numbers.** L4 LBs add tens of microseconds and push millions of
-connections/sec per node (NLB advertises ~millions of req/s, scales transparently).
-L7 adds more — often sub-millisecond to a few ms of added latency for parsing +
-TLS termination — in exchange for rich routing. TLS termination is the dominant cost;
-modern proxies handle tens of thousands of TLS handshakes/sec per core.
+L4 forwarding commonly uses NAT or direct server return. In NAT mode, the balancer rewrites packet addresses and stays on the request and response path. In **direct server return (DSR)**, the balancer directs the request to a backend, but the backend sends the response directly to the client. Avoiding the response path reduces work at the balancer.
 
-**Trade-offs.**
+Independent L4 balancers need stable flow placement. **Maglev** first records a selected backend in a local connection-tracking table on each balancer. The balancers do not share those per-flow entries. If a packet for the flow reaches another balancer, a deterministic lookup table provides the fallback choice. Every balancer builds the same table from the same backend set. A membership change rebuilds the table and changes some entries. Maglev accepts some flow disruption to keep load even.
 
-| Property                | L4 LB                              | L7 LB                                        |
-|-------------------------|------------------------------------|----------------------------------------------|
-| Visibility              | IP/port only                       | Full HTTP: path, headers, cookies, method    |
-| Latency / overhead      | Minimal (µs)                       | Higher (parse + TLS terminate)               |
-| Routing sophistication  | None (by connection tuple)         | Path/host/header/weight/canary               |
-| TLS                     | Pass-through (E2E encryption kept) | Terminates (can inspect, WAF, but decrypts)  |
-| Per-request features    | No (it's per-connection)           | Retries, timeouts, rewrites, rate limit      |
-| Protocol awareness      | Generic TCP/UDP                    | HTTP/1.1, HTTP/2, gRPC, WebSocket            |
-| Throughput ceiling      | Very high                          | Lower per node (does more work)              |
+An **L7 load balancer** terminates the client connection and understands an application protocol such as HTTP or gRPC. It can route by host, path, method, header, cookie, or traffic weight. It can also retry requests, enforce timeouts, buffer bodies, compress responses, and apply rate limits.
 
-**When to pick which.** Use **L4** when you need raw throughput, non-HTTP protocols
-(databases, MQTT, game UDP), true end-to-end TLS, or ultra-low latency and you don't
-need content-based routing. Use **L7** when you need path/host routing, canary/blue-green
-by header, per-request retries/timeouts, a WAF (Web Application Firewall — inspects
-and filters/blocks malicious HTTP requests, e.g. SQL injection or bad bots), or to fan a single domain out to many
-microservices. **Common modern pattern:** an L4 LB at the very edge for scale and DDoS
-resilience, forwarding to an L7 proxy mesh (Envoy) for routing — you get both.
+TLS termination lets an L7 proxy inspect HTTP and apply a web application firewall. That proxy becomes the point where plaintext exists, which gives attackers a richer target than an encrypted pass-through path. The proxy can encrypt a separate backend connection. A client certificate used for mutual TLS proves the client's identity during the original TLS handshake. The backend receives a different connection after proxy termination. It can trust the client identity only when the proxy verifies the certificate and forwards that identity through an authenticated channel.
 
-**Failure modes.** L7 that terminates TLS is a decryption point and a richer attack
-surface; it also can't preserve client cert / true end-to-end encryption. L4
-pass-through can't do smart health checks (it may only know TCP connect succeeded, not
-that the app returns 200).
+| Property | L4 load balancer | L7 load balancer |
+| --- | --- | --- |
+| Visible data | IP addresses, ports, and transport protocol | HTTP path, headers, cookies, method, and body metadata |
+| Unit of routing | Connection or flow | Request, stream, or connection, depending on protocol support |
+| TLS | Can pass encrypted bytes through | Usually terminates TLS for inspection |
+| Features | Fast forwarding and connection placement | Retries, rewrites, WAF, canaries, and content routing |
+| Protocols | Generic TCP and UDP | HTTP/1.1, HTTP/2, gRPC, and WebSocket awareness |
+| Typical added work | Tuned paths may add tens of microseconds | Parsing and TLS may add less than 1 ms to a few ms |
+| Per-node work | Lower | Higher because it parses and may encrypt traffic |
+
+A tuned L4 path may add tens of microseconds. An L7 proxy may add less than 1 millisecond to a few milliseconds because it parses application data and often terminates TLS. TLS work can dominate that L7 cost. Packet size, key type, cipher, hardware, kernel path, and proxy settings change every figure. AWS states that NLB can handle millions of requests per second. The statement describes the managed service. It sets no portable per-node limit. A full TLS handshake performs certificate and key exchange work. A resumed handshake reuses prior session material and costs less. RSA-2048 full handshakes can be far below tens of thousands per second on one core. Elliptic-curve handshakes have different costs.
+
+Choose L4 for non-HTTP protocols, end-to-end TLS pass-through, or a path that needs minimal processing. Choose L7 for path routing, header-based canaries, per-request policy, retries, or a WAF. A common stack places an L4 fleet before an L7 Envoy fleet. A provider-operated L4 edge adds DDoS resilience when its edge capacity and filtering absorb or distribute attack traffic. It also adds raw throughput and routes around a failed proxy. Envoy handles application routing and policy.
+
+L7 health can inspect an HTTP result, while L4 pass-through may know only that a TCP connection opened. That visibility difference makes backend health the next routing problem.
 
 ---
 
 ## Load balancing algorithms
 
-**Intuition.** Once you've decided *where* the LB sits, you must choose *how* it picks a
-backend. The choice trades off simplicity, evenness of load, and connection stability.
+Four healthy backends can still receive uneven work when requests differ in cost or duration. A routing algorithm chooses a backend for each connection or request. The right choice depends on request cost, measurement freshness, affinity, and membership churn.
 
-**The main algorithms.**
-- **Round robin (RR).** Rotate through backends in order. Simple, stateless. Assumes
-  requests are roughly equal cost and backends are homogeneous.
-- **Weighted round robin.** RR but bigger/faster nodes get more turns. Good for mixed
-  instance types.
-- **Least connections.** Send to the backend with the fewest active connections. Adapts
-  to uneven request durations (long-lived connections, slow requests). Better than RR
-  when request cost varies widely.
-- **Least response time / least load.** Pick lowest latency (or lowest CPU via
-  active/passive probing). Most adaptive, needs live metrics.
-- **Random / power of two choices (P2C).** Pick two backends at random, send to the
-  less-loaded of the two. Nearly as good as global least-connections but with O(1)
-  state and no herd effect — widely used in practice (e.g., in service meshes).
-- **IP hash / hash-based.** Hash the client IP (or a key) to pick a backend →
-  deterministic mapping, gives a form of session affinity without cookies.
-- **Consistent hashing.** Hash keys onto a ring; each backend owns an arc. Adding/
-  removing a node only remaps ~1/N of keys instead of all of them. Essential for
-  sharded caches and stateful routing.
+Round robin rotates through backends in order. Weighted round robin gives more turns to faster or larger nodes. Both work well when request costs are similar, but neither observes a slow request already occupying a backend.
 
-**Consistent hashing detail (very common interview target).**
+Least-connections sends new work to the backend with the fewest active connections. It helps with long-lived or uneven requests. Idle open connections can mislead it. Least-response-time routing uses latency or load measurements, but noisy or stale measurements can make placement oscillate.
 
-The problem with naive `hash(key) % N`: change N (add or remove a node) and the modulus
-changes for *almost every* key, so nearly all keys remap to a different node at once →
-a cache-tier stampede where every miss hits the origin simultaneously.
+The **power of two choices (P2C)** samples two random backends and picks the less loaded one. It reads two measurements and keeps no global ranking, so each choice uses `O(1)` selection state. Independent samples approximate global least-loaded routing. They also avoid the synchronized herd created when many balancers share one stale global winner and all choose it.
 
-Consistent hashing fixes this by mapping both nodes and keys onto a fixed ring (say
-`0 .. 2^32`) and routing each key to the **first node clockwise** from it. Removing a
-node only re-homes the keys in *its own arc*; every other key stays put.
+Hash routing maps a client IP or key to a backend. A naive rule such as `hash(key) % N` changes its modulus when `N` changes. Nearly every key can then map to a different node. The old entries remain in memory, but lookups miss because clients now ask other nodes. Those simultaneous misses can overload the origin.
+
+Consistent hashing, introduced in topic 1, places keys and nodes on a fixed ring. Each key goes to the first node clockwise from its hash. With evenly distributed keys and nodes, adding or removing one of `N` nodes remaps about `1/N` of the keys. Only keys on the changed ownership arcs move.
 
 ```mermaid
 flowchart LR
-    subgraph Ring["hash ring 0..2^32 (clockwise)"]
-        direction LR
-        A["node A @ 100"] --> B["node B @ 200"] --> C["node C @ 300"] --> A
+    subgraph Ring["small ring 0..399, clockwise"]
+        A["node A at 100"] --> B["node B at 200"] --> C["node C at 300"] --> A
     end
 ```
 
-*Numeric walkthrough (why only ~1/N moves).* Place three nodes on the ring by hashing
-their names: **A @ 100, B @ 200, C @ 300** (positions wrap 300 → 100).
-- A key `k` hashes to **150**. Walk clockwise from 150 → the next node is **B @ 200**.
-  So `k` lives on B.
-- A key hashing to **250** → walks to **C @ 300**. A key hashing to **350** → wraps
-  past 300 → lands on **A @ 100**.
-- Now **remove B**. Only keys in the arc `(100, 200]` — the arc B used to own — move;
-  they now walk clockwise to the *next* node, **C @ 300**. Key `k` (150) → now C. But
-  the 250 key still → C, and the 350 key still → A: **untouched.** Just B's ~1/3 of the
-  keyspace remapped, not all of it.
-- **Add a node D @ 250** (starting again from the original A/B/C ring). Only keys in
-  `(200, 250]` — previously owned by C — move to D. Everything else is unchanged. Again
-  ~1/N of keys move.
+On this small illustrative ring, node B owns the arc `(100, 200]`, which contains 100 of 400 positions. A key at 150 lands on B. A key at 250 lands on C, and a key at 350 wraps to A. Removing B moves only B's arc to C. Adding node D at 250 moves `(200, 250]` from C to D.
 
-Virtual nodes (vnodes) — placing each physical node at *many* ring positions (e.g. 100
-points per node instead of one) — smooth out imbalance (one big arc becomes many small
-ones) and make a removal spread its load evenly across *all* survivors instead of
-dumping it on a single unlucky neighbor. Bounded-load consistent hashing (Google, 2017)
-adds a cap so no node exceeds (1+ε)·average, bounding hot-shard skew.
+One physical node at one ring point can own a much larger arc than another. **Virtual nodes (vnodes)** place each physical node at many ring points. The many smaller arcs smooth placement. When one physical node fails, its arcs normally transfer to many surviving nodes. This spreads the failed node's load across the survivor fleet.
 
-**Trade-offs.**
+### Keeping a hash ring within capacity
 
-| Algorithm            | Load evenness | State needed | Handles uneven req cost | Affinity | Rebalance cost on N change |
-|----------------------|---------------|--------------|-------------------------|----------|----------------------------|
-| Round robin          | Good if homog.| None         | Poor                    | No       | n/a                        |
-| Weighted RR          | Good          | Weights      | Poor                    | No       | n/a                        |
-| Least connections    | Very good     | Conn counts  | Good                    | No       | n/a                        |
-| Least response time  | Best          | Live metrics | Best                    | No       | n/a                        |
-| Power of two choices | Very good     | Minimal      | Good                    | No       | n/a                        |
-| IP / key hash        | Depends on key| None         | Poor                    | Yes      | ~all keys (mod N)          |
-| Consistent hash      | Good (vnodes) | Ring         | Poor                    | Yes      | ~1/N keys                  |
+The current average is 100 load units per node. With `ε = 0.05`, the cap is `(1 + 0.05) × 100 = 105`. Suppose one node would receive a 106th unit while its clockwise neighbor has room. **Bounded-load consistent hashing** forwards that unit clockwise until it finds a node below the cap. The Greek letter `ε` names the allowed fraction above average load.
 
-**When to pick which.** Homogeneous stateless fleet, cheap uniform requests → **round
-robin** (default for most L7 LBs). Long-lived or variable-duration connections
-(WebSockets, DB pools, gRPC streams) → **least connections** or **P2C**. Need a key to
-consistently land on the same node (sharded cache, stateful session, per-tenant data)
-→ **consistent hashing**. Mixed hardware → **weighted** variants.
+Whether this method splits one hot key depends on the placement unit. A key-placement design moves the whole key as one unit, so all requests for that key follow its current owner. A per-request design can send separate requests from one hot hash bucket to different servers. HAProxy's `hash-balance-factor` is one such per-request implementation. Any claim about hot-key splitting must therefore name the placement unit.
 
-**Failure modes.** RR ignores that one node is slow/overloaded → keeps hammering it
-(no health feedback). Least-connections can be fooled by connections that are open but
-idle. Hash-based routing creates **hot keys/hot shards** when key distribution is
-skewed (one celebrity user, one giant tenant) — mitigate with vnodes, key salting, or
-splitting hot keys.
+Maglev applies deterministic hashing to connection flows rather than cache keys. It records active choices in each balancer's local connection table. A packet that reaches another balancer falls back to the common lookup table. Rebuilding that table changes some fallback placements when membership changes.
+
+| Algorithm | Best fit | State or signal | Affinity | Evenness | Rebalance cost | Main failure |
+| --- | --- | --- | --- | --- | --- | --- |
+| Round robin | Similar stateless requests | Backend list | None | Good for equal work | None | Ignores uneven work |
+| Weighted round robin | Mixed backend capacity | Configured weights | None | Good when weights match capacity | None | Stale weights miss live load |
+| Least connections | Long or variable connections | Active connection counts | None | Adapts to active work | None | Idle connections distort load |
+| Least response time | Workloads where latency tracks load | Live measurements | None | Adapts to measured delay | None | Noise and delay cause oscillation |
+| P2C | Large fleets needing cheap adaptive choices | Two sampled load values | None | Approaches global least-loaded routing with constant selection work | None | Two samples can miss an overloaded node |
+| IP or key hash | Affinity without cookies | Hash function and backend count | Yes | Depends on key distribution | `% N` remaps nearly all keys | Skew creates hot owners |
+| Consistent hashing | Caches and stateful key routing | Ring and vnodes | Yes | Vnodes smooth key ownership | About `1/N` keys for one-node churn | One hot key remains hot |
+| Bounded-load hashing | Hash placement with a node cap | Ring, load, cap, and placement unit | Usually | Caps server load | Limited movement plus spillover | Behavior for one hot key depends on placement unit |
+| Maglev | Independent L4 balancers | Local connection tracking plus replicated lookup table | Flow affinity | Table favors even backend use | Rebuild disrupts some flows | Local flow state can be lost |
+
+Choose round robin for cheap, uniform requests. Use least-connections or P2C when durations vary. Choose consistent hashing when a cache key or tenant must return to the same owner. Use weights when backend capacities differ.
 
 > [!INTERVIEW]
-> **The long-lived-connection trap (a favorite senior gotcha).** L4 and most L7 LBs
-> balance *connections*, not *requests*. That's fine for HTTP/1.1 (short connections,
-> constantly re-balanced), but **HTTP/2, gRPC, and WebSockets multiplex many requests
-> over one long-lived connection that pins to a single backend for its whole life.**
-> Concretely: 100 clients open persistent gRPC connections, spread evenly over 4
-> backends (25 each). You autoscale to 8 backends to shed load — but the *existing* 100
-> connections don't move, so the 4 new backends sit **idle** while the old 4 stay hot.
-> Balancing broke exactly when you needed it. Fixes: use **request-level (L7 / gRPC-aware)
-> balancing** that load-balances per stream; set a **max-connection-age** so clients
-> periodically reconnect and get rebalanced onto new backends; or use **client-side load
-> balancing** (the client, often via a service mesh, knows the full backend set and
-> picks per request).
+> Four new backends can remain idle after a gRPC fleet grows from four to eight. Assume 100 clients keep one long-lived connection each, with 25 on every old backend. HTTP/2, gRPC, and WebSockets can carry many requests over one pinned connection. Those connections stay on the old backends. Request-level balancing creates fresh choices per request or stream. A maximum connection age makes clients reconnect, and client-side balancing lets each client choose from the current backend set.
+
+Algorithms place traffic only among backends that the balancer marks as usable. Stale health information can therefore defeat good placement.
 
 ---
 
 ## Health checks and failover
 
-**Intuition.** A load balancer is only as good as its knowledge of which backends are
-healthy. Health checks are how it decides who's in the rotation.
+A process can accept TCP connections while every application request returns `500`. A **health check** supplies evidence that a backend should remain in the routing pool. The evidence can come from probes or from real requests.
 
-**How it works.**
-- **Active health checks:** LB proactively probes each backend (e.g., `GET /healthz`
-  every 5–30s). N consecutive failures → mark unhealthy → drain/remove; M consecutive
-  successes → return to pool. Parameters: interval, timeout, unhealthy-threshold,
-  healthy-threshold.
-- **Passive health checks (outlier detection):** infer health from real traffic — if a
-  backend returns 5xx or times out repeatedly, eject it temporarily (Envoy outlier
-  detection). Cheaper, reacts to real failures, no extra probe traffic.
-- **Shallow vs deep checks:** shallow = "process is up / TCP connects / returns 200".
-  Deep = "can I actually reach the DB and downstream deps?" Deep checks catch more but
-  risk **correlated failure**: if a shared dependency (one DB) blips, *every* backend's
-  deep check fails at once → the LB marks the whole fleet unhealthy → total outage from
-  a minor blip.
+An active check sends a probe such as `GET /healthz`. Operators configure an interval, timeout, unhealthy threshold, and healthy threshold. A common interval may fall between 5 and 30 seconds, but the correct value follows the service's detection target and false-positive tolerance. Several failed probes remove a target; several successful probes restore it.
 
-**Failover.** When a node/AZ/region is unhealthy, traffic must move elsewhere:
-- Within a fleet: LB stops routing to the dead node (seconds).
-- Across AZ: multi-AZ target groups; LB routes to healthy AZs.
-- Across region: GSLB / DNS failover / health-checked routing policies (tens of
-  seconds, TTL-bound).
+Passive checking, also called outlier detection, observes production traffic. Repeated timeouts or `5xx` responses can eject one backend for a limited period. Envoy supports this pattern. It reacts to failures that a synthetic probe might miss, though it needs enough real traffic to form a useful signal.
 
-**Trade-offs.**
-- *Aggressive thresholds* (fail fast, short interval) → quick failover but flapping and
-  false positives eject healthy nodes during transient blips. *Conservative thresholds*
-  → stable but slow to evict a truly dead node, so users see errors longer.
-- *Deep health checks* → higher fidelity but risk of correlated, self-inflicted total
-  outage. Best practice: keep the *primary* health check shallow/local; monitor deep
-  dependencies separately and shed load gracefully rather than failing the health check.
-- Health checks add probe traffic; deep checks against a DB can add real load.
+A shallow membership check tests the local process and its ability to serve a minimal response. A deep check also calls a database or another shared dependency. Deep checks can detect dependency failure, but they can turn one database problem into fleet-wide ejection. Every app instance fails the same deep check, leaving the balancer with zero targets.
 
-**When to use what.** Use shallow active checks for LB membership; use passive outlier
-detection to eject misbehaving nodes fast; reserve deep checks for observability/alerting,
-not for the "am I in the LB pool" decision, to avoid correlated fleet-wide ejection.
+Keep the load-balancer membership check shallow and local. Observe deep dependencies separately, then return degraded or cached responses when possible. Some systems fail open by retaining targets when every check fails. This safety valve preserves a chance of partial service during a correlated check failure.
 
-**Failure modes.** The classic disaster: a dependency hiccup + deep health checks →
-every host fails its check simultaneously → LB has zero healthy targets → 100% outage,
-even though the hosts could still serve cached/degraded responses. Also: health check
-"grey failure" where a node passes the check but is actually serving errors (check the
-wrong thing). Set the LB to keep *some* targets even if all appear unhealthy
-("fail open") as a safety valve.
+Failover moves traffic after removal. A fleet balancer can stop using one node within seconds. A multi-AZ target group can send traffic to another zone. Regional failover through DNS or GSLB takes longer because cached DNS answers can remain in use. Detection and DNS publication may take tens of seconds. Some clients keep an old answer longer, so complete traffic movement may take minutes.
+
+Aggressive thresholds shorten detection time but can eject healthy nodes during brief packet loss or pauses. Conservative thresholds reduce flapping but expose users to a failed node longer. Probe traffic also consumes resources, especially when a deep endpoint queries the database.
+
+A **grey failure** occurs when a node passes its check but mishandles some real traffic. Passive outlier detection can catch this mismatch through timeouts and errors. Health checks need enough depth to represent service, while keeping shared dependency failures out of membership decisions.
+
+A healthy backend can still lose local session state when traffic moves, which creates the pressure for session affinity.
 
 ---
 
 ## Sticky sessions and session affinity
 
-**Intuition.** Sticky sessions (session affinity) bind a client to a specific backend so
-that all their requests go to the same node — useful when the node holds in-memory state
-for that client.
+A shopping session begins on node A, and later requests keep returning to node A. A **sticky session**, also called session affinity, binds a client to one backend. This binding can preserve warm local data, but it makes the fleet less interchangeable.
 
-**How it works.**
-- *Cookie-based (L7):* LB injects a cookie (e.g., ALB `AWSALB`, or an app cookie) that
-  encodes/points to the chosen backend; subsequent requests with that cookie route there.
-- *IP-based (L4/L7):* hash the source IP to a backend (breaks behind NAT/mobile where
-  many users share an IP or one user's IP changes).
-- *TTL/duration:* affinity typically expires; on backend removal the client is rebalanced.
+An L7 balancer can set a cookie such as `AWSALB` or use an application cookie. Later requests present the cookie, and the balancer routes them to the recorded backend. An L4 or L7 balancer can instead hash the source IP. IP affinity is fragile because mobile addresses can change and many users can share one public address.
 
-**Real-world usage.** Legacy apps that keep session state in local memory; some
-WebSocket/stateful streaming scenarios; certain caching optimizations (keep a user's
-warm cache on one node).
+Affinity usually expires after a configured duration. Removing a backend also forces the client onto another node. Any authoritative state held only on the old node disappears at that point.
 
-**Trade-offs.**
+| Concern | Sticky local state | Stateless app with external state |
+| --- | --- | --- |
+| Load distribution | Long sessions can skew a node | Requests can spread across the fleet |
+| Scale and deploy | Draining must move or end sessions | Nodes can enter or leave freely |
+| Node failure | Local session data can disappear | Another node can read shared state |
+| Request latency | A warm local cache can be faster | Shared state adds a network hop |
+| Application work | Local memory is simple | State needs serialization and an external store |
 
-| Concern              | With sticky sessions                    | Without (stateless + shared store)          |
-|----------------------|-----------------------------------------|---------------------------------------------|
-| Load evenness        | Worse — long-lived users skew load      | Even                                        |
-| Scaling/elasticity   | Harder — can't freely move traffic      | Trivial                                     |
-| Failover             | Node death loses that user's state      | No user impact (state is external)          |
-| Latency              | Can be lower (warm local cache)         | Extra hop to session store                  |
-| Simplicity of app    | Simpler (just use local memory)         | Needs external store + serialization        |
+A WebSocket remains pinned to one backend because one TCP connection has one destination. Keep recoverable WebSocket state outside that process so a reconnect can continue elsewhere. Local caches are also safe when a miss affects performance rather than correctness.
 
-**When to use what.** Prefer **stateless + external session store** (Redis/DynamoDB) or
-**stateless tokens (JWT)** as the modern default — it makes autoscaling, rolling
-deploys, and failover clean. Use stickiness only when: (a) you truly can't externalize
-state cheaply, (b) local warm caches give a big win and a miss is merely a perf hit not
-a correctness bug, or (c) protocol requires connection pinning (a single WebSocket
-lives on one node by nature — but its *recoverable* state should still be external).
+Source-IP affinity can create severe clumping behind **carrier-grade NAT (CGNAT)**, where an ISP gives many subscribers one public IP. Thousands of clients may hash to one backend. Cookie affinity distinguishes those clients but still keeps the uneven-session and failover costs.
 
-**Failure modes.** Sticky node dies → its users lose session/state and get errors until
-re-auth. A few "whale" users pinned to one node → hotspot. Deploys are harder: draining
-a node forces session migration. Behind CGNAT (Carrier-Grade NAT — an ISP-level layer
-that puts many subscribers behind a single shared public IP), IP-hash affinity clumps
-thousands of users onto one backend.
+Use affinity when the protocol pins a connection or when a measured local-cache benefit exceeds the cost of uneven load and harder failover. Prefer shared sessions or signed tokens when autoscaling, rolling deploys, and node loss matter more. A proxy often implements affinity, but its direction determines whose identity it hides.
 
 ---
 
 ## Reverse proxy versus forward proxy
 
-**Intuition.** Both sit "in the middle," but they face opposite directions. A **reverse
-proxy** sits in front of *servers* and represents them to clients (clients don't know
-which backend they hit). A **forward proxy** sits in front of *clients* and represents
-them to the internet (servers see the proxy, not the real client).
+A reverse proxy stands before backend servers such as `app-1` and `app-2`. A forward proxy carries a request from a client such as `laptop-1`. A reverse proxy fronts servers. A forward proxy fronts clients.
 
-**How it works.**
-- *Reverse proxy* (NGINX, Envoy, ALB, Cloudflare): terminates client connections, does
-  TLS termination, caching, compression, LB, WAF, request routing to backends. It's the
-  server side's front door.
-- *Forward proxy* (corporate egress proxy, Squid, a VPN egress): clients send requests
-  *to* the proxy, which fetches on their behalf — used for egress filtering, caching,
-  anonymity, access control, bypassing geo-restrictions.
+A **reverse proxy** presents a server-side endpoint to clients and hides the backend fleet. NGINX, Envoy, ALB, and Cloudflare can terminate client connections, route requests, balance load, cache responses, compress data, and apply a WAF. Backends see the reverse proxy as their immediate peer unless trusted forwarding metadata preserves client details.
+
+A **forward proxy** accepts requests from clients and fetches destinations on their behalf. Corporate egress proxies, Squid, and VPN egress points use this direction for access control, filtering, caching, or a shared outbound identity. Destination servers see the proxy's network identity rather than a direct client connection.
 
 ```mermaid
 flowchart LR
-    subgraph Forward["Forward proxy (hides the client)"]
-        FClient["client"] --> FProxy["proxy"] --> FServers["internet servers"]
+    subgraph Forward["Forward proxy hides clients"]
+        FClient["client"] --> FProxy["forward proxy"] --> FServers["internet servers"]
     end
-    subgraph Reverse["Reverse proxy (hides the servers)"]
-        RClients["internet clients"] --> RProxy["proxy"] --> RServers["servers"]
+    subgraph Reverse["Reverse proxy hides servers"]
+        RClients["internet clients"] --> RProxy["reverse proxy"] --> RServers["backend servers"]
     end
 ```
 
-**Trade-offs / role.** A reverse proxy is a scalability workhorse: it centralizes TLS,
-LB, caching, and routing so backends stay simple. But it's an added hop and a potential
-SPOF/bottleneck (mitigate with a fleet of proxies + L4 in front). A forward proxy is
-about *egress control*, not scaling inbound traffic.
+A reverse proxy centralizes inbound TLS and routing, which keeps application nodes simpler. It adds a network hop and can become a bottleneck or SPOF. A fleet of reverse proxies behind an L4 balancer removes that single-instance dependency. A forward proxy controls egress. Public inbound traffic uses a reverse proxy or load balancer.
 
-**When to use what.** Interviews on scalability almost always mean **reverse proxy**
-(the load balancer / API gateway / edge). Mention forward proxy only for egress control,
-compliance, or client-side caching scenarios.
+Reverse proxies can also answer requests from cache, avoiding work in every tier behind them.
 
 ---
 
 ## Caching and CDNs to reduce load
 
-**Intuition.** The cheapest request is the one you never have to compute. Caching stores
-computed results closer to the consumer so the origin/data tier does less work. This is
-often the single biggest scalability lever.
+A live event sends 100,000 viewers a 5 Mbps stream. Serving every stream from the origin requires `100,000 × 5 Mbps = 500,000 Mbps`, or **500 Gbps** of origin egress. Edge caches can serve repeated bytes near viewers and remove most of that demand from the origin.
 
-**How it works (layers).**
-- *Client / browser cache* — nothing hits your infra.
-- *CDN / edge cache* (CloudFront, Cloudflare, Fastly) — cache static + cacheable dynamic
-  content at hundreds of PoPs near users; offloads origin and cuts latency to ~10–30 ms.
-- *Reverse-proxy cache* — cache at the L7 tier.
-- *Application cache* (Redis/Memcached) — cache DB query results, sessions, computed
-  fragments. Sub-ms in-memory reads vs multi-ms DB reads.
-- *Database cache* — buffer pool, materialized views, read replicas.
+The cheapest request for the origin is one an earlier cache answers. It avoids application and database work. It also avoids the network round trip to the origin. Browser, edge, proxy, application, and database caches remove progressively less upstream work. In-memory application-cache reads can take less than 1 ms, while database reads often take several milliseconds. Hardware, network distance, query shape, and load determine the measured difference. For read-heavy repeated data, caching is often the largest capacity gain from one change.
 
-**Patterns.** Cache-aside (lazy load), read-through, write-through, write-back
-(write-behind). Invalidation via TTL, event-driven (CDC), or explicit purge.
+A **content delivery network (CDN)** runs edge caches across many locations.
 
-**Trade-offs.** Cache adds a consistency problem: stale reads. Choose TTL vs
-invalidation: TTL is simple but serves stale data for the TTL window; explicit/event
-invalidation is fresh but complex and can miss edges. Caching also introduces
-**cache-stampede / thundering herd** on expiry or cold start — mitigate with request
-coalescing (single-flight), staggered TTLs, and pre-warming.
+A **point of presence (PoP)** is one such edge location where the provider receives and serves traffic. Providers may operate hundreds of PoPs. Provider, geography, peering, and workload determine the exact count and user latency. Values such as 10 to 30 ms describe possible nearby-edge latency.
 
-**When to use what.** Read-heavy, tolerant-of-slight-staleness data (product catalogs,
-feeds, profiles) → cache aggressively at CDN + app layer. Strongly consistent,
-write-heavy, or per-user-unique data → cache carefully or not at all. "Cache the
-denominator" (popular/hot items) gives the biggest win for the least staleness risk.
+Cache-aside lets the application read the cache, load a miss from the source, and then store it. Read-through puts that loading behavior in the cache layer. Write-through updates cache and source in the write path. Write-back accepts a cache write first and sends it to durable storage later.
+
+TTL places a maximum age on a cached entry when every cache follows it. Explicit invalidation can remove the entry sooner. A CDC event can derive that invalidation from a committed database change, which avoids a separate application write to the cache. Consumers can still lag or fail, so the invalidation path needs retries and replay. Missing one event leaves stale data until another update or expiry repairs it.
+
+A popular entry can expire while thousands of requests arrive. Every request then misses and hits the origin, creating a **cache stampede**, also called a thundering herd. Single-flight request coalescing lets one request refill the entry while others wait for its result. Staggered TTLs and pre-warming reduce synchronized expiry.
+
+Read-heavy catalogs and feeds often tolerate a measured stale window and benefit from CDN plus application caching. Per-user data often has little reuse across users, so it may produce few cache hits. Strongly consistent or write-heavy data changes faster than a stale window allows. Cache those workloads only with an explicit freshness rule and reliable invalidation, or leave them uncached. Popular shared items give the largest offload, but one extremely hot key still has a placement limit.
+
+Caches absorb demand, while changing demand still requires a policy for adding and removing compute.
 
 ---
 
 ## Auto-scaling policies
 
-**Intuition.** Elasticity: automatically add capacity when load rises and remove it when
-load falls, so you pay for what you use and still meet demand.
+A sale starts at noon and traffic rises twentyfold before new virtual machines finish booting. Autoscaling adjusts capacity as demand changes, but every policy acts through a delayed measurement and startup path. Operators choose the autoscaling signal, target, limits, and timing.
 
-**How it works.**
-- **Reactive / target-tracking:** keep a metric at a target (e.g., CPU at 60%, or
-  requests-per-target at 1000). The controller adds/removes instances to hold the target.
-  Most common, simplest to reason about.
-- **Step / simple scaling:** thresholds trigger fixed-size adjustments (CPU > 80% → +2
-  instances).
-- **Scheduled scaling:** pre-scale for known patterns (business hours, a sale at noon,
-  a product launch).
-- **Predictive scaling:** ML forecasts load and pre-provisions ahead of the curve (AWS
-  Predictive Scaling) — closes the warm-up gap.
-- Metric choices: CPU, memory, queue depth (SQS backlog per worker), p99 latency, RPS,
-  concurrent connections, custom business metrics. Queue-depth scaling is often best for
-  async workers.
+**Target tracking** changes instance count to keep a metric near a chosen value, such as 60% CPU or 1,000 requests per target. It works like a thermostat. Step scaling instead maps thresholds to fixed changes, such as adding two instances above 80% CPU.
 
-**Concrete numbers / knobs.** Warm-up/cooldown periods prevent flapping; instance boot
-+ app warm-up can be 1–5 min (VMs) vs seconds (containers) vs ~0 (Lambda, with cold-start
-caveats). Set min/max/desired; set a floor for baseline + burst headroom.
+Scheduled scaling adds capacity before a known event or daily peak. Predictive scaling forecasts a pattern and provisions ahead of it. Both reduce startup lag when the pattern holds. An unplanned spike or bad forecast still needs reactive protection.
 
-**Trade-offs.**
-- *React fast* (low thresholds, short cooldown) → absorb spikes but risk flapping,
-  over-provisioning cost, and scale-out storms. *React slow* → cheaper, steadier, but
-  you eat latency/errors during a spike before capacity arrives.
-- *Reactive* is simple but always *lags* — you scale up *after* load rises, so there's a
-  window of degradation (plus boot time). *Predictive/scheduled* removes the lag but is
-  wrong if the pattern breaks (unexpected spike, forecast miss).
-- Scaling on CPU is a poor proxy for user-facing latency; scaling on queue depth or p99
-  latency aligns better with SLOs (Service Level Objectives — the target values you
-  commit to for a metric, e.g. "p99 latency < 200 ms") but is noisier.
+Useful signals include CPU, memory, requests per second, p99 latency, concurrent connections, and queue depth per worker. CPU can miss a database-bound or lock-bound service. Queue depth often fits asynchronous workers because it measures unfinished work. Noisy latency can cause unstable decisions unless the controller smooths the signal.
 
-**When to use what.** Steady diurnal traffic → scheduled + target-tracking. Spiky/bursty
-→ predictive + generous headroom + fast-booting compute (containers/serverless). Async
-pipelines → scale on **queue depth / backlog per worker**, not CPU. Always keep enough
-headroom that a scale-out event's boot time doesn't breach SLO; and cap max to protect
-downstream (a runaway app tier can DDoS its own database).
+Virtual machines may need roughly 1 to 5 minutes to boot and warm in some environments. Containers can start in seconds, depending on image and application startup. Managed serverless capacity can have near-zero fleet boot lead time from the application's perspective. Individual requests can still pay a cold-start delay. Measure these times for the real deployment because the ranges are not guarantees.
 
-**Failure modes.** Autoscaling the app tier without scaling (or protecting) the data tier
-→ you add app nodes that all pile onto the same DB and knock it over. Scale-in too
-aggressively → terminate a node mid-request (mitigate with connection draining /
-lifecycle hooks). Cold-start latency at scale-out. Metric feedback loops causing
-oscillation.
+Warm-up and cooldown windows prevent rapid reversal. Minimum capacity preserves a baseline. Maximum capacity protects downstream systems from an app tier that can open more database connections than the database can serve. Headroom must cover arrivals during the measured boot and warm-up time. If the controller measures again before new instances register and contribute metrics, it may start another batch. This delayed feedback can overshoot the required capacity.
+
+Reactive scaling absorbs sustained demand after capacity arrives. Scheduled capacity is better for the known noon sale. A service with daily traffic can combine scheduled scaling with target tracking. An asynchronous pipeline can track backlog per worker.
+
+Scale-in needs connection draining and lifecycle hooks. The balancer stops assigning new requests, then waits for in-flight work before termination. Without draining, scale-in cuts active requests. Short cooldowns can also create flapping, where the fleet repeatedly adds and removes instances around one threshold.
+
+Autoscaling the app tier can overload one shared database. A maximum fleet size, connection limits, caching, and backpressure keep that shared tier within capacity. During the startup delay, the service must control incoming work rather than wait for new nodes.
 
 ---
 
 ## Backpressure and load shedding
 
-**Intuition.** Autoscaling always *lags* — there's a boot-time window (seconds for
-containers, minutes for VMs) where load has already arrived but capacity hasn't. And
-sometimes you simply *can't* scale fast enough, or the bottleneck is a downstream you
-don't control. The question then is: **what does a well-designed system do when it cannot
-keep up?** The wrong answer is "accept everything and fall over" (from Little's Law, an
-overloaded system's queues grow, latency climbs, and it collapses into serving *nothing*).
-The senior answer is **degrade deliberately**: serve a healthy subset well rather than
-serving everyone terribly. These are first-class survival tools, not an afterthought.
+A fleet safely serves 2,000 requests per second, then a flash sale raises arrivals to 6,000 RPS. Assume new instances need 90 seconds to boot. The extra 4,000 requests per second create about 360,000 waiting requests during that window if nothing rejects or drains them. The backlog keeps growing while arrivals remain above service capacity.
 
-**The levers.**
-- **Admission control / rate limiting at the edge.** Cap the request rate you accept
-  (token bucket / leaky bucket per client or per API key) so the fleet never takes on
-  more than it can serve. Excess is rejected fast with `429 Too Many Requests` — cheap to
-  reject, and it protects everyone behind it.
-- **Load shedding (prioritized).** When near capacity, *drop the least valuable traffic
-  first*: shed anonymous/low-tier before paying/critical, background before interactive,
-  retries before first-tries. Dropping 10% of low-value load to keep 90% of high-value
-  load fast is a deliberate win.
-- **Backpressure.** Push the "slow down" signal *upstream* instead of silently buffering.
-  A bounded queue that rejects when full, TCP flow control, or a gRPC/reactive-streams
-  credit signal all tell producers to ease off. Queue-based load leveling (put writes on
-  a bounded queue) smooths a spike into a steady drain rate — but the queue **must be
-  bounded**, or you've just moved the overload into unbounded memory growth and a crash.
-- **Circuit breakers.** When a downstream is failing/slow, *stop calling it* for a cooldown
-  (trip "open"), fail fast with a fallback, then probe with a few requests ("half-open")
-  before restoring. This prevents one slow dependency from consuming all your threads (the
-  Little's-Law spiral) and cascading the failure back up.
+When arrivals exceed service rate, the queue grows. Little's Law gives the size of the work already inside the system. At 2,000 RPS and 50 ms, `L = 2,000 × 0.05 = 100` requests are in flight. At 6,000 RPS with the same service time, the fleet would need 300 in-flight slots. Longer waits pass client timeouts, so clients retry. Servers may finish work after the client has stopped waiting. Retries add arrivals without adding useful completed responses. The service can collapse into completing almost no useful work while every machine remains busy.
 
-**Worked tie-in to the autoscaling window.** Recall λ = 2000 RPS, W = 50 ms → L = 100
-in-flight. A flash sale spikes arrivals to **6000 RPS**. Your fleet is sized for 100
-concurrent; at 6000 RPS you'd need 300 in-flight — but new instances take ~90 s to boot.
-For that 90 s window you have three choices: (1) accept all 6000 RPS → queues triple,
-latency blows past SLO, possibly a full collapse; (2) shed to your safe ~2000 RPS
-capacity, returning 429 to the excess and keeping the admitted traffic *fast*; (3) queue
-the excess with backpressure and drain it as capacity boots. Options (2) and (3) keep the
-system alive and predictable; option (1) is how a spike becomes an outage.
+**Load shedding** rejects selected work before overload consumes the fleet. Edge admission control can return `429 Too Many Requests` once accepted demand reaches safe capacity. Prioritized shedding rejects anonymous or background work before paid or interactive work. It also rejects retries before first attempts when the system can identify them. Dropping 10% of low-value demand may preserve fast service for the remaining 90%. Shedding matters when capacity cannot start fast enough or when an overloaded downstream belongs to another team.
 
-**Trade-offs.** Shedding/rate-limiting means you *intentionally* reject some real users —
-you trade completeness for survival and predictable latency for the majority. Set limits
-too low and you leave capacity unused and reject needlessly; too high and they don't
-protect you. Circuit breakers add a failure mode of their own (a breaker stuck open, or a
-too-sensitive threshold, denies a recovered dependency). The principle to state in an
-interview: **a system should degrade gracefully, not collapse — and it should shed the
-cheapest, least valuable work first.**
+A **token bucket** adds tokens at a fixed rate and lets each accepted request spend one. Saved tokens permit a bounded burst.
+
+A **leaky bucket** releases work at a steady rate. The steady release smooths bursts but can add queueing delay.
+
+**Backpressure** sends an upstream signal that the consumer cannot accept more work. A bounded queue rejects or pauses producers when full. TCP flow control reduces how much unacknowledged data a sender may place on a connection. A credit-based protocol grants a producer a fixed number of items or bytes before it must wait for more credit.
+
+A queue can smooth a short write spike into the database's sustainable drain rate. The queue must have a bound. An unbounded queue moves overload into memory or storage and lets waiting time grow without limit.
+
+A circuit breaker stops calls to a slow or failing dependency for a cooldown period. In its open state, callers fail fast or use a fallback. A half-open state admits a few probes before normal traffic resumes. Fast failure releases thread and connection slots. This keeps the wait time `W` from filling the system with more in-flight work under Little's Law. A sensitive or stuck breaker can still deny a recovered dependency.
+
+For the 6,000 RPS sale, the fleet can admit about 2,000 RPS and reject the excess. It can also enqueue bounded, delay-tolerant work and drain it after capacity arrives. Accepting every request restarts the timeout and retry loop that can collapse useful work.
+
+Shedding trades completed requests for predictable latency and survival. A limit set too low wastes capacity; one set too high fails to protect the service. The next layer can steer demand across regions, but cached global routing decisions add their own delay.
 
 ---
 
 ## DNS load balancing and GSLB (geo and global)
 
-**Intuition.** Before a client even reaches your L4/L7 LBs, DNS decides *which*
-data center / region / IP they connect to. Global Server Load Balancing (GSLB) uses DNS
-(and/or Anycast) to steer users globally — by geography, latency, health, or weight.
+A user in Tokyo asks DNS for `api.example.com`, and the answer directs that client toward one regional endpoint. **Global Server Load Balancing (GSLB)** steers clients across regions or global entry points by health, location, latency, or configured weight. It operates before the regional L4 and L7 layers.
 
-**How it works.**
-- **DNS round robin:** return multiple A records; clients pick one. Crude, no health
-  awareness, subject to client/resolver caching.
-- **Geo / latency routing:** the authoritative DNS returns the closest/fastest region's
-  IPs (Route 53 latency/geolocation policies, GeoDNS).
-- **Weighted routing:** split traffic X%/Y% across endpoints (canary, gradual region
-  migration).
-- **Health-checked failover:** DNS stops returning an endpoint that fails health checks
-  (Route 53 health checks).
-- **Anycast:** the *same* IP is announced from many locations via BGP; the network routes
-  each user to the nearest PoP. Used by CDNs, DNS providers, and modern global LBs
-  (Cloudflare, Google Cloud Global LB, AWS Global Accelerator). Failover is at the
-  network layer — no DNS TTL wait.
+DNS round robin returns several address records and has no direct view of backend health or current load unless another system filters the records. Geo or latency routing selects an endpoint near the resolver or one measured as fast. Weighted routing can send 5%, then 25%, then 100% of answers to a new region. Health-checked failover removes an endpoint from new DNS answers after its check fails.
 
-**Trade-offs.**
-- **DNS-based GSLB** is universal (works for any protocol) but **coarse and slow to
-  react** because of **TTL caching**: resolvers and clients cache records past your
-  intended TTL, so a failover can take minutes even with a 60s TTL. Low TTLs increase DNS
-  query volume and still aren't honored by all resolvers.
-- **Anycast** fails over in seconds at the routing layer and gives one clean IP, but you
-  don't control exactly which PoP a user lands on (BGP decides), sessions can flap
-  between PoPs on route changes, and it requires running your own network / a provider
-  that does.
-- Geo routing improves latency but can send users to a region that lacks their data
-  (data residency / consistency), and "closest network" ≠ "closest by geography."
+DNS decisions remain coarse because recursive resolvers and clients cache answers. A TTL tells a conforming cache how long an answer remains valid. Some clients, local caches, and resolver chains impose their own minimums or reuse connections after DNS changes. Failover can therefore take minutes even when the authoritative record uses a 60-second TTL. Lower TTLs also raise DNS query volume.
 
-**When to use what.** Multi-region active-active with global users → **Anycast** (via a
-global LB / Global Accelerator) for fast failover + stable IPs, *plus* DNS geo as a
-coarse layer. Simple failover between two regions on a budget → **Route 53 health-checked
-DNS failover** (accept minutes of TTL lag). Canary a new region → **weighted DNS**.
+**Anycast** lets many locations announce the same IP prefix. Border Gateway Protocol (BGP) distributes those route announcements between networks. Routers choose a reachable path under BGP policy, often taking a nearby network path to one PoP. Withdrawing a failed location's route moves later traffic toward another announcement without waiting for DNS cache expiry.
 
-**Failure modes.** TTL caching defeats fast DNS failover (the #1 gotcha). "Sticky
-resolver" clients pin to a dead IP. Anycast route flaps break long-lived connections.
-GeoDNS mislocates users behind corporate/VPN resolvers.
+Anycast can fail over within seconds in some deployments, but convergence time depends on routing policy and failure scope. Route changes can move a long-lived flow to another PoP, where connection state is absent. That can reset or break the flow. A provider such as Cloudflare, Google Cloud Global Load Balancing, or AWS Global Accelerator supplies the network operation that most application teams cannot run directly.
+
+DNS-based GSLB works with any IP protocol and offers explicit regional weights. Its cached answers react slowly. Anycast gives one stable IP and network-layer failover. BGP policy chooses the PoP and may change it. Combining coarse GeoDNS policy with an Anycast entry point can keep regional control while moving later connections faster after a route withdrawal.
+
+Geo routing must also respect data placement. The shortest network path can end in a geographically farther location. A nearby endpoint may lack a user's data or may violate residency rules. Corporate and VPN resolvers can make GeoDNS infer the resolver's location instead of the user's location.
+
+Global steering chooses a region; redundancy inside and across those regions determines what survives a failure.
 
 ---
 
 ## Multi-AZ and multi-region architecture
 
-**Intuition.** Redundancy across *failure domains*. An Availability Zone (AZ) is an
-isolated datacenter (independent power/cooling/network) within a region; a region is a
-geographically separate cluster of AZs. You replicate across AZs to survive a datacenter
-failure, and across regions to survive a whole-region failure or to serve global users
-with low latency.
+Three application groups run in three Availability Zones, so one zone-scale failure leaves two groups serving. An **Availability Zone (AZ)** contains one or more separate data centers within a cloud region. AWS designs AZs with independent power, cooling, and physical security, and connects them through redundant low-latency networks. A region contains several AZs in one geographic area.
 
-**How it works.**
-- **Multi-AZ (within a region):** run the fleet across ≥2–3 AZs; LB spans AZs; DB has a
-  standby/replica in another AZ with fast (often synchronous) replication. AZs are close
-  (~1–2 ms apart) so synchronous replication is affordable → **RPO≈0, RTO seconds–minutes**.
-  This is the default HA posture and is comparatively cheap.
+A multi-AZ service spreads compute across at least two or three zones. Its load balancer routes around an unhealthy zone. A database can keep a synchronous standby or replica in another zone when measured network latency makes synchronous writes acceptable. Inter-AZ latency may be near 1 to 2 ms in some regions and paths, but applications must measure their own path.
 
-> [!KEY-TAKEAWAY]
-> Two disaster-recovery targets drive every replication choice below. **RPO (Recovery
-> Point Objective)** = how much *data* you can afford to lose, measured as a time window
-> (RPO≈0 means "lose nothing"; RPO of 5 min means "up to 5 min of writes may be lost").
-> **RTO (Recovery Time Objective)** = how *long* recovery may take before you're serving
-> again. Synchronous replication buys RPO≈0 at the cost of write latency; asynchronous
-> replication accepts a nonzero RPO to keep writes fast.
-- **Multi-region:** replicate across regions (50–150+ ms apart). Options:
-  - *Active-passive (warm/cold standby):* one region serves; another is on standby with
-    async replication. Failover via DNS/GSLB.
-  - *Active-active:* multiple regions serve simultaneously; requires either partitioned
-    data (each region owns some keys) or multi-master replication with conflict handling.
+Topic 1 defined RPO and RTO. Synchronous replication can support an RPO near zero because the write waits for another copy. The wait adds latency. Failover still needs detection, leader selection, and client reconnection, so RTO can range from seconds to minutes.
 
-**Trade-offs.**
+A multi-region service protects against a regional loss or places service near global users. Active-passive keeps one serving region and a warm or cold standby. Replication is usually asynchronous, and DNS or GSLB activates the standby. Active-active accepts traffic in several regions and needs regional ownership or multi-writer conflict handling.
 
-| Aspect              | Single region, multi-AZ            | Multi-region active-passive        | Multi-region active-active                |
-|---------------------|------------------------------------|------------------------------------|-------------------------------------------|
-| Survives            | AZ/datacenter failure              | Whole-region failure               | Region failure + serves globally          |
-| Replication         | Sync feasible (RPO≈0)              | Usually async (RPO seconds–mins)   | Async / multi-master (conflicts)          |
-| Write latency       | Low                                | Low (single active)                | Cross-region coordination or local writes |
-| Consistency         | Strong achievable                  | Strong in active; lag on standby   | Hard — eventual / conflict resolution     |
-| Cost                | Modest (2–3x within region)        | High (idle standby)                | Highest (full stacks everywhere)          |
-| Complexity          | Low                                | Medium                             | Very high                                 |
-| Failover time (RTO) | Seconds                            | Minutes (DNS TTL + warm-up)        | ~Zero (already serving)                   |
+Cross-region round trips may take roughly 50 to 150 ms or more, depending on the locations and route. Waiting for them on each write can violate latency targets. Asynchronous replication avoids that wait, but a failover can lose writes that had not reached the surviving region.
 
-The **CAP-driven tension**: cross-region synchronous replication would add 50–150 ms to
-*every write* (speed of light), which is usually unacceptable — so multi-region almost
-always means **asynchronous** replication, which means **you accept some RPO (data loss
-window) or eventual consistency**. You can't have low write latency, strong global
-consistency, *and* multi-region survivability all at once.
+### Repairing concurrent writes after a partition
 
-**When to use what.** Most services: **multi-AZ single region** is the right default —
-it covers the overwhelmingly common failure (an AZ/datacenter issue) cheaply with strong
-consistency. Go **multi-region** only when you have a hard requirement: regulatory data
-residency, global low-latency reads, or an RTO/RPO that a single region can't meet
-(region-level DR). Prefer **active-passive** unless global write latency or scale forces
-active-active — active-active's conflict handling and operational burden are large.
+At 10:00 UTC, region A accepts the profile name “Ana,” while region B accepts “Anya” for the same user. The network link between them is unavailable, so neither region sees the other update. Both versions exist when the link returns. The system needs one declared reconciliation rule.
 
-**Failure modes.** "Multi-region" that shares a single global control plane, DNS, or
-database → the shared component is still a global SPOF (many real outages are
-control-plane, not data-plane). Async replication + failover = lost writes in the
-replication gap. Split-brain in active-active if partition detection is wrong. Untested
-failover that doesn't actually work when needed (test with game days).
+Last-write-wins selects the value with the greatest timestamp or logical version. Clock error can put events in the wrong order. Even a correct order can discard one person's concurrent intent. A conflict-free replicated data type, or CRDT, defines operations that reach the same final value in every replica. A set that preserves independent additions is one example. An application merge uses domain rules, such as retaining two separate cart additions. Some conflicts lack a safe automatic rule and need human review.
+
+| Aspect | Multi-AZ, one region | Multi-region active-passive | Multi-region active-active |
+| --- | --- | --- | --- |
+| Survives | An AZ or data-center failure | A whole-region failure after failover | A region failure while other regions serve |
+| Replication | Synchronous can support RPO near zero | Usually asynchronous, with RPO from seconds to minutes | Regional ownership or multi-writer replication |
+| Write latency | Regional network cost | Local active-region writes | Local writes create conflicts; synchronous writes add distance |
+| Consistency | Strong consistency can be practical | Standby can lag | Reads can be stale and writes can conflict |
+| Cost | Duplicate capacity across AZs, roughly 2 to 3 times one zone's need | High cost from standby capacity that sits mostly idle, plus data transfer | Highest cost from full serving stacks everywhere, plus coordination |
+| Complexity | One regional failure domain | Promotion, DNS, and standby operation | Conflict handling and multi-region operation |
+| Failover time | Often seconds after detection and reconnection | Often minutes for DNS, warm-up, and promotion | Near zero for traffic already served elsewhere, but repair remains |
+
+A shared global control plane, DNS dependency, or database can remain a global SPOF. Region labels do not remove shared fate. Active-active can also enter **split-brain** when both regions accept authority during a partition and treat the other region as failed. Reconciliation then has to repair conflicting writes. Teams must test failover through game days because an untested standby can have stale configuration or missing capacity.
+
+A cross-region design cannot guarantee low local write latency, strong global consistency, and continued writes through a region-separating partition at the same time. Synchronous coordination keeps one value but adds the inter-region round trip and may reject writes during a partition. Local asynchronous writes stay fast and available, but they create lag or conflicts.
+
+Multi-AZ is the usual default for services that need availability within one region. Multi-region follows a stated need for regional disaster recovery, data residency, or global latency. Prefer active-passive unless local writes in several regions or regional write scale justifies active-active. Active-passive keeps conflict handling smaller. Active-active pays for local writes with reconciliation and eventual consistency.
+
+Surviving a zone still requires enough remaining capacity, which turns redundancy into a sizing calculation.
 
 ---
 
 ## N plus one redundancy and capacity planning
 
-**Intuition.** Provision enough capacity that you can lose a unit (server, AZ) and still
-serve peak load. **N+1**: N units carry the load, +1 spare. **N+2**: survive two
-simultaneous losses. **2N**: full duplication.
+The 200-million-DAU example needs 62 servers to carry 80,000 peak reads per second under its linear per-server estimate. The 63rd server is the N+1 spare already included in topic 1's total. **N+1 redundancy** means `N` units can serve demand and one additional unit can fail without reducing required capacity.
 
-**First, size N with Little's Law.** Before you can add "+1" you need to know *how big
-N is* — how many servers/threads/connections the load actually requires. The single most
-useful capacity tool is **Little's Law**, which relates the three quantities you always
-have or want:
+N+2 survives two unit losses. A 2N design duplicates the full required fleet. These labels describe independent units, so two nominal copies on one rack or one shared power path do not provide 2N failure protection.
 
-```
+Topic 1 used Little's Law to connect arrival rate, time in the system, and concurrent work:
+
+```text
 L = λ × W
-   L = average number of requests in the system concurrently (in-flight)
-   λ = arrival rate (requests per second)
-   W = average time each request spends in the system (latency, in seconds)
 ```
 
-*Worked example.* Your service takes **λ = 2000 RPS** at an average latency of
-**W = 50 ms = 0.05 s**. Then the average number of requests in flight at any instant is:
+At `λ = 2,000 RPS` and `W = 50 ms = 0.05 s`, the system holds `L = 100` requests on average. If one instance safely carries about 40 busy request threads, `100 / 40` requires 3 instances before redundancy. If latency rises to 200 ms at the same arrival rate, concurrency rises to `2,000 × 0.2 = 400`. A separate case at `3,000 RPS` and 40 ms gives `3,000 × 0.04 = 120` concurrent requests.
 
-```
-L = 2000 × 0.05 = 100 concurrent requests
-```
+Little's Law handles concurrent work. Plain rate conversion handles a separate workload. `2,000,000 requests/minute ÷ 60 = 33,333.3 RPS`. At 500 RPS per server, `ceil(33,333.3 / 500) = 67` servers carry the load. One spare makes 68.
 
-So you need capacity for **100 simultaneous in-flight requests**. If each thread handles
-one request and you target ~40 busy threads per instance, that's `100 / 40 ≈ 3` instances
-of headroom for the *steady* state — before redundancy. This is how you turn "2000 RPS"
-into a concrete thread-pool size, connection-pool size, and instance count.
+Capacity plans should use a latency distribution and a target load rather than relying only on the average. A high-percentile latency event can fill thread and connection pools even when average latency looks safe. The chosen percentile and safety margin must follow the SLO and measured traffic.
 
-The law also explains **why latency spikes force more capacity**: L = λ × W, so if a
-downstream dependency slows and W jumps from 50 ms to 200 ms while λ holds at 2000 RPS,
-in-flight requests balloon from 100 to **400**. Your thread/connection pools fill,
-new requests queue, queueing pushes W even higher — a feedback loop. That is precisely
-the overload spiral that backpressure and load shedding (next section) exist to break.
-Sizing to *average* latency is a trap; size to a high percentile (p99) so a tail-latency
-event doesn't exhaust the pool.
+### Sizing for the instant of failure
 
-**How it works / the math.** If peak load needs N units running at target utilization,
-N+1 means you run N+1 so that losing one still leaves N. The subtlety: after losing a
-unit, the survivors must absorb its share. If you run N units at 100% each, losing one
-means the rest need 100%·N/(N-1) > 100% — overload. So you must run each unit *below*
-the redundancy threshold.
+Three AZs each carry about one-third of peak traffic. To survive one AZ loss, each remaining AZ must be sized for 50% of peak. Before failure, each uses about `33.3 / 50 = 66.7%` of its provisioned capacity. The fleet therefore keeps about one-third of its total capacity available for the loss.
 
-**AZ-level example (the classic interview trap).** With 3 AZs and you must survive losing
-1 AZ, the 2 survivors must handle 100% of peak → each AZ can run at most 50% at peak, so
-across 3 AZs your steady-state utilization is capped near 66% (you're "wasting" a third
-for redundancy). With 2 AZs surviving 1 loss, each must be sized for 100% → 50% max
-utilization → 2N. More AZs = less relative overhead: with 5 AZs surviving 1, survivors
-need 100%·5/4 = 125% → each AZ ≤ 80% → only ~20% headroom cost.
+The general one-failure rule requires each survivor to absorb `100% × N / (N - 1)` of its former load. If all `N` units were already full, that increase would overload them. With two AZs, the factor is `2 / 1 = 2`, so each must hold 100% of peak and normally run at 50%. With five equal AZs, the factor is `5 / 4 = 1.25`. Each holds 25% of peak, normally carries 20%, and runs at 80%, so only about 20% is held back instead of about 33% across three AZs. More AZs require less spare capacity because each failed share is smaller.
 
-**Trade-offs.** More redundancy (N+2, 2N, more AZs) → higher availability but more idle,
-paid-for capacity. Fewer spares → cheaper but a single failure during peak causes an
-outage or forced (slow) autoscale. Autoscaling *reduces* the need to pre-provision spare
-capacity but doesn't eliminate it — boot time means you still need headroom to survive
-the *instant* of failure before replacements come up.
+**Static stability** means the overall system keeps working when a dependency becomes impaired. The serving path must avoid a control-plane action during that event. For an AZ loss, pre-provisioned survivor capacity is the practical form of static stability. Autoscaling can restore long-term headroom later, but boot time cannot protect the first seconds after a node or AZ disappears.
 
-**When to use what.** Standard services: **N+1 per AZ across ≥3 AZs**. Critical
-infra/control planes: **N+2** or spread across more failure domains. Use more AZs (not
-just 2) to shrink the redundancy tax. Combine with autoscaling for the *sustained*
-recovery and static headroom for the *instant* of failure.
+More spare capacity raises availability and cost. Fewer spares reduce cost but can overload survivors at peak. High-dependency control planes may use N+2 or more failure domains. Standard services often combine N+1 capacity with at least three AZs and autoscaling for sustained recovery.
 
-**Failure modes.** Sizing survivors for average not peak load. Correlated failures that
-break the independence assumption (shared dependency, shared deploy). "Redundancy" where
-the spare shares fate with the primary (same rack, same power, same bad config push).
+Correlated failures can defeat this math. A shared database, one configuration push, or a common network dependency can remove several nominal units together. A larger fleet limits capacity loss, while cells limit how many customers share one failure.
 
 ---
 
 ## Cell-based architecture
 
-**Intuition.** Instead of one big shared fleet serving 100% of users, partition the
-entire service into many independent, identical **cells**, each a fully self-contained
-stack (compute + data) that serves a *subset* of customers/keys. A thin routing layer maps
-each request to its cell. The point is **blast-radius reduction**: a bad deploy, a poison-
-pill request, a hot tenant, or a data-corruption bug is contained to one cell instead of
-taking down everyone. This is the modern evolution of the "shared-nothing" idea and is
-how AWS builds many of its own services.
+A multi-tenant service needs a bad deploy to affect no more than 5% of customers. Splitting customers across at least 20 independent stacks creates that upper bound when placement is even. A **cell** is a self-contained copy of the service, including compute and data, that serves a subset of customers or keys.
 
-**How it works.**
-- **Cell:** a complete, independent instance of the workload (its own app tier + its own
-  data store), sized to a *maximum* capacity. It shares no state with other cells.
-- **Cell router (the thinnest possible layer):** maps a partition key (customer ID,
-  resource ID, tenant ID) to a cell and presents a single endpoint. It must be *dumb and
-  ultra-reliable* — the router itself is the one shared component, so it's kept minimal,
-  rarely changed, and often has no dependency on the cells' data plane.
-- **Control plane:** provisions/decommissions cells, migrates customers between cells,
-  and manages cell placement — deliberately separated from the data plane so a control-
-  plane problem doesn't take down serving.
+A thin cell router maps a stable key, such as tenant ID, to the right cell. The router stays small because every request depends on it. It avoids dependencies on cell data and changes rarely. A separate control plane creates cells, records placement, and migrates tenants without joining the serving path.
 
 ```mermaid
 flowchart TD
-    Router["cell router (thin, ultra-reliable)"]
-    Cell1["Cell 1<br/>app + data<br/>(10% of users)"]
-    Cell2["Cell 2<br/>app + data<br/>(10% of users)"]
-    CellK["Cell K<br/>app + data<br/>(10% of users)"]
+    Router["thin cell router"]
+    Cell1["Cell 1: app and data"]
+    Cell2["Cell 2: app and data"]
+    Cell20["Cell 20: app and data"]
     Router --> Cell1
     Router --> Cell2
-    Router -.->|"..."| CellK
-    Note["bad deploy / poison pill / hot tenant in Cell 2 -> only ~10% impacted"]
-    Cell2 -.-> Note
+    Router --> Cell20
+    Failure["bad deploy in Cell 2: at most 5% affected"]
+    Cell2 -.-> Failure
 ```
 
-**Blast radius & shuffle sharding.** With K cells, a cell-level failure caps impact at
-~1/K of customers. **Shuffle sharding** goes further: assign each customer to a small
-*random combination* of cells (e.g., 2 of 8). Two customers rarely share the *same* pair,
-so a poison-pill customer that takes down their cells affects only the tiny set of others
-who share *both* of those cells — dramatically shrinking correlated impact. (Route 53 and
-AWS Shield use this.)
+Cell isolation buys a bounded failure scope but creates operating costs:
 
-**Real-world usage.** AWS uses cell-based architecture broadly (DynamoDB, Route 53, S3
-control planes, Lambda, etc.); Slack, Salesforce, Roblox, and others describe cellular
-designs. Deploys roll cell-by-cell (wave deployments) so a bad change is caught in cell 1
-before it reaches the rest.
+| Gain | Cost |
+| --- | --- |
+| One cell failure affects about `1/K` of evenly placed customers | Operators run and observe many stacks |
+| Deployment waves stop after the first bad cells | The router and placement store remain shared |
+| A hot tenant or poison request stays within assigned cells | Global queries and joins need a cross-cell path |
+| Each cell scales to its own tested limit | Placement, rebalancing, and tenant migration are hard |
+| Failure tests have a bounded target | Every cell carries spare capacity, which fragments headroom |
 
-**Trade-offs.**
+The cell router and placement store also need static stability. They keep routing with preloaded placement data when their control plane is impaired. Otherwise, one shared control-plane failure can make every healthy cell unreachable.
 
-| Gain                                             | Cost / give-up                                       |
-|--------------------------------------------------|------------------------------------------------------|
-| Blast radius capped at 1 cell (~1/K users)       | Operational complexity: many stacks to run/observe   |
-| Safe incremental (cell-by-cell) deploys          | Cell router is a shared component — must be bulletproof |
-| Hot tenant / poison pill isolated                | Cross-cell operations (global queries, joins) are hard |
-| Independent scaling per cell; predictable sizing | Cell placement, rebalancing, and migration are nontrivial |
-| Failure testing is bounded and repeatable        | Some capacity fragmentation (each cell needs headroom) |
+### Reducing overlap with shuffle sharding
 
-**When to use what.** Cellular architecture shines for **large multi-tenant
-platforms** where a single shared fleet makes the blast radius unacceptable, or where
-you need to bound the impact of deploys and poison-pill requests. It's overkill for small
-or early-stage systems (the operational cost dominates). Bring it up in interviews when
-the requirement is *"limit the scope of impact"*, *"multi-tenant isolation"*, or
-*"a bad deploy must not take down all customers"* — it's a strong, current signal.
+Eight worker cells offer 28 distinct two-cell pairs because `C(8, 2) = 28`. **Shuffle sharding** assigns each customer a small random subset, such as 2 of 8 cells. Two independent customers have a `1 / 28`, or about 3.6%, chance of receiving the same pair when every pair is equally likely.
 
-**Failure modes.** The cell router is the residual SPOF — if it's fancy/fragile it
-undermines the whole point (keep it thin and dependency-light). Uneven cell load if the
-partition key is skewed (a whale tenant overflows one cell → still need per-cell limits +
-migration). Cross-cell features (global search, aggregate reporting) require a separate
-data path. Migrating a customer between cells (for rebalancing) is a genuinely hard
-operation.
+A **poison request** triggers excessive work or a bug whenever a service processes it. Suppose one customer's poison requests exhaust both assigned cells. Another customer loses all service only when its assigned pair matches those two failed cells.
 
+A customer with one healthy assigned cell can continue if the router sends requests to healthy members of the pair. Sharing one failed cell can still reduce capacity, so partial overlaps matter too. The Builders' Library article “Workload isolation using shuffle-sharding” describes this Route 53 design.
+
+Wave deployment keeps a bad release from reaching every cell at once. Tenant placement must also account for whales because one tenant can exceed the expected per-cell share.
+
+Moving a whale requires four coordinated actions. Operators copy its state, control writes during the handoff, switch routing, and verify the new copy before cleanup. Cross-cell joins remain expensive because they contact several independent stores. Cells fit large multi-tenant systems with a measured blast-radius requirement. Their operating cost can exceed their benefit in a small system.
+
+Cells isolate application and data stacks, but each cell still needs a plan for scaling its stateful data tier.
 ---
 
 ## Scaling the data tier
 
-**Intuition.** The app tier scales out trivially; the **data tier is the hard part**
-because state must be stored, kept consistent, and kept durable. Interviews reward
-knowing the *ladder* of data-scaling techniques and their trade-offs.
+Suppose an app fleet grows from one node to ten while every node keeps the same connection-pool size. Its possible database connections then grow tenfold. More generally, adding ten nodes to an existing fleet of `N` nodes multiplies that limit by `(N + 10) / N`. The app tier can therefore grow while one database primary becomes the bottleneck. Data scaling must preserve storage, durability, and the consistency required by each operation.
 
-**The ladder (roughly in order of increasing complexity).**
-1. **Vertical scale the DB** — biggest box; simplest; keeps single-node consistency.
-2. **Read replicas** — replicate the primary to N read-only copies; route reads to
-   replicas, writes to the primary. Scales **reads**, not writes. Introduces
-   **replication lag** → read-your-writes anomalies.
-3. **Caching** — Redis/Memcached in front of the DB; absorbs hot reads. (See caching.)
-4. **Functional partitioning / vertical sharding** — split by table/domain into separate
-   DBs (users DB, orders DB) — the start of microservice data ownership.
-5. **Horizontal sharding / partitioning** — split rows across DBs by a shard key
-   (hash or range). Scales **writes and storage**. This is where it gets hard:
-   cross-shard joins/transactions, rebalancing, hot shards, and choosing a good shard key.
-6. **Purpose-built stores + CQRS** — separate the write model from read model; use the
-   right store per access pattern (search → Elasticsearch, timeseries → a TSDB,
-   graph → a graph DB), fed by events/CDC.
+Start by making one database larger while it still meets cost and capacity needs. This keeps local transactions and joins simple. Read replicas then copy primary changes to read-only nodes. They scale reads but leave writes on the primary.
 
-**Write-scaling patterns (modern, commonly asked).**
-- **CQRS (Command Query Responsibility Segregation):** separate write path (commands,
-  normalized, source of truth) from read path (denormalized, optimized views). Scale and
-  shape each independently. Adds eventual consistency between them and more moving parts.
-- **Event sourcing:** store the log of events as source of truth; derive state. Great
-  audit/replay, but querying current state and schema evolution are harder.
-- **CDC (Change Data Capture):** stream the DB's changelog (e.g., Debezium reading the DB
-  transaction log → Kafka) to keep caches, search indexes, and downstream stores in sync
-  without dual-writes. The modern glue for "one write, many read models."
-- **Async via queues (write smoothing):** put writes on a queue (Kafka/SQS) to absorb
-  spikes and decouple producers from the DB's sustainable write rate. Trades immediate
-  consistency for throughput and resilience.
+Asynchronous replicas can lag. A user may write through the primary and immediately read an older value from a replica. Route read-your-writes traffic to the primary for the freshest copy. Another option records the write's replication position, such as a log sequence number. The read then waits until a replica has applied at least that position. Each choice spends primary capacity or read latency to provide fresher reads.
 
-**Sharding trade-offs (a favorite deep-dive).**
+Caching absorbs repeated hot reads, while queues smooth writes. A queue accepts a burst and lets consumers drain at the database's sustainable rate. Batching several writes can raise throughput by sharing network and commit overhead. It also delays the oldest item while the batch fills.
 
-| Shard strategy   | Even distribution | Range queries | Hotspot risk        | Rebalance         |
-|------------------|-------------------|---------------|---------------------|-------------------|
-| Hash(key)        | Good              | Bad (scatter) | Low (unless hot key)| Hard (or use consistent hashing) |
-| Range(key)       | Depends           | Good          | High (recent/hot range) | Easier (split ranges)         |
-| Directory/lookup | Flexible          | Depends       | Managed             | Flexible but lookup is a dependency |
-| Geo/tenant       | By locality       | Within shard  | Whale tenant        | Migrate tenant    |
+Functional partitioning moves different domains or tables into separate databases, such as users and orders. Each domain gains an independent capacity boundary. Transactions and joins that cross those boundaries become distributed operations.
 
-**Trade-offs (overall).**
-- Read replicas: cheap read scaling, but **replication lag** breaks read-after-write;
-  route critical reads to the primary or use session consistency.
-- Sharding: the only way to scale writes/storage beyond one box, but you **lose
-  single-node ACID across shards** — cross-shard transactions need 2PC (two-phase commit
-  — a coordinator asks all shards to "prepare," then "commit" only if all agreed; blocks
-  if the coordinator or a participant stalls) or sagas (slow/
-  complex), joins become application-side, and a bad shard key causes hotspots you can't
-  fix without a painful resharding.
-- CQRS/CDC/event-sourcing: unlock independent scaling and purpose-built stores, but every
-  one of them **adds eventual consistency and operational surface** (more systems, more
-  failure modes, more "why is my read stale?").
+Horizontal sharding splits rows by a shard key. Hash sharding tends to spread keys evenly but scatters range queries. Range sharding keeps nearby keys together but can overload a current time range. Tenant or geographic sharding preserves locality but can create a whale shard. Directory-based sharding supports flexible placement, while its lookup directory becomes a dependency.
 
-**When to use what.** Read-heavy, write-modest → **replicas + cache** first (covers a huge
-fraction of real systems). Write-bound or storage-bound beyond one node → **shard**, and
-sweat the shard-key choice. Divergent read/write access patterns or many specialized query
-needs → **CQRS + CDC** feeding purpose-built read stores. Reach for the complex patterns
-only when the simpler rungs of the ladder are exhausted — premature sharding/CQRS is a
-classic over-engineering red flag in interviews.
+| Shard strategy | Distribution | Range queries | Main hotspot | Rebalancing |
+| --- | --- | --- | --- | --- |
+| Hash key | Usually even for diverse keys | Scattered | One hot key | Hard with `% N`; less movement with consistent hashing |
+| Range key | Depends on split points | Efficient within ranges | Recent or popular range | Split and move ranges |
+| Directory lookup | Controlled by placement data | Depends on placement | Directory or assigned shard | Flexible, with lookup dependency |
+| Geography or tenant | Local to user or owner | Efficient within owner | Whale tenant or region | Migrate owner data |
 
-**Failure modes.** Choosing a shard key with skew → permanent hotspot. Replication lag
-surprising the product ("I posted but don't see it"). Dual-writes (write to DB *and*
-cache/search in app code) drifting out of sync — prefer CDC. Cross-shard transactions
-partially applying. Resharding under load causing stampedes.
+Naive `hash(key) % N` remaps nearly every key when `N` changes. Consistent hashing limits movement during resharding, as described earlier. Neither method divides requests for one hot key. That key remains limited by one owner's capacity.
+
+### Keeping derived stores in step
+
+A database commit creates one row change, and four derived systems need that result. One product write may need to update a search index, cache, analytics stream, and read model. Writing to each system directly can partially succeed and leave them inconsistent. **Change Data Capture (CDC)** reads committed database changes, often from the same transaction log the database uses for recovery. It publishes each committed change to downstream consumers. Search, cache, analytics, and read-model consumers all receive one ordered source event instead of relying on separate application writes. Retries and replay can recover a failed consumer, which reduces silent drift. CDC still has lag and requires idempotent consumers. Debezium can publish these changes to Kafka.
+
+**Command Query Responsibility Segregation (CQRS)** uses separate write and read representations. Commands update the source of truth. Events or CDC build denormalized read views. Read and write sides can scale for different access patterns, but the read view can lag the accepted write.
+
+**Event sourcing** stores domain events as the source of truth and derives current state by replay or projection. It supports audit and replay. Current-state queries need projections, and schema evolution must preserve the meaning of old events.
+
+Purpose-built read stores can follow those streams. Search may use Elasticsearch, time-series queries may use a TSDB, and graph traversal may use a graph database. Every added store creates another lag, replay, monitoring, and failure path.
+
+### Coordinating writes across shards
+
+A transaction updates inventory on shard A and an order on shard B. **Two-phase commit (2PC)** first asks each participant to prepare. A prepared participant reserves its resources and promises that it can commit. The coordinator records one commit or abort decision after collecting the votes. Every participant needs that decision before it can release the reservation. If the coordinator or network fails after prepare, a participant may keep locks while it waits to learn the decision.
+
+A **saga** breaks the operation into local transactions. A successful inventory reservation may become visible before the order step finishes. Users can therefore observe a partial business operation until later steps or compensation complete. Each committed step triggers the next. If a later step fails, compensating actions attempt to undo earlier business effects, such as releasing reserved inventory. Compensation may fail and may produce a different valid state from the state before the saga. Sagas expose eventual consistency and need idempotent retries. An idempotent retry can run more than once without repeating the business effect after its first success.
+
+Reads that cannot tolerate replica lag can return to the primary. Cross-shard joins can run in the application or an analytical system, at added latency and complexity. A bad shard key, dual-write drift, and resharding under load remain common failure modes.
+
+Use a larger primary, replicas, and cache before sharding when they meet the requirement. Use queues or batching when delayed writes are acceptable. Sharding becomes necessary when write rate or storage must exceed one node's ceiling. It removes single-node ACID across shards, so cross-shard atomic work needs 2PC, a saga, or a domain redesign. Add CQRS, CDC, event sourcing, or sagas only for access and coordination needs that simpler storage cannot meet.
+
+The available techniques now form a decision sequence based on the requirement and the price the system can pay.
 
 ---
 
 ## Trade-offs and when to use what (summary)
 
-A one-glance decision guide for the interview:
+A 2,000-tenant SaaS platform needs a different answer from a small transaction-heavy database. Start with the requirement that forces a change, then choose the smallest mechanism that satisfies it. The table keeps each benefit beside its main cost.
 
-| If the requirement is...                              | Reach for...                                                | Because / main trade-off                                   |
-|-------------------------------------------------------|-------------------------------------------------------------|------------------------------------------------------------|
-| Simplicity, early stage, single logical unit          | Vertical scaling + multi-AZ                                 | Cheapest, strong consistency; ceiling + SPOF risk          |
-| Elastic, fault-tolerant app tier                      | Stateless + horizontal + autoscaling                        | Near-linear scale; needs external state, distributed cplx  |
-| Raw throughput / non-HTTP / E2E TLS                   | L4 LB (NLB/Maglev)                                          | Fast, dumb; no content routing                             |
-| Path/host routing, canary, retries, WAF               | L7 LB (ALB/Envoy/NGINX)                                     | Rich features; more latency, TLS terminates                |
-| Variable/long-lived request costs                     | Least-connections / power-of-two-choices                    | Adapts to load; slightly more state                        |
-| Key must hit same node (sharded cache/state)          | Consistent hashing (+ vnodes)                               | Minimal remap on churn; hot-key risk                       |
-| Fast, safe eviction of bad nodes                      | Passive outlier detection + shallow active checks           | Avoids correlated deep-check outages                       |
-| Global users, fast failover                           | Anycast / global accelerator + geo DNS                      | Seconds failover; less control of PoP                      |
-| Cheap two-region DR                                   | Route 53 health-checked DNS failover                        | Simple; TTL lag = minutes RTO                              |
-| Survive datacenter failure (most services)            | Multi-AZ, single region, N+1 across ≥3 AZs                  | Cheap, strong consistency; not region-DR                   |
-| Survive region failure / data residency               | Multi-region (passive first)                                | Async replication → RPO/eventual consistency               |
-| Bound blast radius in multi-tenant platform           | Cell-based architecture + shuffle sharding                  | ~1/K impact; router SPOF + ops complexity                  |
-| Scale reads                                           | Read replicas + cache                                       | Cheap; replication lag / staleness                         |
-| Scale writes/storage beyond one box                   | Horizontal sharding                                         | Only way up; loses cross-shard ACID                        |
-| Divergent read/write patterns, many query shapes      | CQRS + CDC + purpose-built stores                           | Independent scaling; eventual consistency, more systems    |
-| Absorb write/traffic spikes                            | Queue-based load leveling (Kafka/SQS)                       | Smooths bursts; adds latency, eventual processing          |
+| Requirement | First choice | Price or boundary |
+| --- | --- | --- |
+| Early system with cross-row transactions | Vertical database scaling plus multi-AZ | Simple consistency, with a machine ceiling and shared-primary risk |
+| Elastic, fault-tolerant app tier | Stateless horizontal fleet with autoscaling | External state and distributed failure handling |
+| Raw throughput, non-HTTP, or TLS pass-through | L4 load balancer such as NLB or Maglev | No content-based routing |
+| Path routing, canaries, retries, or WAF | L7 proxy such as ALB, Envoy, or NGINX | TLS termination and more work per request |
+| Variable or long-lived work | Least-connections or P2C | Fresh load signals or sampled state |
+| Stable key ownership | Consistent hashing with vnodes | Hot keys and ring operation |
+| Fast removal of faulty nodes | Passive outlier detection plus shallow active checks | Detection thresholds can flap or lag |
+| Global entry and fast path failover | Provider-operated Anycast plus geo policy | BGP chooses the path and can move long flows |
+| Low-cost regional disaster recovery | Health-checked DNS to an active-passive region | DNS cache and warm-up increase RTO |
+| Region-failure survival or data residency | Multi-region active-passive first | Async replication creates an RPO window; active-active adds conflicts |
+| Survive one AZ loss | N+1 capacity across at least three AZs | Paid headroom |
+| No more than 5% tenant impact | At least 20 cells with deployment waves | More stacks, fragmented capacity, and tenant migration |
+| Scale database reads | Read replicas plus cache | Replica lag and stale cache entries |
+| Scale writes or storage beyond one node | Horizontal sharding | Cross-shard operations and resharding |
+| Separate write and read access patterns | CQRS plus CDC-fed read stores | Eventual consistency and more systems |
+| Absorb delayed write spikes | Bounded queue and controlled drain | Added completion latency |
 
-**The three sentences to say in every scalability interview:**
-1. "The app tier is easy to scale horizontally if it's stateless — the hard problem is
-   the data tier."
-2. "Every scaling choice trades consistency, latency, cost, and complexity — here's what
-   I gain and give up, and when I'd choose the alternative."
-3. "I'll start with the simplest thing that meets the SLO (scale up, multi-AZ, cache +
-   replicas) and only add sharding / multi-region / cells when a concrete requirement
-   forces it."
+For the 2,000-tenant platform, cells by tenant can bound failures and isolate whales. The router remains thin, and tenant migration handles skew. A smaller platform should wait until blast radius or per-tenant isolation justifies those operating costs.
+
+A sound sequence keeps the app tier stateless, protects the data tier, and adds distribution only after a measured requirement crosses the simpler design's limit.
 
 ---
 
 ## Common interview follow-up questions
 
-1. Your app tier is autoscaling fine but the site still falls over under load — what's
-   the likely bottleneck and how do you fix it? *(The shared DB; add cache/replicas,
-   protect it with connection limits/backpressure, consider sharding.)*
-2. How does adding a node to a consistent-hash ring differ from `hash % N`, and why does
-   it matter for a cache tier? *(Only ~1/N keys remap vs nearly all → avoids stampede.)*
-3. Why can deep health checks cause a *bigger* outage than the failure they detect?
-   *(Correlated fleet-wide ejection when a shared dependency blips.)*
-4. You need 60s failover but DNS failover takes 5 minutes — why, and what do you use
-   instead? *(TTL/resolver caching; use Anycast / Global Accelerator / health-checked
-   connection-level failover.)*
-5. When would you accept sticky sessions, and what does it cost you at deploy time?
-   *(Local warm state; harder draining, uneven load, state loss on node death.)*
-6. Design for "a bad deploy must never impact more than 5% of customers." *(Cell-based
-   architecture with ≥20 cells + wave/cell-by-cell deploys + shuffle sharding.)*
-7. Read replicas gave you read scale but users complain they don't see their own writes —
-   why and how do you fix it? *(Replication lag; read-your-writes via primary reads or
-   session/monotonic consistency.)*
-8. Compute the max steady-state utilization per AZ if you have 3 AZs and must survive
-   losing one. *(~66%: 2 survivors carry 100%.)*
-9. Active-active multi-region: how do you handle a user's write in region A being read in
-   region B moments later? *(Async replication lag; conflict resolution, partition data
-   by region ownership, or accept eventual consistency.)*
-10. Why put an L4 LB in front of an L7 proxy fleet instead of just exposing L7 directly?
-    *(L4 gives raw scale + DDoS resilience + spreads across the L7 fleet, which is itself
-    horizontally scaled and can fail individually.)*
-11. Your write throughput exceeds a single primary's capacity — walk through options
-    before you shard. *(Batch/async via queue, write-back cache, functional partitioning,
-    then shard as last resort.)*
-12. What's the difference between scaling for throughput vs scaling for latency, and can
-    one hurt the other? *(Batching/queueing raises throughput but adds latency; over-
-    aggressive autoscaling hurts cost, etc.)*
-13. You add nodes but throughput barely improves past a point — even drops. Explain why.
-    *(Amdahl: serial fraction caps speedup at 1/s; USL: N² coherency/crosstalk cost makes
-    it go negative. Fix by removing coordination, not adding hardware.)*
-14. Given 3000 RPS and 40 ms average latency, how many concurrent requests are in flight,
-    and how do you size the thread pool? *(Little's Law: L = 3000 × 0.04 = 120 in-flight;
-    size pools/instances to that, using a high percentile not the average.)*
-15. Traffic spikes 3× and instances take 90s to boot — what do you do in that window
-    instead of falling over? *(Admission control / prioritized load shedding to safe
-    capacity, bounded-queue backpressure, circuit breakers; degrade, don't collapse.)*
-16. Your HTTP/2 or gRPC service scaled out but the new backends stay idle — why?
-    *(Long-lived multiplexed connections pin to old backends; fix with request-level
-    balancing, max-connection-age, or client-side/mesh LB.)*
+1. Your app tier scales, but the site still fails under load. Which shared bottleneck should you inspect first? Protect the database with connection limits and backpressure, then add cache, replicas, or sharding as demand requires.
+2. How does adding a node to a consistent-hash ring differ from changing `hash(key) % N`? The ring moves one ownership arc, while a new modulus can remap nearly every key and stampede the origin.
+3. Why can deep health checks make a dependency failure larger? Every backend can fail the same check and leave the balancer with no targets.
+4. A requirement says regional failover within 60 seconds, but DNS clients reuse old answers for five minutes. Which path avoids waiting for DNS expiry? Provider-operated Anycast or connection-level global routing can move new traffic sooner.
+5. When can sticky sessions be acceptable? Connection pinning or a valuable disposable local cache may justify them, while deploy draining, uneven load, and node-state loss remain costs.
+6. How do you limit a bad deploy to 5% of customers? Use at least 20 evenly sized cells and deploy in waves, with shuffle sharding where smaller overlap helps.
+7. Why can a user miss a write on a read replica? Replication lag leaves the replica behind; a primary read or session-aware consistency can preserve read-your-writes behavior.
+8. How much of provisioned capacity does each of three AZs use before one-zone failure? Each carries one-third of peak while holding half. The load is about 66.7%.
+9. How can active-active regions repair concurrent writes after a partition? Choose an explicit last-write-wins, CRDT, or application merge rule and accept its data semantics.
+10. Why place L4 before an L7 proxy fleet? L4 distributes connections across independent L7 nodes, while L7 handles request-aware policy.
+11. What can reduce write pressure before sharding? Batching, bounded queues, caching where safe, and functional partitioning may extend one primary.
+12. How can batching increase throughput while also increasing latency? Batches share network and commit work, but each item waits for the batch to fill.
+13. Why can throughput flatten or fall as nodes are added? Amdahl caps gains from serial work, and USL adds contention and pairwise coordination.
+14. At 3,000 RPS and 40 ms average latency, how much work is in flight? Little's Law gives `3,000 × 0.04 = 120` concurrent requests before a safety margin.
+15. What protects a fleet during a 90-second, threefold spike? Admission control, prioritized shedding, bounded queues, and circuit breakers keep accepted demand within service rate.
+16. Why can new gRPC backends remain idle after scale-out? Existing long-lived connections stay pinned; request-level balancing, client-side balancing, or maximum connection age creates new placements.
 
 ## References
 
-- AWS Well-Architected — "Reducing the Scope of Impact with Cell-Based Architecture"
-  (guidance whitepaper): cell, cell router, control plane, shuffle sharding.
-- Amazon Builders' Library — "Workload isolation using shuffle-sharding" and
-  "Implementing health checks" (Colm MacCárthaigh).
-- Martin Kleppmann, *Designing Data-Intensive Applications* (DDIA) — replication,
-  partitioning/sharding, consistency, and derived data / CDC chapters.
-- Alex Xu, *System Design Interview* Vol. 1 & 2, and the ByteByteGo blog/newsletter —
-  scaling from zero to millions of users, consistent hashing, load balancing.
-- donnemartin/system-design-primer (GitHub) — LB algorithms, L4 vs L7, reverse proxy,
-  caching, sharding, federation, DNS.
-- Google Maglev paper (NSDI 2016) — fast L4 software load balancer + consistent hashing.
-- Google Research — "Consistent Hashing with Bounded Loads" (2017).
-- Michael T. Nygard, *Release It!* — bulkheads, circuit breakers, failure isolation.
-- AWS docs — ELB (ALB/NLB) target groups & health checks; Route 53 routing policies &
-  health checks; EC2 Auto Scaling (target-tracking, step, scheduled, predictive); Global
-  Accelerator (Anycast).
-- Envoy proxy docs — outlier detection (passive health checks), load balancing policies
-  (round robin, least request, ring hash / Maglev, random).
-- Marc Brooker / AWS blogs on control-plane vs data-plane and static stability.
-- YouTube: ByteByteGo ("Load Balancing Algorithms", "How to scale a system"),
-  Gaurav Sen ("Load Balancing", "Consistent Hashing", "Sharding"), Hussein Nasser
-  (proxy vs reverse proxy, L4 vs L7, connection handling), "Jordan has no life"
-  (system design deep dives on CQRS/CDC/replication).
+- Amazon Web Services, “Reducing the Scope of Impact with Cell-Based Architecture,” AWS Well-Architected guidance.
+- Amazon Builders' Library, “Workload isolation using shuffle-sharding.”
+- David Yanacek, Amazon Builders' Library, “Implementing health checks.”
+- Martin Kleppmann, *Designing Data-Intensive Applications*, chapters on replication, partitioning, transactions, and derived data.
+- Google, “Maglev: A Fast and Reliable Software Network Load Balancer,” NSDI 2016.
+- Mirrokni, Thorup, and Zadimoghaddam, “Consistent Hashing with Bounded Loads,” arXiv 2016; SODA 2018.
+- Michael T. Nygard, *Release It!*, material on circuit breakers and failure isolation.
+- AWS documentation for Elastic Load Balancing, Route 53 routing and health checks, EC2 Auto Scaling, and Global Accelerator.
+- Envoy documentation for outlier detection and load-balancing policies.
+- Mike Furr, Amazon Builders' Library, “Static stability using Availability Zones.”
+- The Twelve-Factor App, “VI. Processes.”
+- Alex Xu, *System Design Interview*, Volumes 1 and 2, and ByteByteGo material on load balancing and scaling.
+- donnemartin/system-design-primer, sections on load balancing, caching, sharding, proxies, and DNS.
+- ByteByteGo, Gaurav Sen, Hussein Nasser, and Jordan Has No Life video explanations on load balancing, consistent hashing, proxies, sharding, CQRS, CDC, and replication.
