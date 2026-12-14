@@ -29,8 +29,10 @@
  */
 import refsJson from "../data/question-refs.json";
 
+import { REF_PREFIX } from "./ref-prefix";
+
 /** Every authored question ref is `concepts.md#<anchor>` within its own topic. */
-export const REF_PREFIX = "concepts.md#";
+export { REF_PREFIX };
 
 /** `"<domain>/<slug>" -> { "<ref>": count }`, as sync emits it. */
 export type QuestionRefCounts = Record<string, Record<string, number>>;

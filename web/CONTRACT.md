@@ -73,15 +73,24 @@ web/
   src/
     content.config.ts      'concepts' collection definition (§6)
     layouts/BaseLayout.astro   shared shell (§7)
-    styles/global.css      Tailwind entry + tokens + .prose (§8) — BYTE-FROZEN, see §13.6
+    styles/global.css      Tailwind entry + tokens + .prose (§8) — byte-frozen at the
+                           D3 re-baseline values, see §8 and §13.6
+    styles/depth.css       the 3D layer (§14)
     components/
+      AppRail.astro            the shell's icon rail + the drawer's nav list (§7, §15)
+      ShellIcons.astro         the shell's inline SVG sprite (`#si-*` symbols, §15)
+      CommandPalette.tsx       the ⌘K palette (Preact), import()ed on first open (§15)
       AtlasFoundation.astro    the whole `.atl` foundation, imported by all three
                                learning surfaces (§13)
       StudyRoute.astro         the study page's two route lists from ONE source (§13.5)
+    scripts/
+      palette-loader.ts        Cmd/Ctrl+K + `[data-palette-open]`; loads the palette (§15)
+      depth.ts                 the 3D layer's delegated listeners (§14)
     lib/                   shared TS types + helpers (§5)
       types.ts  sample.ts  catalog.ts  index.ts (barrel)
     pages/
       index.astro          landing placeholder (replace/extend as needed)
+      palette-index.json.ts    prerendered "Go to" list for the palette (§15)
     data/
       catalog.json         GENERATED manifest (§4)
     content/
@@ -298,6 +307,59 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
   - `sectionManifest(domain, slug, headings)` — the composition callers use.
   - `counted === 0` means "no tally" and the caller must **drop** the count column. A `0 q`
     beside a section that has nine is the one failure the whole module is built to avoid.
+  - `REF_PREFIX` (`"concepts.md#"`) is **re-exported** here, not declared here. It lives in
+    `ref-prefix.ts` because `manifest.ts` statically imports the ~380 KB `question-refs.json`:
+    client code that needs only the prefix imports `ref-prefix.ts` and keeps that JSON out of
+    its bundle. Server-side callers may keep importing it from `@lib/manifest`.
+- **`ref-prefix.ts`** — `REF_PREFIX = "concepts.md#"`, the prefix of every authored question
+  `ref`. Import-free on purpose (see `manifest.ts` above).
+- **`palette.ts`** — the ⌘K palette's pure logic (§15), no DOM and no fetch:
+  - `PaletteKind` (`"action" | "domain" | "topic" | "heading" | "text"`) and `PaletteItem`
+    (`{ id, kind, title, hint?, href?, keywords?, disabled? }`).
+  - `scoreItem(item, query)` — every whitespace token must match (AND). Per token: title
+    prefix 100, word start 60, title substring 30, hint/keywords only 10, else the item scores
+    0. Shorter titles win ties. A regex metacharacter in the query is escaped, never thrown.
+  - `rankItems(items, query, limit = 50)` — drops 0 scores, sorts stably (an empty query keeps
+    the original order), and slices to `limit`.
+  - `highlightSegments(title, query)` — `HighlightSegment[]` (`{ text, match }`) runs that the
+    island renders as JSX text, so a title is never injected as HTML.
+- **`actions.ts`** — the palette's action registry (§15). `registerAction(a: PaletteAction)`
+  (`{ id, title, hint?, keywords?, run, enabled? }`; the same id replaces in place, so a page
+  script that re-runs on `astro:page-load` stays idempotent), `listActions()` (→ `PaletteItem[]`,
+  `disabled` when `enabled()` is false or throws), `runAction(id)` (false when unknown or
+  disabled), `getAction(id)`, `actionIdOf(item)` and `ACTION_ITEM_PREFIX` (`"action:"`).
+  `registerToolPlaceholders()` pre-lists `TOOL_ACTION_IDS` (`flashcards`, `timer`, `calculator`)
+  as disabled with `TOOL_PLACEHOLDER_HINT` ("Available on topic pages") and never overwrites a
+  real registration. `bindActionEvents(doc, onUnavailable?)` is the once-per-window listener for
+  the `ip:action` event (§7). The registry is a Map on `window.__ipActions`, so it survives
+  ClientRouter swaps.
+- **`stores.ts`** — **Phase 1 building block: written and tested, not yet wired into any
+  page.** The six learner-tool stores of spec §5: `readPrefs` / `writePrefs` (`ip:prefs:v1`:
+  `textSize` `s|m|l`, `zen`, `routeCollapsed`); `readConfidence` / `setConfidence` /
+  `readyCount` (`ip:confidence:v1`, per section `ready|shaky|review`, `null` clears);
+  `readSaved` / `toggleSaved` (`ip:saved:v1`); `readNote` / `writeNote` (`ip:notes:v1`, capped at
+  `NOTES_MAX` = 20,000 characters, `""` deletes); `recordFlash` / `readFlash` (`ip:flash:v1`);
+  `readTimer` / `writeTimer` / `timerRemaining(state, now)` (`ip:timer:v1`). Each store's key is
+  exported as a `*_KEY` constant, plus the `TextSize`, `Prefs`, `Confidence` and `TimerState`
+  types. It follows `reading.ts`: it never throws, it does nothing without `localStorage`, it
+  coerces corrupt values to defaults, and it prunes the three topic-keyed stores to
+  `MAX_TRACKED_TOPICS` by `ts`. **The code is authoritative on shapes:** a topic record keeps its
+  payload under `d`, and the flash map is `q`. Spec §5's table writes `s`, `text` and `c`. It does
+  not import `progress.ts` (`stores.test.ts` asserts that), because a self-rating or a flashcard
+  "Got it" is the learner's opinion, not retrieval evidence.
+- **`boe.ts`** — **Phase 1 building block, not yet wired.** The back-of-envelope calculator's
+  math: `estimate(i: BoeInput): BoeOutput`. Inputs are DAU in millions, requests per user per
+  day, the peak multiplier, payload KB, write % and per-server QPS. Outputs are daily requests,
+  average and peak QPS, MB/s and Gbps, daily GB and 5-year TB, and `servers`, which is
+  `ceil(peak / max(1, serverQps))`. Units are binary (1 KB = 1024 B). Negative, NaN and infinite
+  inputs clamp to 0.
+- **`quickcheck.ts`** — **Phase 1 building block, not yet wired.** The section quick check's
+  attribution: `sectionOwners(headings)` (heading id → owning H2 id; an H2 owns itself, an H3 or
+  deeper belongs to the nearest H2 above it, and headings before the first H2 own nothing) and
+  `questionsForSection(pool, owners, h2)` (the pool's own objects, in pool order). This is the
+  rule `tallyStops` uses, so a section's count and its quick check cannot disagree
+  (`quickcheck.test.ts` asserts that). It imports `REF_PREFIX` from `ref-prefix.ts`, never from
+  `manifest.ts`, because it runs in the browser.
 - **`channels.ts`** — the seven marketing/learning **tracks**: `TRACKS` (name, token, member
   slugs), `trackFor(slug)`, and `trackCoverageErrors()` / `assertTrackCoverage()` so a newly
   authored domain cannot silently fall out of every track. Its `token` values are `--ins-*`
@@ -318,8 +380,10 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
   pages, and `EXACT_ROW_COUNTS` (the sign-off flag). Two rounding policies coexist deliberately:
   per-row is two significant figures, page totals are 5,000-increments in `index.astro`.
 - **`reading.ts`** (§11) and **`progress.ts`** (§11, `ip:answers:v1`) are the only two durable
-  stores, and §13.2 governs what a learning surface may claim from them.
-- **`index.ts`** — barrel re-exporting all of the above.
+  stores that pages read today (`stores.ts` adds six more in Phase 1), and §13.2 governs what a
+  learning surface may claim from them.
+- **`index.ts`** — barrel. It re-exports `types`, `sample` and `catalog` only. Import every
+  other module above by its own `@lib/<name>` path.
 - **Slugify note:** heading anchors are produced by `rehype-slug` (github-slugger) at render
   time. Do **not** hand-roll a slugify for anchors; source `ref` fields already use that same
   algorithm, so Learn-more links line up automatically.
@@ -362,18 +426,96 @@ const { Content, headings } = await render(entry);   // headings[].slug === anch
 
 | prop | type | notes |
 | --- | --- | --- |
-| `title` | `string` (required) | document title; rendered as `"<title> · Interview Prep"` (or just the site name on home). |
-| `description` | `string?` | meta description. |
-| `activeNav` | `"home" \| "catalog"` (optional) | marks the active header link with `aria-current`. |
+| `title` | `string` (required) | document title; rendered as `"<title> · Grokking Interview"` (or just the site name on home). |
+| `description` | `string?` | meta description (and the OG/Twitter description). |
+| `activeNav` | `"home" \| "catalog" \| "progress"` (optional) | the active rail/drawer item when the path alone does not name one (`/domain/*` and `/topic/*` pass `"catalog"`). `"home"` also hides the progress pill and the footer. |
+| `crumbs` | `{ label: string; href?: string }[]` (optional, default `[]`) | **New (Command shell).** The header breadcrumb, shown at ≥1024px only. The last crumb is the current page (`aria-current="page"`, never a link). |
+| `topic` | `{ domain: string; slug: string; title: string }` (optional) | **New (Command shell).** Turns on the contextual **Study** (`/study/<d>/<s>`) and **Practice** (`/practice/<d>/<s>`) items in the rail and the drawer. |
+| `width` | `"default" \| "wide"` (optional) | `<main>` max width: `max-w-5xl` or `max-w-6xl`. |
+| `preloadUrls` | `string[]` (optional) | each becomes `<link rel="preload" as="fetch" crossorigin>` (the practice pool preload). |
+| `ogImage` / `ogType` / `jsonLd` | optional | social card, `og:type` (`"website"` default, `"article"`), and JSON-LD block(s). |
 
-Provides: sticky, semantic, responsive `<header>` (site name -> `/`, Catalog link ->
-`/catalog`, dark-mode toggle), a skip link, `<main id="main" class="mx-auto w-full max-w-5xl ...">`
-with your page as the default slot, and a minimal footer. The dark-mode toggle persists to
-`localStorage["theme"]`, respects `prefers-color-scheme`, and applies the theme in a
-pre-paint inline script (**no flash of wrong theme**). Page content goes in the default slot:
+**Slots.** The default slot is the page. `head` injects into `<head>` (the reveal UI's
+`PD_FLAG_SCRIPT` uses it, §11.2). **`header-actions` (new)** renders inside the header row after
+the search trigger and before the progress pill. Phase 1 puts the study/practice switch there.
+
+**What it provides — the Command shell (Phase 0, spec §3; anatomy in §15):**
+
+- **One glass header**, `<header class="app-hdr">`, sticky at `top: 0`, `z-index: 40`. It is a
+  single row at every width, from 320px up. Left to right: the menu button (<1024px), the brand
+  (tile + wordmark; the wordmark is visually hidden below 400px but stays the link's accessible
+  name, and the link is at least 44px), the breadcrumb (≥1024px), the ⌘K search trigger
+  (`button[data-palette-open]`, input-styled at ≥768px and an icon below that), the
+  `header-actions` slot, the progress pill (`#progress-link`, with the streak and mastery stats
+  hydrated from `@lib/progress` as before; hidden on home), and the theme toggle
+  (`#theme-toggle`, id and logic unchanged). The fill is `--color-glass` under
+  `backdrop-filter: blur(12px) saturate(1.4)`, with a 1px `--color-border` bottom hairline.
+- **`--hdr-h: 3.5rem` (56px), declared once**, in BaseLayout's own `<style is:global>` on
+  `:root`. The value is the same at every width and includes the hairline (border-box).
+  Everything that sticks below the header reads `top: var(--hdr-h)` and keeps no copy of the
+  number: the rail, the study locator through `--st-header-h` (§13.5), and both marketing
+  pages' track heads through `var(--hdr-h, 3.5rem)`. `header-css.test.ts` asserts that it is
+  declared once, that the fallback is `3.5rem`, and that no page keeps a literal copy. Spec §3
+  proposed a 52px row at ≥1024px. It was not adopted, because one value is what keeps every
+  consumer correct.
+- **The progress line**, `<div class="hdr-progress" aria-hidden="true">`, a 2px
+  `--grad-primary` line on the header's bottom edge. Its fill is
+  `transform: scaleX(var(--hdr-progress, 0))`. A page drives it by setting the **unitless 0–1**
+  custom property `--hdr-progress` on `<html>`. At the default 0 it scales to nothing, so it is
+  hidden. Its 120ms transition runs only under `prefers-reduced-motion: no-preference`. No page
+  sets it in Phase 0. Phase 1 drives it from reading progress on `/study` and from session
+  progress on `/practice`.
+- **The icon rail** (`AppRail.astro`, `variant="rail"`, `<nav class="app-rail" aria-label="Primary"
+  data-app-nav>`). It shows at ≥1024px only, fixed to the left edge from `top: var(--hdr-h)` to
+  the bottom, `width: var(--rail-w)` (3.5rem = 56px), `z-index: 30`. Items: Home, Catalog,
+  Progress; then Study and Practice when `topic` is set; then, at the bottom, Search
+  (`data-palette-open`) and the Tools group (`button[data-action="flashcards|timer|calculator"]`).
+  Each item has a `title` tooltip plus visually hidden text. The active item gets `aria-current`
+  (`"page"` on an exact path match, `"true"` on a section match from `activeNav`) and a 2px
+  orange left marker. **At ≥1024px `body` gets `padding-left: var(--rail-w)`.** The header pulls
+  itself back over the rail column (`margin-left: calc(-1 * var(--rail-w))`), so it still spans
+  the full viewport.
+- **The mobile drawer**, `<dialog id="app-drawer" class="app-drawer" aria-label="Menu">`, opened
+  by `#app-menu-btn` below 1024px. It holds the same items with visible labels
+  (`AppRail variant="drawer"`). It is a native modal `<dialog>`, so Esc, the focus trap and the
+  inert background come from the platform. It closes on Esc, the backdrop, its close button, any
+  tool button inside it, a resize past 1024px and `astro:before-preparation`, and focus returns
+  to the menu button. Its Search item closes the drawer and re-issues the click from the
+  header's visible search trigger, so the palette has a visible opener to return focus to.
+- **The palette host and its lazy loader.** `<div id="palette-host" transition:persist>` is
+  where `CommandPalette.tsx` mounts, and it persists across ClientRouter navigations.
+  `<script src="../scripts/palette-loader.ts">` is in `<head>`. It is the only palette code in
+  the initial bundle, and it `import()`s the island on first open (§15).
+- **The `ip:action` event.** A click on any `[data-app-nav] button[data-action]` (a rail or
+  drawer tool) dispatches `document.dispatchEvent(new CustomEvent("ip:action", { detail: { id } }))`.
+  `@lib/actions`' `bindActionEvents` (bound by the loader) runs the registered action if it is
+  enabled. Otherwise the loader opens the palette pre-filled with that action's title, which shows
+  the disabled row and its hint. In Phase 0 all three tools are disabled placeholders.
+- **Removed:** the Pagefind modal (`#site-search-dialog`, its `PagefindUI` loader and all its
+  styles) and the **`/` search shortcut**. Full-text search now lives in the palette (§15). With
+  `/` gone, BaseLayout binds **no single-character key**. Its own scripts bind no `keydown` at
+  all (Esc belongs to the `<dialog>`), and the one global key, Cmd/Ctrl+K, belongs to
+  `palette-loader.ts`. `contract.test.ts` asserts both.
+- Unchanged: `<ClientRouter />` view transitions, the skip link,
+  `<main id="main" class="mx-auto w-full flex-1 px-4 py-8 max-w-5xl|max-w-6xl">`, the footer
+  (hidden on home), font preloads, SEO/OG/JSON-LD, and `depth.ts`. The theme toggle persists to
+  `localStorage["ip:theme"]`, respects `prefers-color-scheme`, and applies the theme in a
+  pre-paint inline script that `astro:after-swap` re-applies (**no flash of wrong theme**). The
+  `theme-color` meta follows `--color-bg` (`#08090a` / `#f6f7f9`).
+
+Every shell script is idempotent across `astro:page-load`: per-element binds use
+`dataset.bound`, and document-level listeners are bound once per window (`__ipShell`,
+`__ipPaletteLoader`, `__ipActionEventsBound`). Page content goes in the default slot:
 
 ```astro
-<BaseLayout title="Caching and CDN" description="..." activeNav="catalog">
+<BaseLayout
+  title="Caching and CDN"
+  description="..."
+  activeNav="catalog"
+  crumbs={[{ label: "Catalog", href: "/catalog" }, { label: "System Design", href: "/domain/system-design" }, { label: "Caching and CDN" }]}
+  topic={{ domain: "system-design", slug: "caching-and-cdn", title: "Caching and CDN" }}
+>
+  <Fragment slot="header-actions">…</Fragment>
   <h1>...</h1>
 </BaseLayout>
 ```
@@ -408,12 +550,99 @@ hand-rolled `.prose` ruleset. Do not rename tokens/classes below.
 > The reveal UI (§11) adds a `CLARITY REVEAL UI` block at the end of this file whose own
 > silent-failure invariants live in `src/lib/study-css.test.ts`.
 
-- **Design tokens** (CSS custom properties on `:root` and `[data-theme="dark"]`):
+> **D3 re-baseline (2026-12-15, Command redesign, spec D3).** The user unlocked the byte-freeze
+> on `global.css` for this redesign, with one condition: **re-baseline, do not drop it.** Token
+> values change in place. Token **names** stay the public contract, and every existing name
+> keeps its meaning. New tokens are additive. Exact-value tests are re-baselined **only** where
+> the spec changes the value, and each re-baseline is named in that phase's commit message. When
+> a phase lands, the freeze applies again at the new values. **`check:marketing` still runs
+> `git diff --quiet HEAD -- src/styles/global.css`.** So while a phase's `global.css` edits are
+> uncommitted, that gate fails, as it should. The phase commit makes the new bytes `HEAD`, and
+> from then on the gate guards them. Phase 0 edited no assertion in the two frozen test files
+> (`study-css.test.ts`, `theme-css.test.ts`). The four `theme-css.test.ts` invariants above still
+> hold: no `background` on `body`, no `background-attachment: fixed`, a **dark-theme**
+> `--color-primary-contrast` that stays dark, and `:where(a):hover`. Phase 1's prose
+> re-baseline (18px body, a re-measured `--measure`) is the first one planned to touch
+> `study-css.test.ts`.
+
+**Phase 0 replaced these values** (dark block `:root, [data-theme="dark"]`, light block
+`[data-theme="light"]`, old value in parentheses):
+
+| Token | Dark | Light |
+| --- | --- | --- |
+| `--color-bg` | `#08090A` (`#000000`) | `#F6F7F9` (`#ffffff`) |
+| `--color-surface` | `#101114` (`#0a0a0a`) | `#FFFFFF` (`#f6f8fa`) |
+| `--color-surface-2` | `#16171B` (`#141414`) | `#F3F4F7` (`#eaeef2`) |
+| `--color-border` | `rgba(255, 255, 255, 0.075)` (`#222222`) | `#E4E6EB` (`#d0d7de`) |
+| `--color-text` | `#EDEEF0` (`#ffffff`) | `#0C0E12` (`#1f2328`) |
+| `--color-text-muted` | `#B6BAC1` (`#999999`) | `#3D424B` (`#636c76`) |
+| `--color-primary` | `#FF7A1A` (`#FF6B00`) | `#C2410C` (`#0969da`) |
+| `--color-primary-hover` | `#FF9A4D` (`#FF8533`) | `#9A3412` (`#0550ae`) |
+| `--color-primary-contrast` | `#0C0E12` (`#0a0a0a`) | `#FFFFFF` (unchanged) |
+| `--color-accent` | `#FFB020` (`#FF6B00`) | `#B45309` (`#0969da`) |
+| `--color-focus` | `#FF8A3D` (`#FF6B00`) | `#C2410C` (`#0969da`) |
+| `--color-code-bg` | `rgba(255, 255, 255, 0.055)` (`#0a0a0a`) | `#F1F2F5` (`#f6f8fa`) |
+| `--color-correct` | `#4ADE80` (`#10B981`) | `#15803D` (`#1a7f37`) |
+| `--color-incorrect` | `#F87171` (`#EF4444`) | `#B91C1C` (`#cf222e`) |
+| `--grid-line` | `rgb(255 255 255 / 0.035)` (`0.05`) | `rgb(16 24 40 / 0.045)` (`rgb(31 35 40 / 0.06)`) |
+| `--radius-sm` / `-md` / `-lg` / `-xl` | `0.5rem` / `0.625rem` / `0.875rem` / `1.125rem` (was `0.375` / `0.5` / `0.75` / `1.25rem`), on `:root` only | inherited |
+
+**New tokens (additive):**
+
+| Token | Dark | Light | Use |
+| --- | --- | --- | --- |
+| `--color-bg-2` | `#0B0C0E` | `#FBFBFC` | half a step above the canvas: rails, wells, the drawer |
+| `--color-border-2` | `rgba(255, 255, 255, 0.13)` | `#D2D5DC` | the stronger hairline: inputs, options, keycaps |
+| `--color-text-faint` | `#80858E` | `#626873` | micro labels. AA on `--color-bg` **only** |
+| `--color-sheen` | `rgba(255, 255, 255, 0.06)` | `rgba(255, 255, 255, 0.9)` | the inset top-edge highlight on panels (`inset 0 1px 0`) |
+| `--color-glass` | `rgba(17, 18, 22, 0.76)` | `rgba(255, 255, 255, 0.82)` | the header and palette fill, under a backdrop blur |
+| `--color-glow` | `rgba(255, 122, 26, 0.15)` | `rgba(255, 122, 26, 0.1)` | the soft orange radial behind the top of the page |
+| `--color-accent-soft` | `rgba(255, 122, 26, 0.11)` | `rgba(242, 107, 15, 0.09)` | the tint behind an active rail or drawer item |
+| `--grad-primary` | `linear-gradient(90deg, #FF7A1A, #FFB020)` | `linear-gradient(90deg, #F26B0F, #F5A300)` | gradient fills: CTAs, the skip link, the progress line, the rail marker |
+| `--color-on-grad` | `#0C0E12` | `#0C0E12` | the label on a `--grad-primary` fill |
+| `--color-correct-soft` / `--color-incorrect-soft` | `rgba(74, 222, 128, 0.1)` / `rgba(248, 113, 113, 0.1)` | `rgba(21, 128, 61, 0.08)` / `rgba(185, 28, 28, 0.07)` | verdict washes |
+| `--color-warn` | `#FBBF24` | `#B45309` | warnings |
+| `--shadow-lg` | `0 24px 64px -24px rgba(0, 0, 0, 0.75)` | `0 20px 50px -24px rgba(16, 24, 40, 0.28)` | floating panels: the palette, lifted cards |
+| `--rail-w` / `--route-w` / `--outline-w` | `3.5rem` / `18rem` / `15.75rem` (56 / 288 / 252px), on `:root` only | inherited | shell layout. Only `--rail-w` is consumed in Phase 0; the other two are for Phase 1's study columns |
+
+Two shell properties are **not** in `global.css`. `--hdr-h: 3.5rem` is declared once in
+BaseLayout, beside the header it measures (§7). `--hdr-progress` is declared nowhere: pages set
+it on `<html>` as a unitless 0–1 fraction, and the header reads it with a `0` fallback.
+
+**Why `--color-primary-contrast` and `--color-on-grad` are two tokens.** One label colour cannot
+sit on both kinds of orange fill in the light theme:
+
+- **Solid fills** (`--color-primary`, `--color-primary-hover`, `--color-correct`,
+  `--color-incorrect`) use `--color-primary-contrast`. In **dark** these fills are bright, so the
+  label stays near-black (`#0C0E12`: 7.41 / 9.18 / 11.08 / 6.98:1). In **light** they are deep
+  (`#C2410C`, `#9A3412`, `#15803D`, `#B91C1C`), so near-black fails AA on all four (3.73 / 2.64 /
+  3.85 / 2.99:1) and the label is **white** (5.18 / 7.31 / 5.02 / 6.47:1). Spec §2.1's first
+  draft kept it near-black in both themes, and it was corrected to this before landing.
+- **Gradient fills** (`--grad-primary`) use `--color-on-grad`. The light gradient's stops are the
+  *bright* `#F26B0F` → `#F5A300`, where white fails (3.05 / 2.07:1) and near-black clears
+  6.33 / 9.31:1. So the label is near-black in **both** themes.
+- Orange **text** is always `--color-primary` (`#C2410C` in light: 5.18:1 on white). The bright
+  light stops are fills only, never text.
+
+`tokens-contrast.test.ts` computes all of it from the token hexes: text, muted and primary at
+≥4.5:1 on bg, surface and surface-2 in both themes; faint at ≥4.5:1 on bg; `--color-on-grad` on
+both stops of each gradient; `--color-primary-contrast` on the four solid fills in both themes;
+every themed colour token declared in both blocks; and the layout tokens on `:root` only.
+`theme-css.test.ts` keeps its dark-theme label assertions.
+
+**Phase 0 also changed three rules.** `body::before` carries a `--color-glow` radial over the
+(fainter) grid, and it is still `position: fixed; z-index: -1; pointer-events: none`. The skip
+link is `--grad-primary` with `--color-on-grad`. `.prose a` gets `overflow-wrap: anywhere`,
+because long bare URLs pushed `/study` 270–339px past a 320–390px viewport.
+
+- **Design tokens** (CSS custom properties on `:root, [data-theme="dark"]`, with colour and
+  elevation overrides on `[data-theme="light"]`):
   `--color-bg`, `--color-surface`, `--color-surface-2`, `--color-border`, `--color-text`,
   `--color-text-muted`, `--color-primary`, `--color-primary-hover`, `--color-primary-contrast`,
-  `--color-accent`, `--color-focus`, `--color-code-bg`, `--color-correct`, `--color-incorrect`;
-  spacing `--space-1..8`; radius `--radius-sm|md|lg`; reading measure `--measure` (68ch). Use
-  them in inline `style` or arbitrary Tailwind values so light/dark just work.
+  `--color-accent`, `--color-focus`, `--color-code-bg`, `--color-correct`, `--color-incorrect`,
+  plus the Command additions in the table above; spacing `--space-1..8`; radius
+  `--radius-sm|md|lg|xl`; reading measure `--measure` (68ch). Use them in inline `style` or
+  arbitrary Tailwind values so light/dark just work.
 - **Component classes:** `.card` (surface + border + radius), `.skip-link`.
 - **`.prose`** — wrap rendered concept HTML in `<div class="prose">…</div>`. Styles headings
   (with `scroll-margin-top` for sticky-header anchor offset), lists, inline code, Shiki code
@@ -907,6 +1136,17 @@ adds `missedCount()` and `computeMastery()` per subtopic, from answers. Where th
 state beyond those, degrade to what is computable or omit it. Never ship a UI that displays state
 the app cannot compute.
 
+> **2026-12-15 — Direction C "Command", approved by the user (spec D1, D2, D7).** Phase 1 moves
+> the study page's **route (syllabus) to the left** and the **outline ("On this page") to the
+> right**, in a rail | route | article | outline grid (§15). When Phase 1 lands, that layout
+> **supersedes** the first rule above: the TOC pinned flush to the right edge, and the rejection
+> of a left rail. Until then the rule stands as written, and the pin still ships (§13.5 records
+> how it was kept working under Phase 0's icon rail). The other two rules in this section stay
+> in force through the redesign. There is **no serif** (C is all sans plus mono). And **never
+> display state the app cannot compute**: Command's status vocabulary is `Interview ready` /
+> `Shaky` / `Needs review` (user-set, `ip:confidence:v1`), `Read` (`ip:read:v1`, instrumented
+> topics only), and otherwise `Not marked`, never "Unread".
+
 ### 13.3 `/domain/<domain>` — the itinerary
 
 The index is an **itinerary**: the spine, a territory panel, every subtopic as a numbered leg on
@@ -1045,12 +1285,16 @@ asserts the silent failures below.
 1. **The locator** — a 46px sticky bar whose readout (`§ 05 · <section> · ▪▪▪▫▫ · 5/13`) IS the
    `<summary>` of a `<details>`, so tapping the bar opens the route drawer. The drawer **overlays**
    (`.atl-drawer`, absolute off the bar), so it never reflows a word. It sticks at
-   `--st-header-h: 68px` — the site header is a 44px row inside `py-3` plus a 1px border, so the
-   locator tucks 1px under that edge — at `z-index: 30`, below the header's 40. That header now
-   publishes its own height as `--hdr-h: 4.3125rem` (69px) in BaseLayout, beside the header it
-   measures, and both marketing pages' sticky track heads consume `var(--hdr-h, 4.3125rem)` instead
-   of keeping copies of the number: two copies is how `/catalog`'s track head came to sit 16px short
-   of a wrapped header and clip 8px of its own heading's ink. **46px is the
+   `--st-header-h: var(--hdr-h)`, at `z-index: 30`, below the header's 40. The header publishes
+   its own height as `--hdr-h: 3.5rem` (56px) in BaseLayout, beside the header it measures
+   (§7). It is one border-box row at every width, hairline included, so the locator sits flush
+   under that hairline and the study page keeps **no number of its own**. Before the Command
+   shell this was a literal `68px`: a 69px header (`4.3125rem`, a 44px row inside `py-3` plus a
+   1px border) minus a 1px tuck. Both marketing pages' sticky track heads consume
+   `var(--hdr-h, 3.5rem)` the same way instead of keeping copies of the number: two copies is how
+   `/catalog`'s track head came to sit 16px short of a wrapped header and clip 8px of its own
+   heading's ink. `contract.test.ts` checks that this paragraph quotes the exact `--st-header-h`
+   and `--hdr-h` values the code declares. **46px is the
    permanent cost and the only one**; the mock's theme toggle is not duplicated here because
    BaseLayout's header already owns one.
 2. **The route line** — the transit spine one level deeper than `/topic`:
@@ -1086,6 +1330,17 @@ re-declared,
 `margin-right: calc(1rem - (100vw - 100%) / 2)` pin. The grid gutter stays **4.5rem** rather than
 the mock's `var(--prose-bleed)`: tying it to the bleed makes a bled table end *exactly* on the
 spine's left edge, and "exactly touching" is not a margin of safety on a 1px rail.
+
+**The pin under the icon rail (Command shell, Phase 0).** That formula assumes the page block is
+centred on the viewport. At ≥1024px the fixed rail takes the left `--rail-w` (56px) and
+`<main>` centres in what is left, so the pin overshot the right edge by
+`rail / 2 − 1rem` = 12px, plus half of any classic scrollbar. Measured: the TOC ended 20px past
+the client width at both 1024px and 1440px. The fix leaves the formula untouched. At ≥1024px the
+study page block, `.atl.study-page`, gets `margin-right: var(--rail-w)`. One rail width of right
+margin puts the block's content box back on the viewport's axis, which is what the formula
+needs, so the right-pinned TOC lands inside the viewport again. The cost: on desktop the hero
+and the locator end one rail width earlier. Phase 1 replaces this layout (§13.2's dated note,
+§15).
 
 **Prose heading SIZES are unchanged** (`--step-2` / `--step-1`), deliberately against the mock.
 `--atl-t-ph2` (24 → 28px) and `--atl-t-ph3` (19 → 21px) were chosen for a ~17px body; GRAFT 1
@@ -1261,3 +1516,141 @@ that key and fall back to the shared `explanation` when absent. Schema: `docs/co
 marketing pages for transform tokens — as a *location* rule (§12 Guard). `atlas-css.test.ts` no
 longer asserts the zero-3D thesis; it asserts the foundation itself declares no transform, which is
 still true because the study recipes live in `depth.css`.
+
+---
+
+## 15. The Command design system (Direction C) — shell, tokens, palette
+
+**Decision (2026-12-15, the user).** The whole site moves to Direction C, "Command": a pro-tool
+look in the style of Linear or Raycast, with dense chrome, roomy prose and a ⌘K palette at the
+centre. It ships in four phases, and the site stays shippable after each one (spec D1, D2, D7).
+**Phase 0 is implemented:** the shell, the tokens, the palette and the depth restyle. This
+section is the contract for what Phase 0 ships and for how the later phases retire §12 and §13.
+Until a phase lands, the sections it supersedes stay authoritative for their pages.
+
+- Spec (decisions D1–D8, authoritative on intent):
+  `docs/superpowers/specs/2026-12-15-web-redesign-command-design.md`.
+- Plan (tasks, acceptance checks): `docs/superpowers/plans/2026-12-15-web-redesign-command.md`.
+- Mock (the visual source of truth):
+  `docs/superpowers/specs/assets/2026-12-15-mock-c-command.html`. It renders real content from
+  a sibling script, so serve that folder statically to view it (see the folder's `README.md`).
+- Where the code and the spec disagree, **the code is authoritative**, and this document records
+  the code. Three known differences: `--hdr-h` is one 56px value at every width (spec §3 said
+  52px at ≥1024px, §7); light `--color-primary-contrast` is white, with `--color-on-grad` added
+  for gradient fills (§8); and `stores.ts` keeps topic payloads under `d` and the flash map under
+  `q` (§5).
+
+### 15.1 Shell anatomy
+
+Every page gets the shell from `BaseLayout` (§7). Nothing in it is page-specific.
+
+| Part | Where | Width rule | Notes |
+| --- | --- | --- | --- |
+| Glass header `header.app-hdr` | BaseLayout | every width; one row, `--hdr-h: 3.5rem` | menu (<1024) · brand · breadcrumb (≥1024) · ⌘K trigger · `header-actions` slot · progress pill · theme toggle · 2px `.hdr-progress` line |
+| Icon rail `nav.app-rail` | `AppRail.astro` `variant="rail"` | ≥1024px, fixed left, `--rail-w` | Home, Catalog, Progress; Study and Practice with `topic`; Search; Tools. `body` gets `padding-left: var(--rail-w)` |
+| Drawer `dialog#app-drawer` | BaseLayout + `AppRail` `variant="drawer"` | <1024px | the same items with labels; native modal dialog |
+| Palette host `#palette-host` | BaseLayout, `transition:persist` | — | `CommandPalette.tsx` mounts here on first open |
+| Icon sprite `svg.si-sprite` | `ShellIcons.astro`, first child of `<body>` | — | `<svg class="si"><use href="#si-…"/></svg>`. Ids: `si-menu si-x si-search si-home si-grid si-chart si-book si-target si-cards si-timer si-calc si-sun si-moon si-flame si-trend` |
+
+Breakpoints the shell uses: **400px** (the wordmark is visually hidden below it), **768px** (the
+search trigger becomes input-styled and the pill gets a border), **1024px** (rail, breadcrumb and
+36px icon buttons above it; menu button and drawer below it) and **1280px** (the pill shows its
+"Progress" label). Below 1024px every icon button is a 44px target. Two shell atoms are global:
+`.si` (a 1.125rem `currentColor` stroke icon) and `.kc`, the keycap. `.kc` is a styled
+**`<span>`, not `<kbd>`**, always `aria-hidden`, and it reads `⌘K` on Apple platforms and
+`Ctrl K` elsewhere. **No horizontal overflow at 320–1440px** is a standing requirement.
+`header-css.test.ts` gates the height half of it. The rest was measured in Chromium (that file's
+header comment records the widths and pages) and is unverified after any change until it is
+measured again.
+
+**Phase 1 study grid (specified, not built).** At ≥1280px: rail | route (`--route-w`, 288px) |
+article (the measure) | outline (`--outline-w`, 252px). From 1024px to 1279px the outline becomes
+a button-opened sheet. Below 1024px the route goes in the drawer and the outline in a bottom
+sheet. The `header-actions` slot takes the study/practice switch, and `--hdr-progress` shows
+reading progress on `/study` and session progress on `/practice`.
+
+### 15.2 The token system
+
+The full value tables are in §8. The system in one paragraph: **layered zinc**, darkest at the
+canvas (`--color-bg` < `--color-bg-2` < `--color-surface` < `--color-surface-2`), never a flat
+black void. Panels get a 1px hairline (`--color-border`, or `--color-border-2` where an edge must
+read) plus an inset top-edge `--color-sheen`. The header and the palette are `--color-glass`
+under a backdrop blur. A soft `--color-glow` radial sits behind the top of the page. There is
+**one orange** (`--color-primary`, always the colour of orange text) with an amber partner
+(`--color-accent`). Gradient fills use `--grad-primary`, and labels follow the two-token rule:
+`--color-primary-contrast` on solid fills, `--color-on-grad` on gradient fills (§8 says why).
+`--color-text-faint` is for micro labels on the canvas only. Radii are 8 / 10 / 14 / 18px, and
+`--shadow-lg` is for floating panels. The type faces are unchanged: Inter for UI and prose,
+JetBrains Mono for numbers, keycaps and micro labels. **The depth layer (§14) keeps every
+primitive and every placement (spec D5).** Phase 0 changed only its skin: `--d3-shadow-rest` /
+`--d3-shadow-lift` lead with the inset sheen, `--d3-glare` is `--color-sheen`, and the practice
+option backs take `--color-border-2` and `--radius-md`. Its location rule (3D transforms live in
+`depth.css`) is unchanged.
+
+### 15.3 The palette
+
+**Lazy by construction.** `src/scripts/palette-loader.ts` is the only palette code in the initial
+bundle. On the first open it `import()`s `src/components/CommandPalette.tsx` and calls
+`mountPalette(host)`, which returns a `PaletteController` (`open({ query?, opener? })`,
+`close()`, `toggle()`, `isOpen`). A pointer or focus on a trigger starts that import early. A
+failed chunk fetch clears the cached promise, so the next open retries. The island is rendered
+with Preact's `render()` into the persisted host, not hydrated as an Astro `client:*` island, so
+it adds no JS to page load. It is the one Preact surface besides `PracticeSession.tsx`, and the
+spec sanctions it (§3). The loader also registers the built-in actions before every open, closes
+the palette on `astro:before-preparation`, and binds everything once per window
+(`__ipPaletteLoader`).
+
+**Four groups, in order:**
+
+| Group | Source | Ranking / limit | Notes |
+| --- | --- | --- | --- |
+| **Actions** | `@lib/actions` registry (§5) | `rankItems`, 20 | Built-ins: Toggle theme (clicks `#theme-toggle`), Go to Catalog, Go to Progress, Practice this topic (enabled on `/study` and `/topic` pages). Flashcards, Interview timer and Back-of-envelope calculator are disabled placeholders ("Available on topic pages") until Phase 1 registers them. |
+| **Go to** | `/palette-index.json` (`src/pages/palette-index.json.ts`, `prerender = true`) | `rankItems`, 8 (empty query) / 12 | Built from `@lib/catalog`: every authored domain (→ `/domain/<d>`, hint `N topics`), then every topic in group order (→ `/topic/<d>/<s>`, hint `<Domain> · <Group>`). Fetched on the first open and cached for the page's lifetime. A failure shows "Couldn’t load the topic list." and the next open retries. |
+| **This page** | `main h2[id], main h3[id]` read from the DOM on open, skipping anything inside `[hidden]`, `[aria-hidden="true"]` or a `dialog` | `rankItems`, 10 / 12 | Hints `§NN` for an H2 and `NN.n` for an H3, numbered like the study badges. |
+| **Full text** | Pagefind's JS API, `import("/pagefind/pagefind.js")` (path built at runtime, `@vite-ignore`) | Pagefind's own ranking, first 6 | Only at 2+ characters, through `debouncedSearch`. **Only on built sites:** the index exists only after `npm run build`'s `pagefind --site dist` step. In dev the loader rejects without a request, and any load failure shows "Full-text search runs on the built site." The index scope is unchanged (§11.8). |
+
+**Interaction.** A native modal `<dialog class="pal" aria-label="Command menu">` holds an input
+(`role="combobox"`, `aria-controls="pal-list"`, `aria-activedescendant`) over a grouped
+`role="listbox"`. The input keeps focus the whole time. ↑ and ↓ move across groups and wrap,
+Enter runs, Esc closes, and Tab is held on the input. Focus returns to the opener on close.
+Every open remounts the body with a clean query, or with the query an `ip:action` pre-filled
+(§7). Under reduced motion a heading jump is an instant scroll plus `replaceState`. Otherwise
+results navigate through ClientRouter's `navigate()`. **Nothing is injected as HTML:** titles
+render as JSX text through `highlightSegments`, and Pagefind's `excerpt` is parsed by an inert
+`DOMParser` into text and `<mark>` runs. The styles (`PALETTE_CSS`) live in the component and
+read only global tokens.
+
+### 15.4 The keyboard rule
+
+**Cmd/Ctrl+K is the only global key.** It toggles the palette, and it ignores Alt, Shift and
+auto-repeat. **No single-character shortcut is bound anywhere at document level**, for the WCAG
+2.1.4 reasons §13.1 records for GRAFT 3. The **`/` search shortcut is removed**, together with
+the Pagefind modal it opened. That was BaseLayout's last bare-character shortcut. Other keys are
+allowed only while a specific component is open or focused: the palette's arrows, Enter, Esc and
+Tab; a `<dialog>`'s own Esc; and the pre-existing practice `1–N` keys, scoped to the quiz. The
+triggers carry `aria-keyshortcuts="Meta+K Control+K"` and print the `.kc` span. The `<kbd>` hints
+inside the open palette are `aria-hidden`.
+
+The gate is `contract.test.ts`, "BaseLayout binds no single-character key (only Cmd/Ctrl+K)".
+After comments are stripped, BaseLayout must not compare `.key` with `"/"` or with any other
+single character, and every `keydown` handler in BaseLayout and `palette-loader.ts` must require
+`metaKey || ctrlKey`. **A new shell script that binds `keydown` (Phase 1's `tools.ts`, for
+example) must be added to that test's `shellKeySources`.**
+
+### 15.5 Phases, and what each one supersedes
+
+| Phase | Scope | Supersedes when it lands |
+| --- | --- | --- |
+| **0** (implemented) | Tokens (D3 re-baseline), the shell (glass header, rail, drawer), the lazy ⌘K palette, the depth restyle | §7 (rewritten above); §8's token values (old values kept in §8's table); BaseLayout's Pagefind modal and its `/` shortcut; §13.5's header figures (now `--hdr-h`) |
+| **1** | `/study` and `/practice` on C; section quick checks; flashcards, timer, calculator; text size, zen, notes, saved; the prose re-baseline (18px body, a measured 75–80-character line). Wires up `stores.ts`, `boe.ts` and `quickcheck.ts` | §13.2's flush-right TOC and left-rail rejection (route left, outline right); §13.5's study layout (locator, spine, route drawer, folios), including the rail-margin fix above; §13.1 GRAFT 1's body and measure figures. Atlas CSS used only by study and practice is deleted |
+| **2** | `/domain` and `/topic` on C | §13.3 and §13.4; then the remaining `--atl-*` foundation (`AtlasFoundation.astro`, §13 rules 7–10) is deleted and its surviving invariants are re-asserted on the new markup |
+| **3** | Landing, `/catalog` and `/progress` on C | §12 (the `.ins` discipline); `--ins-*` is deleted, and `check:marketing`'s location rule and the marketing tests are updated |
+
+**Through every phase:** §13.2's honesty rule (never display state the app cannot compute, an
+em dash and never a fake 0), the WCAG 2.1.4 keyboard rule above, no serif, §11's reveal-UI
+behaviour, every §14 depth primitive (D5), and the performance architecture: slim pools, lazy
+explanations, `PracticeSession` on `client:idle`, the pool preload, and on-demand tools. Each
+phase updates this table and the sections it supersedes, runs `npm test`, `npm run check`,
+`npm run check:marketing` and `npm run build`, re-measures in a browser at 390, 1024 and 1440px
+in both themes, and names every deliberate test re-baseline in its commit message (spec §7, D8).
+Nothing under `topics/` is touched, and `sync-content.mjs` output does not change.

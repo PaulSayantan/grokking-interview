@@ -47,7 +47,8 @@ Token **names** in CONTRACT §8 are a public contract and are kept. Values come 
 | `--color-text-muted` | `#B6BAC1` | `#3D424B` |
 | `--color-primary` (text-safe orange) | `#FF7A1A` | `#C2410C` |
 | `--color-primary-hover` | `#FF9A4D` | `#9A3412` |
-| `--color-primary-contrast` | stays dark: `#0C0E12` | `#0C0E12` |
+| `--color-primary-contrast` (label on SOLID fills) | stays dark: `#0C0E12` | `#FFFFFF` (light solid fills are deep; near-black failed AA at 2.99–3.85) |
+| `--color-on-grad` (new: label on `--grad-primary`) | `#0C0E12` | `#0C0E12` |
 | `--color-accent` (amber) | `#FFB020` | `#B45309` |
 | `--color-focus` | `#FF8A3D` | `#C2410C` |
 | `--color-code-bg` | `rgba(255,255,255,.055)` | `#F1F2F5` |

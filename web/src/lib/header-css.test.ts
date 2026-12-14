@@ -28,6 +28,14 @@
  * What this file asserts is the SHAPE that keeps it true: one declaration, no
  * literal copies, no marketing rule reaching into the shared header. The pixel
  * measurements can only be taken in a browser, so they are recorded above.
+ *
+ * RE-BASELINED for the Command shell (spec §3, plan Task 0.2): the header is now
+ * one 56px row at every width, so `--hdr-h` is `3.5rem` (was `4.3125rem`, 69px)
+ * and the pages' `var(--hdr-h, …)` fallback is `3.5rem` to match. The shape
+ * assertions are unchanged. Measured in Chromium on the dev server at 320, 360,
+ * 390, 1024 and 1440px, both themes, on /, /catalog, /progress, /domain, /topic,
+ * /study and /practice: the header is 56px and every header item lies inside the
+ * client width.
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -47,12 +55,12 @@ const pages = { catalog: strip(catalog), index: strip(index) } as const;
 describe("the header's height is declared once, in BaseLayout", () => {
   it("publishes --hdr-h, and only one value for it", () => {
     const decls = [...baseLayout.matchAll(/--hdr-h:\s*([^;]+);/g)].map((m) => m[1].trim());
-    expect(decls, "--hdr-h must be declared exactly once").toEqual(["4.3125rem"]);
+    expect(decls, "--hdr-h must be declared exactly once").toEqual(["3.5rem"]);
   });
 
   it("caps the brand row so a wrapped wordmark cannot make the header taller", () => {
-    // 22px leading x 2 lines = the 44px min-height row. At Tailwind's text-base
-    // leading (24px) two lines are 48px and the header measured 73px.
+    // 22px leading x 2 lines = the 44px min-height brand row. At Tailwind's
+    // text-base leading (24px) two lines were 48px and the header measured 73px.
     expect(strip(baseLayout)).toMatch(
       /body > header \.brand-wordmark \{[^}]*line-height:\s*1\.375/,
     );
@@ -73,21 +81,21 @@ describe("the pages that stick below it consume the property, not the number", (
   for (const [name, src] of Object.entries(pages)) {
     it(`${name}: the sticky track head reads var(--hdr-h)`, () => {
       expect(src).toMatch(
-        /\.ins \.ins-trackhead \{[^}]*position: sticky; top: var\(--hdr-h, 4\.3125rem\)/,
+        /\.ins \.ins-trackhead \{[^}]*position: sticky; top: var\(--hdr-h, 3\.5rem\)/,
       );
     });
 
     it(`${name}: keeps no literal copy of the header height`, () => {
-      // 6.3125rem was the hand-maintained 101px wrapped-header copy: it may not come
-      // back, and the one-row value may appear ONLY as the var() fallback.
+      // 6.3125rem was the hand-maintained 101px wrapped-header copy and 4.3125rem
+      // the old 69px one-row height: neither may come back. The current one-row
+      // height (3.5rem = 56px) may be an offset ONLY as the var() fallback; a bare
+      // `top: 3.5rem` / `top: 56px` is a second copy. (3.5rem is matched at `top:`
+      // only, because the landing page uses it as an unrelated min-height.)
       expect(src).not.toContain("6.3125rem");
-      for (const m of src.matchAll(/4\.3125rem/g)) {
-        const at = m.index ?? 0;
-        expect(
-          src.slice(Math.max(0, at - 20), at),
-          "4.3125rem must only appear as the var(--hdr-h, …) fallback",
-        ).toContain("var(--hdr-h, ");
-      }
+      expect(src).not.toContain("4.3125rem");
+      expect(src, "a literal copy of the header height").not.toMatch(
+        /\btop:\s*(?:3\.5rem|56px)\b/,
+      );
     });
   }
 

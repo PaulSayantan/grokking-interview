@@ -44,6 +44,51 @@ const pkg = JSON.parse(read("../../package.json"));
 const foundation = read("../components/AtlasFoundation.astro");
 const baseLayout = read("../layouts/BaseLayout.astro");
 
+/** The shell sources that may bind document-level keys (plan Task 0.2). */
+const shellKeySources: Record<string, string> = {
+  "BaseLayout.astro": baseLayout,
+  "palette-loader.ts": read("../scripts/palette-loader.ts"),
+};
+
+/** Source with block and line comments removed, so prose that quotes code cannot match. */
+function stripComments(src: string): string {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+}
+
+/**
+ * The body of every `addEventListener("keydown", …)` handler in `src`: an inline
+ * function's own braces, or the declaration of a handler passed by name. Brace-
+ * matched rather than regexed; a handler that cannot be found fails the test.
+ */
+function keydownHandlers(src: string, file: string): string[] {
+  const bodies: string[] = [];
+  for (const m of src.matchAll(/addEventListener\(\s*["']keydown["']\s*,\s*/g)) {
+    const after = (m.index ?? 0) + m[0].length;
+    const named = src.slice(after).match(/^([A-Za-z_$][\w$]*)\s*[,)]/);
+    let start = after;
+    if (named) {
+      const decl = new RegExp(
+        `function\\s+${named[1]}\\s*\\(|(?:const|let|var)\\s+${named[1]}\\s*=`,
+      ).exec(src);
+      if (!decl) throw new Error(`${file}: keydown handler ${named[1]} is not declared here`);
+      start = decl.index;
+    }
+    const open = src.indexOf("{", start);
+    let depth = 0;
+    for (let i = open; i < src.length; i++) {
+      if (src[i] === "{") depth++;
+      else if (src[i] === "}" && --depth === 0) {
+        bodies.push(src.slice(start, i + 1));
+        break;
+      }
+    }
+  }
+  return bodies;
+}
+
 const pages: Record<"study" | "topic" | "domain", string> = {
   study: read("../pages/study/[domain]/[slug].astro"),
   topic: read("../pages/topic/[domain]/[slug].astro"),
@@ -130,9 +175,33 @@ describe("the values §13 quotes are the values the code ships", () => {
   });
 
   it("the study page's header offset is the number §13.5 prints", () => {
-    expect(doc).toContain(
-      `--st-header-h: ${decl(pages.study, "--st-header-h")}`,
+    // RE-BASELINED for the Command shell (plan Tasks 0.2 + 0.4). This used to
+    // compare the doc against a literal `68px` (the old 69px header, minus a 1px
+    // tuck). The header now publishes one height, `--hdr-h`, and the study page
+    // reads that property rather than keeping a copy, so the doc must quote BOTH
+    // declarations exactly — and the header's px figure beside it.
+    const st = decl(pages.study, "--st-header-h");
+    const hdr = decl(baseLayout, "--hdr-h");
+    expect(st, "the study page keeps no header number of its own").toBe(
+      "var(--hdr-h)",
     );
+    expect(doc, "§13.5 quotes the study page's header offset").toContain(
+      `--st-header-h: ${st}`,
+    );
+    const rem = hdr.match(/^([\d.]+)rem$/);
+    expect(rem, `--hdr-h is a rem length, got ${hdr}`).not.toBeNull();
+    const px = Number(rem![1]) * 16;
+    expect(doc, "§7/§13.5 quote the header's height and its px").toContain(
+      `--hdr-h: ${hdr}\` (${px}px)`,
+    );
+    // …and no stale copy survives anywhere else in the document.
+    const quoted = (re: RegExp) => [...doc.matchAll(re)].map((m) => m[1]);
+    for (const v of quoted(/--st-header-h:\s*(var\([^)]*\)|[^\s`;,)]+)/g)) {
+      expect(v, "CONTRACT.md quotes a stale --st-header-h").toBe(st);
+    }
+    for (const v of quoted(/--hdr-h:\s*([^\s`;,)]+)/g)) {
+      expect(v, "CONTRACT.md quotes a stale --hdr-h").toBe(hdr);
+    }
   });
 
   it("GRAFT 1's raised body clamp is quoted verbatim", () => {
@@ -263,13 +332,26 @@ describe("GRAFT 3's withdrawal in §13.1 is the withdrawal the pages ship", () =
     }
   });
 
-  it("BaseLayout's own search bindings are untouched by the withdrawal", () => {
-    // The withdrawal removed the three page handlers and NOTHING else: `/` is
-    // still the search accelerator, scoped in BaseLayout as it always was.
-    const reserved = [
-      ...baseLayout.matchAll(/e\.key === "([^"]+)" && !e\.metaKey/g),
-    ].map((m) => m[1]);
-    expect(reserved, "BaseLayout still owns `/`").toContain("/");
+  it("BaseLayout binds no single-character key (only Cmd/Ctrl+K)", () => {
+    // RE-BASELINED for the Command shell (plan Task 0.2). The `/` search
+    // accelerator was BaseLayout's last bare-character shortcut — the same WCAG
+    // 2.1.4 exposure GRAFT 3 was withdrawn for. It is gone with the Pagefind
+    // dialog; the ⌘K palette's loader owns the one global key, Cmd/Ctrl+K.
+    const code = stripComments(baseLayout);
+    expect(code, "BaseLayout re-bound `/`").not.toMatch(
+      /\.key\s*===?\s*["']\/["']/,
+    );
+    expect(code, "BaseLayout compares a key to a single character").not.toMatch(
+      /\.key\s*===?\s*["'][^"'\\]["']/,
+    );
+    for (const [file, src] of Object.entries(shellKeySources)) {
+      for (const handler of keydownHandlers(stripComments(src), file)) {
+        expect(
+          handler,
+          `a keydown handler in ${file} does not require Cmd/Ctrl`,
+        ).toMatch(/\.metaKey\s*\|\|\s*\w+\.ctrlKey|\.ctrlKey\s*\|\|\s*\w+\.metaKey/);
+      }
+    }
   });
 
   it("/study still never imports the retrieval module — the §13.5 bright line", () => {
