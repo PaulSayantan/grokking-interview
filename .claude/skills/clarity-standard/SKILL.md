@@ -545,6 +545,42 @@ apply to Beat 1**, and the REGISTER SWAP is what enforces that. There is no sepa
 metric — the C-rules already state the floor once, and restating it here is how a second,
 conflicting set of thresholds gets born.
 
+### C2/Beat 1 repeats per named mechanism, not once per H2
+
+**The failure this closes.** A reader took `## Load balancer fundamentals, L4 versus L7` to an
+outside model to understand Maglev, and the outside explanation worked because it spent ~400
+words dramatizing the failure Maglev prevents — one balancer picks a backend, a later packet for
+the same connection reaches a second balancer with an empty local table, that balancer might pick
+a different backend, the connection is now split — before naming Maglev as the fix. Our version
+stated the need as a fact and named the fix in the same breath: "Independent L4 balancers need
+stable flow placement. **Maglev** first records a selected backend..." C2 was satisfied at the
+sentence level (pain-ish clause → name → gloss, in order) and the REGISTER SWAP found nothing,
+because both check single sentences or single-H2 density — neither checks whether a *specific
+mechanism nested inside a multi-mechanism H2* got its own concrete failure case before its name.
+
+**Rule.** An H2 that clusters multiple independently-nameable mechanisms (this file's L4/L7
+section bundles L4, NAT, DSR, Maglev, L7, TLS termination, and mTLS) runs C2's full sequence —
+concrete pain → mechanism without its name → **the name** → gloss — **separately for each
+mechanism that solves a problem the reader would not otherwise see**, not once for the H2 as a
+whole. A mechanism counts as needing its own case when removing it changes a previously-stated
+outcome (Maglev: without it, one connection's packets can reach two different backends; DSR:
+without it, every response byte also crosses the balancer). A mechanism that is just a label for
+work already dramatized by its parent does not need a second case (L7's cookie-based routing
+inside the already-cased L7 definition does not need its own fresh failure scenario).
+
+Pacing is not uniform across a cluster. Spend more words on whichever mechanism is hardest to
+follow from its name alone — name that one in your own head before drafting, the same way a
+human tutor slows down for the part a student keeps re-asking about. Do not spend the budget
+evenly across all clustered mechanisms by default.
+
+**Check. Judgement, BINDING.** For each H2, list every mechanism it names. For each one that
+changes a stated outcome when removed, find its case: a sentence or passage describing the
+concrete failure or friction *before* the mechanism's name appears for that specific mechanism
+(reusing the H2's opening case for the first mechanism is fine; the second, third, and later
+mechanisms in the cluster need their own). A mechanism whose name appears with only a
+definition and no preceding failure/friction description is a finding — note it by mechanism
+name and line number, not just by H2.
+
 ### Content labels, never audience labels
 
 Seams are named by content, never by audience: `### Where it breaks: losing the thread`, never
