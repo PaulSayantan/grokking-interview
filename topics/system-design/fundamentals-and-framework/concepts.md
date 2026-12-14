@@ -8,6 +8,8 @@ The Appendix covers tail latency, durability, MTBF and MTTR, and modern architec
 
 ## Structured interview approach
 
+*Used to reserve time within a timed (about 45-to-60-minute) design session for estimation, API design, failure analysis, and trade-off discussion.*
+
 A structured system design interview follows a fixed path from a vague prompt to a testable design.
 
 The structure keeps the API discussion from using up a 45-to-60-minute session. It reserves time for scale, failures, and trade-offs.
@@ -32,6 +34,8 @@ The [Appendix](#detailed-interview-timing-and-reshaded) keeps the full sequence,
 
 ## Functional and non-functional requirements
 
+*Used to decide which latency, availability, and staleness targets the design must protect, and which consistency, caching, replication, and latency mechanisms satisfy them.*
+
 Functional requirements describe what a system must do.
 
 Non-functional requirements describe how well it must work.
@@ -47,6 +51,8 @@ The [Appendix](#requirement-details-and-operating-targets) defines availability,
 ---
 
 ## Back-of-the-envelope estimation
+
+*Used to convert usage assumptions, such as daily users, into the QPS, storage, bandwidth, cache, and fleet sizes that later sections design against.*
 
 **Back-of-the-envelope estimation** turns expected usage into approximate traffic, storage, memory, and network needs.
 
@@ -69,6 +75,8 @@ The [Appendix](#estimation-details-and-capacity-arithmetic) keeps the powers of 
 
 ## Latency numbers every engineer should know
 
+*Used to decide which disk, memory, and network operations can fit within the request's latency budget, such as a 200 ms p99 target.*
+
 Latency measures how long one operation takes. Remember the relative cost of memory, storage, and network operations.
 
 A memory access takes nanoseconds. A random SSD read takes microseconds. A data-center round trip takes fractions of a millisecond. A cross-continent round trip can take about 150 ms.
@@ -82,6 +90,8 @@ The [Appendix](#latency-ratios-and-request-path-implications) preserves the hist
 ---
 
 ## SLA, SLO, SLI and error budgets
+
+*Used to turn a measurable reliability target, such as a success percentage, into a failure allowance that controls release risk and that later availability math spends.*
 
 A service level indicator (SLI) measures service behavior.
 
@@ -100,6 +110,8 @@ The [Appendix](#slo-windows-error-budgets-and-target-costs) explains measurement
 ---
 
 ## Availability nines and downtime math
+
+*Used to calculate downtime allowances and show how extra synchronous dependencies and shared zones lower the availability ceiling (the nines) you can promise.*
 
 Availability is the share of time, or of eligible requests, in which the service works correctly. The table below uses time.
 
@@ -122,6 +134,8 @@ The [Appendix](#availability-composition-and-dependency-math) contains yearly an
 
 ## Latency versus throughput
 
+*Used to reason about how batching, queue growth, backpressure, and saturation raise throughput while hurting latency, and to judge remaining capacity headroom.*
+
 Throughput measures completed work per unit of time.
 
 Improving one can worsen the other. Batching can raise throughput by sharing setup costs. The first item waits for the batch to fill, so its latency rises.
@@ -133,6 +147,8 @@ The [Appendix](#queueing-saturation-and-littles-law) explains Little's Law, para
 ---
 
 ## Vertical versus horizontal scaling
+
+*Used to decide when measured capacity or recovery limits justify moving from one host to a distributed, coordinated fleet.*
 
 **Vertical scaling** gives one machine more CPU, memory, or faster storage.
 
@@ -157,6 +173,8 @@ The [Appendix](#scaling-limits-and-distributed-coordination) compares cost curve
 
 ## Stateless versus stateful services
 
+*Used to decide which tiers can add machines freely (stateless) and which must route to a state owner for session storage, connection ownership, and recovery (stateful).*
+
 A stateless service keeps no per-client state between requests. Any healthy instance can serve the next request.
 
 A **stateful service** keeps local data or connections that later work needs. Databases, Kafka brokers, and WebSocket servers are common examples.
@@ -172,6 +190,8 @@ The [Appendix](#state-ownership-tokens-and-connection-routing) explains JWT limi
 ---
 
 ## Single points of failure
+
+*Used to require a replacement path for every component the request path cannot skip, accounting for correlated failures, failover decisions, and split-brain protection.*
 
 A single point of failure (SPOF) is one component whose failure stops a required service.
 
@@ -189,6 +209,8 @@ The [Appendix](#failover-correlated-failures-and-split-brain) covers split brain
 
 ## Read-heavy versus write-heavy systems
 
+*Used to pick caches, replicas, logs, partitions, and fan-out strategies, including LSM structures, based on the read-to-write ratio.*
+
 A **read-heavy system** performs far more reads than writes.
 
 A **write-heavy system** receives enough writes that ingestion and storage become its main limits.
@@ -204,6 +226,8 @@ The [Appendix](#read-and-write-path-mechanics) explains cache choices, replica l
 ---
 
 ## CAP, PACELC and consistency trade-offs
+
+*Used to choose reject, stale-read, or reconciliation behavior according to the business invariant during a network partition.*
 
 A network partition is a network fault that splits nodes into groups that cannot reach each other. Clients may still reach both sides.
 
@@ -224,6 +248,8 @@ The [Appendix](#deep-cap-pacelc-quorum-and-spanner-details) covers system exampl
 ---
 
 ## Trade-offs and when to use what
+
+*Used as the checklist to defend each component by naming its requirement, mechanism, price, and the condition that flips the choice.*
 
 A **trade-off** exchanges one useful property for another. Every component should buy a named benefit at a stated price.
 
@@ -302,7 +328,7 @@ A structured session produces targets such as “99.9% successful requests over 
 
 A useful design starts by fixing its features and measurable operating targets.
 
-The first 5 to 10 minutes of requirements gathering often decide whether you pass. Interviewers usually begin with a vague prompt to see whether you can define a useful scope.
+Use the first 5 to 10 minutes to turn a vague opening prompt into a useful, confirmed scope. This early scope determines whether the rest of the design addresses the right system.
 
 A prompt such as “design a timeline for 200 million daily users” can expand without limit. Start with the actions that matter: users post, follow accounts, view a home timeline, and like posts. These actions are **functional requirements**, which state what the system must do through its API and data model. Too little scope leads to the wrong system. Too much scope consumes the time needed to design it.
 
@@ -643,7 +669,9 @@ A write-heavy service may receive 500,000 sensor events each second. It can part
 
 A **log-structured merge tree (LSM tree)** turns many random updates into sequential files. New writes enter an in-memory sorted structure called a memtable. When it fills, the store flushes one sorted file to disk. Background compaction merges sorted files and discards overwritten or deleted values.
 
-Common LSM implementations include RocksDB, Cassandra, and ScyllaDB. B-tree engines favor indexed reads and in-place page updates, while LSM engines favor buffered sequential writes. The LSM write path is fast because it appends sorted files instead of updating scattered disk pages. Reads may search several files before finding the newest value. A **Bloom filter** is a compact probabilistic index. It can prove that a file lacks a key, though a “maybe present” result still requires a lookup. Bloom filters and ordinary indexes reduce file checks, but the remaining checks create read amplification.
+RocksDB, Cassandra, and ScyllaDB are common LSM implementations. B-tree engines favor indexed reads and in-place page updates. LSM engines favor buffered sequential writes, so they append sorted files instead of updating scattered disk pages.
+
+The cost moves to reads: a read may search several files before finding the newest value. A **Bloom filter** is a compact probabilistic index that can prove a file does not contain a key. “Absent” is certain; a “maybe present” result still requires a real lookup. Checking several files for one key is read amplification. Bloom filters and ordinary indexes reduce how often that happens, but they do not remove it.
 
 Compaction consumes CPU and disk I/O and can raise latency.
 
@@ -677,13 +705,17 @@ An AP choice continues serving both sides and reconciles divergent values later.
 
 CAP describes the forced choice during a partition. **PACELC** adds the normal case: if a partition occurs, choose availability or consistency; else choose lower latency or consistency. Dynamo-style systems are often described as PA/EL. Spanner is commonly described as PC/EC. These labels summarize defaults, while configuration and operation still determine observed behavior.
 
-Google Spanner uses bounded clock uncertainty from TrueTime to order transactions across machines. **External consistency** means committed transactions appear in one order that respects real time: if one finishes before another starts, every observer sees them in that order. Spanner delays acknowledgment until the chosen commit timestamp is definitely in the past. That delay is called commit wait. Spanner can overlap it with Paxos, the protocol replicas use to agree on a value, so the extra delay may be small.
+Google Spanner uses TrueTime's bounded clock uncertainty to order transactions across machines. It provides **external consistency**: committed transactions appear in one order that respects real time. If one transaction finishes before another starts, every observer sees them in that order.
+
+To preserve that order, Spanner waits to acknowledge a transaction until its chosen commit timestamp is definitely in the past. This delay is called commit wait. Spanner's replicas agree on a value using Paxos, and Spanner can run commit wait during that agreement, so the added delay may be small.
 
 #### Why quorum sets overlap
 
 Suppose a key has `N = 3` replicas. The write contacts two replicas. The read also contacts two replicas. With only three replicas, those two sets must share one member. The arithmetic says `R + W = 4 > N = 3`. The shared replica can carry the newest acknowledged version when the protocol compares versions correctly.
 
-The inequality proves only that the read and write sets overlap. A **sloppy quorum** may temporarily write to fallback replicas outside the key’s normal replica set, so its read and write sets may not overlap as expected. Delayed repair can leave an old copy in place. Concurrent writes also need a version rule, and physical clocks can disagree. Failed nodes can remove the copy holding the newest value. The store must compare versions, repair stale copies, and define conflicts before the overlap can support a consistency guarantee.
+R + W > N (the quorum inequality) proves only that the read and write sets overlap under the stated replica placement — it does not by itself guarantee a current read.
+
+A **sloppy quorum** may write temporarily to fallback replicas outside the key's normal replica set, so the read set and the write set can miss each other. Delayed repair can leave an old copy in place. Concurrent writes need a version rule because physical clocks can disagree. A failure can also remove the node holding the newest value. Therefore, the store must compare versions, repair stale copies, and define conflict handling before quorum overlap can support a consistency guarantee.
 
 Larger `R` or `W` waits for more replicas. Requests become slower and fail when too few replicas are reachable. If `R + W ≤ N`, the protocol can answer with smaller sets, which often improves latency and availability but removes guaranteed overlap. `R = 1, W = 1` is fastest and provides no overlap. Systems such as DynamoDB and Cassandra expose consistency choices per request or operation.
 
@@ -770,7 +802,7 @@ A request that waits for 100 independent backends amplifies a 1% slow event. The
 | 100 | 0.01 | `1 − 0.99^100 ≈ 63.4%` |
 | 100 | 0.001 | `1 − 0.999^100 ≈ 9.5%` |
 
-The fan-out calculation puts the node-level p99 value near the request’s p37 under the stated independence assumptions. About 63.4% of requests take at least that value, so about 36.6% finish below it.
+Under the stated independence assumptions, about 63.4% of these fan-out requests hit at least one backend at or beyond its p99. Only about 36.6% finish below the node-level p99 latency. The request's own percentile at that latency is about 37 — not 99.
 
 #### How systems cut and measure the tail
 
@@ -788,7 +820,9 @@ A cache expiry can wake thousands of requests for the same missing key. **Reques
 
 A closed-loop load generator sends the next request only after the previous response. Suppose the intended rate is 100 requests per second and the server stalls for 1 second. The generator records one slow request and omits roughly 100 requests that would have arrived during the stall. Its percentile therefore looks better than the user-facing distribution.
 
-An open-model generator keeps the intended send schedule regardless of response completion. A recorder whose closed-loop load process paused during the stall can apply a coordinated-omission correction. Given the expected interval, HdrHistogram estimates the missing waits by recording a series of decreasing latency values down to that interval. Those values are estimates rather than observed requests. Client or edge measurements also include queueing and network time hidden from server-only metrics.
+An open-model generator keeps the intended send schedule even while earlier responses are incomplete. A closed-loop generator does not, so it can miss requests that would have waited during a stall.
+
+If the generator paused during the stall, a correction can fill in the requests it never sent. HdrHistogram does this by recording a series of decreasing latency values down to the expected interval between requests. These added values are estimates, not observed requests. Client or edge measurements provide another view because they include queueing and network time that server-only metrics hide.
 
 Jeffrey Dean and Luiz André Barroso described tail-tolerant techniques in “The Tail at Scale,” published in February 2013. Gil Tene’s coordinated-omission work explains why the load generator must preserve the offered schedule.
 
@@ -853,7 +887,7 @@ For any write acknowledged by `W` durable copies, losing at most `W − 1` of th
 
 Erasure coding splits data into fragments with parity. A store can reconstruct data after losing a bounded number of fragments, while using less space than full copies at the same fault tolerance. Encoding, reconstruction, repair traffic, and fragment placement add cost and complexity.
 
-Amazon S3 publishes an annual durability design target of eleven nines (`99.999999999%`) for stored objects. For 10 million objects, multiplying by `10^-11` gives `10^-4` expected losses per year. Across that whole 10-million-object set, the arithmetic gives about one lost object every 10,000 years on average. This is equivalent to `10^11` object-years per expected loss. Treat this as population arithmetic rather than a prediction for one customer. S3 availability commitments are separate and vary by storage class.
+Amazon S3 publishes an annual durability design target of eleven nines (`99.999999999%`) for stored objects. The implied loss rate is `10^-11` per object-year. For 10 million objects, that becomes `10^7 × 10^-11 = 10^-4` expected losses per year. At that average rate, the full 10-million-object population would lose about one object every 10,000 years. This is also one expected loss per `10^11` object-years. Treat these values as population arithmetic, not as a prediction for one customer. S3 availability commitments are separate and vary by storage class.
 
 Choose synchronous replication for a ledger that requires RPO zero for committed writes. Choose asynchronous replication for a like counter that can tolerate a recent-loss window. Asynchronous replication keeps write latency low and can keep accepting writes when a replica is unreachable. The unshipped tail remains vulnerable until another replica stores it.
 
