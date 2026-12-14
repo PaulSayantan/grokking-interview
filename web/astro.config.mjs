@@ -11,6 +11,7 @@ import remarkKatex from "./plugins/remark-katex.mjs";
 import rehypeLede from "./plugins/rehype-lede.mjs";
 import rehypePrompts from "./plugins/rehype-prompts.mjs";
 import rehypePlates from "./plugins/rehype-plates.mjs";
+import rehypeSectionChecks from "./plugins/rehype-section-checks.mjs";
 
 // Static site (output: "static" is the Astro default — no SSR adapter).
 // `site` is used for canonical URLs / sitemaps; override via env for prod.
@@ -63,6 +64,15 @@ export default defineConfig({
       // sidecar (read via file.data.astro.frontmatter.prompts). A no-op on the ~460
       // topics that carry no sidecar.
       rehypePrompts,
+      // Section quick checks (CONTRACT.md §15.6, Task 1.4) — AFTER rehype-prompts:
+      // it needs rehype-slug's ids, and its button text must never reach
+      // rehype-prompts' `data-pd-words`. It inserts only root-level `div.qc`
+      // placeholders, which rehype-plates passes through untouched (it wraps only
+      // `pre`/`table`), so running it here — keeping plates LAST, as
+      // `contract.test.ts` requires — gives byte-identical output to running it
+      // after plates. It reads src/data/question-refs.json, keyed by the file's
+      // `<domain>/<slug>`; the ownership rule is `sectionOwners` (@lib/quickcheck).
+      rehypeSectionChecks,
       // GRAFT 2 (CONTRACT.md §13.1) — root-level code fences and tables become
       // numbered plates. LAST, and after Shiki (which @astrojs/markdown-remark runs
       // before every user rehype plugin), so it reads the `data-language` Shiki

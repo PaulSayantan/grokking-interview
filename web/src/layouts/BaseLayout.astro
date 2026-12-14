@@ -11,7 +11,12 @@
  *                `{ label: string; href?: string }[]` (the last one is the page).
  *   topic        optional `{ domain, slug, title }`: enables the contextual Study
  *                and Practice items in the rail and the mobile drawer.
+ *   layout       optional "page" (default) | "app". "page" is the centred
+ *                `max-w-5xl|6xl` column with `px-4 py-8`; "app" is a full-width
+ *                `<main data-layout="app">` with no max-width and no padding at
+ *                all, for pages that lay out their own grid (the study page).
  *   width / preloadUrls / ogImage / ogType / jsonLd: unchanged (see Props).
+ *                `width` applies to layout="page" only.
  *
  * Slots: the default slot is the page; `head` injects into <head>;
  * `header-actions` renders inside the header row, before the progress pill
@@ -24,11 +29,15 @@
  *
  * Provides: a sticky glass header (one 56px row at every width: menu button below
  * 1024px, brand, breadcrumb, the ⌘K search trigger, the header-actions slot, the
- * progress pill and the theme toggle, plus a 2px progress line that reads
- * `--hdr-progress`); the fixed icon rail at >=1024px (AppRail); the mobile drawer
- * (`<dialog id="app-drawer">`) below it; the persisted `#palette-host` and its lazy
- * loader; Astro <ClientRouter /> view transitions; a skip link; `<main id="main">`;
- * and the footer (hidden on the landing page).
+ * interview-timer pill (>=1024px), the progress pill and the theme toggle, plus a
+ * 2px progress line that reads `--hdr-progress`); the fixed icon rail at >=1024px
+ * (AppRail); the mobile drawer (`<dialog id="app-drawer">`) below it; the
+ * persisted `#palette-host` and its lazy loader; the learner tools (Task 1.6:
+ * `src/scripts/tools.ts`, the timer popover `<dialog id="timer-dialog">`, the
+ * persisted `#tools-host` the lazy Flashcards/Calculator islands mount in, the
+ * zen exit button and the `#tools-live` announcer); Astro <ClientRouter /> view
+ * transitions; a skip link; `<main id="main">`; and the footer (hidden on the
+ * landing page).
  */
 import "../styles/global.css";
 import "../styles/depth.css";
@@ -63,6 +72,9 @@ interface Props {
   crumbs?: { label: string; href?: string }[];
   // The topic this page belongs to; turns on the rail's Study / Practice items.
   topic?: { domain: string; slug: string; title: string };
+  // "page" (default): the centred, padded column. "app": a full-width <main> with
+  // no max-width and no padding, for a page that lays out its own grid (/study).
+  layout?: "page" | "app";
 }
 
 const {
@@ -76,10 +88,15 @@ const {
   jsonLd,
   crumbs = [],
   topic,
+  layout = "page",
 } = Astro.props;
 const siteName = "Grokking Interview";
 const fullTitle = title === siteName ? title : `${title} · ${siteName}`;
 const mainWidthClass = width === "wide" ? "max-w-6xl" : "max-w-5xl";
+const mainClass =
+  layout === "app"
+    ? "w-full min-w-0 flex-1"
+    : ["mx-auto w-full flex-1 px-4 py-8", mainWidthClass].join(" ");
 const path = Astro.url.pathname;
 
 // Absolute URLs for canonical + social tags. Astro.site is set in astro.config.
@@ -161,6 +178,25 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         } catch (e) {}
       })();
     </script>
+    {/*
+      No-flash reading prefs (Task 1.6): `ip:prefs:v1` -> html[data-text-size] and
+      html[data-zen="on"], before first paint. tools.ts re-applies them on
+      `astro:after-swap` (a ClientRouter swap replaces <html>'s attributes) and
+      owns every later change. Mirrors stores.ts readPrefs(): anything invalid
+      falls back to "m" / off.
+    */}
+    <script is:inline>
+      (function () {
+        try {
+          var p = JSON.parse(localStorage.getItem("ip:prefs:v1") || "null") || {};
+          var root = document.documentElement;
+          var size = p.textSize === "s" || p.textSize === "l" ? p.textSize : "m";
+          root.setAttribute("data-text-size", size);
+          if (p.zen === true) root.setAttribute("data-zen", "on");
+          else root.removeAttribute("data-zen");
+        } catch (e) {}
+      })();
+    </script>
     {/* Per-route <head> escape hatch: pages can inject extra meta / JSON-LD
         via <Fragment slot="head">…</Fragment> without editing this layout. */}
     <slot name="head" />
@@ -170,6 +206,10 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
     {/* The ⌘K palette's loader: Cmd/Ctrl+K and `[data-palette-open]` clicks.
         The palette island itself is import()ed on first open (Task 0.3). */}
     <script src="../scripts/palette-loader.ts"></script>
+    {/* The learner tools (Task 1.6): registers the Flashcards, timer, calculator,
+        text-size and zen actions, drives the timer pill, applies reading prefs.
+        Flashcards.tsx and Calculator.tsx are import()ed on first use. */}
+    <script src="../scripts/tools.ts"></script>
   </head>
   <body class="min-h-screen flex flex-col">
     <ShellIcons />
@@ -236,6 +276,53 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
 
       <slot name="header-actions" />
 
+      {/* The interview-timer pill (Task 1.6, spec §5). >=1024px only, hidden in
+          zen (`data-zen-hide`). tools.ts drives it from `ip:timer:v1`; persisted
+          across ClientRouter navigations so a running clock never re-renders.
+          Below 1024px (and in zen) the timer action opens #timer-dialog instead. */}
+      <div
+        id="timer-pill"
+        class="tpill"
+        data-timer-root
+        data-status="idle"
+        data-tone="idle"
+        data-zen-hide
+        transition:persist="timer-pill"
+      >
+        <div class="tpill-in" role="group" aria-label="Interview timer">
+          <button
+            type="button"
+            class="tpill-preset"
+            data-timer-preset
+            aria-label="45-minute mock. Switch to the 25-minute sprint"
+            title="Switch preset (45m mock / 25m sprint)"
+          >
+            <svg class="si" aria-hidden="true"><use href="#si-timer" /></svg>
+            <span data-timer-preset-label>45m</span>
+          </button>
+          <span class="tpill-time" role="timer" data-timer-time>45:00</span>
+          <button
+            type="button"
+            class="tpill-btn"
+            data-timer-toggle
+            aria-label="Start timer"
+            title="Start"
+          >
+            <svg class="si tp-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 5v14l11-7z" /></svg>
+            <svg class="si tp-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.5v13M15.5 5.5v13" /></svg>
+          </button>
+          <button
+            type="button"
+            class="tpill-btn"
+            data-timer-reset
+            aria-label="Reset timer"
+            title="Reset"
+          >
+            <svg class="si" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5" /><path d="M4 4v4.5h4.5" /></svg>
+          </button>
+        </div>
+      </div>
+
       {/* The single Progress entry point, as a compact pill. The streak and
           mastery stats are hydrated from localStorage (script below) and stay
           hidden until they have a value. Hidden on the landing page. */}
@@ -301,7 +388,7 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
       </div>
     </dialog>
 
-    <main id="main" class:list={["mx-auto w-full flex-1 px-4 py-8", mainWidthClass]}>
+    <main id="main" class={mainClass} data-layout={layout}>
       <slot />
     </main>
 
@@ -325,6 +412,63 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
     {/* The ⌘K palette mounts here (CommandPalette.tsx). Persisted, so an island
         that has loaded once survives ClientRouter navigations. */}
     <div id="palette-host" transition:persist></div>
+
+    {/* ---- the learner tools (Task 1.6, spec §5) ----
+        #tools-host: Flashcards.tsx and Calculator.tsx mount in child hosts here
+        on first use (persisted, like the palette host). #timer-dialog: the timer
+        as a small modal, used below 1024px and in zen, where the header pill is
+        hidden. #zen-exit: the pointer/touch way out of zen (Esc is the keyboard
+        one). #tools-live: the one polite announcer for the timer's 5:00 and 0:00
+        marks; it sits outside every hidden container so it always speaks. */}
+    <div id="tools-host" transition:persist="tools-host"></div>
+
+    <dialog
+      id="timer-dialog"
+      class="tool-dlg"
+      aria-labelledby="timer-dlg-h"
+      data-timer-root
+      data-status="idle"
+      data-tone="idle"
+    >
+      <div class="tool-panel tool-panel--sm">
+        <div class="tool-head">
+          <h2 id="timer-dlg-h" class="tool-title">
+            <svg class="si" aria-hidden="true"><use href="#si-timer" /></svg>
+            Interview timer
+          </h2>
+          <button type="button" class="tool-x" data-tool-close aria-label="Close timer">
+            <svg class="si" aria-hidden="true"><use href="#si-x" /></svg>
+          </button>
+        </div>
+        <div class="tool-body tdlg">
+          <p class="tdlg-time" role="timer" data-timer-time>45:00</p>
+          <p class="tdlg-status" data-timer-status>Ready · 45-minute mock</p>
+          <div class="tool-seg" role="group" aria-label="Preset">
+            <button type="button" data-timer-set="45" aria-pressed="true">45m mock</button>
+            <button type="button" data-timer-set="25" aria-pressed="false">25m sprint</button>
+          </div>
+          <div class="tool-row">
+            <button type="button" class="tool-btn tool-btn--primary" data-timer-toggle>
+              <svg class="si tp-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 5v14l11-7z" /></svg>
+              <svg class="si tp-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.5v13M15.5 5.5v13" /></svg>
+              <span data-timer-toggle-label>Start</span>
+            </button>
+            <button type="button" class="tool-btn" data-timer-reset>
+              <svg class="si" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5" /><path d="M4 4v4.5h4.5" /></svg>
+              <span>Reset</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <button type="button" id="zen-exit" class="zen-exit">
+      <svg class="si" aria-hidden="true"><use href="#si-x" /></svg>
+      <span>Exit zen</span>
+      <span class="kc" aria-hidden="true">Esc</span>
+    </button>
+
+    <div id="tools-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
     <style is:global>
       /* Icon visibility is theme-driven: show the sun in dark mode (switch to
@@ -512,6 +656,12 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
       }
       .app-crumbs li { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .app-crumbs li + li::before { content: "/"; margin-right: 6px; opacity: 0.6; }
+      /* 1024-1099px: too narrow for the whole trail beside the switch and search,
+         so only the current page shows (the article header repeats the domain). */
+      @media (max-width: 1099px) {
+        .app-crumbs li:not(:last-child) { display: none; }
+        .app-crumbs li:last-child::before { content: none; }
+      }
       .app-crumbs a { color: inherit; text-decoration: none; }
       .app-crumbs a:hover { color: var(--color-text); }
       .app-crumbs [aria-current] { color: var(--color-text-muted); }
@@ -546,7 +696,9 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
           display: flex;
           align-items: center;
           gap: 8px;
-          width: clamp(220px, 24vw, 340px);
+          /* 16vw, not 24vw: at 1440 the wider trigger plus the Study/Practice switch
+             and the timer pill squeezed the breadcrumb to "Catal… / System Desi…". */
+          width: clamp(180px, 16vw, 320px);
           height: 32px;
           padding: 0 6px 0 10px;
           border-color: var(--color-border);
@@ -604,7 +756,9 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
           border-color: color-mix(in oklab, var(--color-primary) 45%, var(--color-border));
         }
       }
-      @media (max-width: 1279px) {
+      /* The Progress label is the first thing to go when the header is crowded:
+         icon-only below 1536px (it keeps its accessible name). */
+      @media (max-width: 1535px) {
         .app-pill-label {
           position: absolute;
           width: 1px;
@@ -686,6 +840,335 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
       }
       @keyframes app-drawer-in { from { transform: translateX(-102%); } to { transform: none; } }
       @keyframes app-scrim-in { from { opacity: 0; } to { opacity: 1; } }
+
+      /* ============================================================
+         THE LEARNER TOOLS (Task 1.6, spec §5). The timer pill, the shared
+         `.tool-*` dialog skin (the palette's look: glass panel, hairline,
+         orange glow; used by #timer-dialog, Flashcards.tsx and
+         Calculator.tsx), and zen mode. Every target inside a tool dialog is
+         at least 44px. */
+
+      /* ---- the timer pill (>=1280px; mock C `.pill`). Below that the header
+         cannot fit it beside the breadcrumb, so the timer action opens the
+         #timer-dialog popover instead (tools.ts tests the pill's visibility). */
+      .tpill { display: none; flex: none; }
+      @media (min-width: 1280px) {
+        .tpill { display: block; }
+      }
+      .tpill-in {
+        display: flex;
+        align-items: center;
+        gap: 1px;
+        height: 34px;
+        padding: 0 3px;
+        border: 1px solid var(--color-border);
+        border-radius: 999px;
+        background: var(--color-surface);
+        box-shadow: inset 0 1px 0 var(--color-sheen, transparent);
+        color: var(--color-text-muted);
+        font: 500 12px/1 "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+        white-space: nowrap;
+        transition:
+          border-color var(--dur-fast) var(--ease-out),
+          box-shadow var(--dur-fast) var(--ease-out);
+      }
+      .tpill-preset,
+      .tpill-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        flex: none;
+        height: 28px;
+        padding: 0;
+        border: 0;
+        border-radius: 999px;
+        background: none;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      .tpill-preset { padding: 0 8px 0 7px; }
+      .tpill-btn { width: 28px; }
+      .tpill-preset .si,
+      .tpill-btn .si { width: 0.9375rem; height: 0.9375rem; }
+      .tpill-preset:hover:not(:disabled),
+      .tpill-btn:hover {
+        color: var(--color-text);
+        background: var(--color-surface-2);
+      }
+      .tpill-preset:disabled { cursor: default; }
+      .tpill-preset .si { color: var(--color-primary); }
+      .tpill-time {
+        min-width: 5ch;
+        padding: 0 4px;
+        color: var(--color-text);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        text-align: center;
+      }
+      .tpill[data-tone="live"] .tpill-in {
+        border-color: color-mix(in oklab, var(--color-primary) 40%, var(--color-border));
+      }
+      .tpill[data-tone="live"] .tpill-time { color: var(--color-primary); }
+      .tpill[data-tone="warn"] .tpill-in {
+        border-color: color-mix(in oklab, var(--color-warn) 60%, var(--color-border));
+        background: color-mix(in oklab, var(--color-warn) 10%, var(--color-surface));
+      }
+      .tpill[data-tone="warn"] .tpill-time,
+      .tpill[data-tone="warn"] .tpill-preset .si { color: var(--color-warn); }
+      .tpill[data-tone="done"] .tpill-in {
+        border-color: color-mix(in oklab, var(--color-incorrect) 60%, var(--color-border));
+        background: var(--color-incorrect-soft, var(--color-surface));
+      }
+      .tpill[data-tone="done"] .tpill-time,
+      .tpill[data-tone="done"] .tpill-preset .si { color: var(--color-incorrect); }
+      /* The timer action's "here it is" cue when it focuses the pill. */
+      .tpill[data-attn] .tpill-in {
+        border-color: var(--color-primary);
+        box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-primary) 30%, transparent);
+      }
+
+      /* Play / pause glyph swap, shared by the pill and the dialog. */
+      .tp-play { fill: currentColor; }
+      [data-timer-root] .tp-pause { display: none; }
+      [data-timer-root][data-status="running"] .tp-pause { display: inline-block; }
+      [data-timer-root][data-status="running"] .tp-play { display: none; }
+
+      /* ---- the shared tool dialog (CommandPalette's `.pal` look) ---- */
+      .tool-dlg {
+        --tool-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        max-height: none;
+        margin: 0;
+        padding: 10vh 12px 12px;
+        border: 0;
+        background: transparent;
+        color: var(--color-text);
+        overflow: hidden;
+      }
+      .tool-dlg[open] { display: flex; justify-content: center; align-items: flex-start; }
+      .tool-dlg::backdrop {
+        background: rgb(0 0 0 / 0.55);
+        -webkit-backdrop-filter: blur(3px);
+        backdrop-filter: blur(3px);
+      }
+      [data-theme="light"] .tool-dlg::backdrop { background: rgb(15 18 25 / 0.32); }
+      html:has(.tool-dlg[open]) { overflow: hidden; }
+      .tool-panel {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        width: min(640px, 100%);
+        max-height: 100%;
+        overflow: hidden;
+        border-radius: var(--radius-lg, 0.875rem);
+        border: 1px solid var(--color-border-2, var(--color-border));
+        background: var(--color-glass, var(--color-surface));
+        -webkit-backdrop-filter: blur(22px) saturate(160%);
+        backdrop-filter: blur(22px) saturate(160%);
+        box-shadow:
+          var(--shadow-lg, 0 30px 80px -20px rgb(0 0 0 / 0.6)),
+          0 0 70px -24px var(--color-primary),
+          inset 0 1px 0 var(--color-sheen, transparent);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .tool-panel--sm { width: min(380px, 100%); }
+      .tool-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex: none;
+        min-height: 54px;
+        padding: 5px 5px 5px 16px;
+        border-bottom: 1px solid var(--color-border);
+      }
+      .tool-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        overflow: hidden;
+        color: var(--color-text-faint, var(--color-text-muted));
+        font: 600 11px/1.3 var(--tool-mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .tool-title .si { width: 16px; height: 16px; color: var(--color-primary); }
+      .tool-x {
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        width: 44px;
+        height: 44px;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: none;
+        color: var(--color-text-muted);
+        cursor: pointer;
+      }
+      .tool-x:hover {
+        color: var(--color-text);
+        background: var(--color-surface-2);
+        border-color: var(--color-border);
+      }
+      .tool-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+        padding: 16px;
+      }
+      .tool-foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        flex: none;
+        padding: 10px 12px;
+        border-top: 1px solid var(--color-border);
+        background: color-mix(in srgb, var(--color-bg) 35%, transparent);
+      }
+      .tool-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+      .tool-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 44px;
+        padding: 0 16px;
+        border: 1px solid var(--color-border-2, var(--color-border));
+        border-radius: 8px;
+        background: var(--color-surface);
+        color: var(--color-text);
+        font: inherit;
+        font-size: 13.5px;
+        font-weight: 500;
+        cursor: pointer;
+        transition:
+          border-color var(--dur-fast) var(--ease-out),
+          background-color var(--dur-fast) var(--ease-out);
+      }
+      .tool-btn .si { width: 16px; height: 16px; }
+      .tool-btn:hover:not(:disabled) {
+        border-color: color-mix(in oklab, var(--color-primary) 45%, var(--color-border-2, var(--color-border)));
+        background: var(--color-surface-2);
+      }
+      .tool-btn:disabled { opacity: 0.45; cursor: default; }
+      /* Gradient fill: its label is --color-on-grad, never --color-primary-contrast (§8). */
+      .tool-btn--primary,
+      .tool-btn--primary:hover:not(:disabled) {
+        border-color: transparent;
+        background: var(--grad-primary, var(--color-primary));
+        color: var(--color-on-grad, #0c0e12);
+        font-weight: 600;
+        box-shadow:
+          0 0 0 1px color-mix(in oklab, var(--color-primary) 35%, transparent),
+          0 8px 22px -10px color-mix(in oklab, var(--color-primary) 70%, transparent),
+          inset 0 1px 0 rgb(255 255 255 / 0.3);
+      }
+      .tool-seg {
+        display: inline-flex;
+        gap: 2px;
+        padding: 2px;
+        border: 1px solid var(--color-border);
+        border-radius: 10px;
+        background: var(--color-surface);
+      }
+      .tool-seg button {
+        min-height: 44px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 8px;
+        background: none;
+        color: var(--color-text-muted);
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .tool-seg button:hover:not(:disabled) { color: var(--color-text); }
+      .tool-seg button[aria-pressed="true"] {
+        color: var(--color-primary);
+        background: var(--color-accent-soft, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary) 35%, transparent);
+      }
+      .tool-seg button:disabled { cursor: default; opacity: 0.55; }
+      @media (max-width: 719px) {
+        .tool-dlg { padding-top: 10px; }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .tool-dlg[open] .tool-panel { animation: tool-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+        .tool-dlg[open]::backdrop { animation: app-scrim-in 0.16s ease-out both; }
+      }
+      @keyframes tool-in { from { opacity: 0; transform: translateY(-6px) scale(0.985); } }
+
+      /* ---- the timer dialog's body ---- */
+      .tdlg {
+        display: grid;
+        justify-items: center;
+        gap: 14px;
+        padding: 22px 16px 20px;
+        text-align: center;
+      }
+      .tdlg-time {
+        margin: 0;
+        color: var(--color-text);
+        font: 600 3.25rem/1 "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+      }
+      .tdlg-status { margin: 0; color: var(--color-text-muted); }
+      [data-tone="live"] .tdlg-time { color: var(--color-primary); }
+      [data-tone="warn"] .tdlg-time { color: var(--color-warn); }
+      [data-tone="done"] .tdlg-time { color: var(--color-incorrect); }
+
+      /* ---- zen mode: html[data-zen="on"] (plan Phase 1 contract) ----
+         Hides the rail, every [data-zen-hide] panel and the header's progress
+         pill; the article column stays. --rail-w goes to 0 so the body padding,
+         the header's pull-back and any grid that reads it all close up. */
+      html[data-zen="on"] { --rail-w: 0px; }
+      html[data-zen="on"] .app-rail,
+      html[data-zen="on"] [data-zen-hide],
+      html[data-zen="on"] #progress-link { display: none !important; }
+      .zen-exit { display: none; }
+      html[data-zen="on"] .zen-exit {
+        position: fixed;
+        right: 16px;
+        bottom: 16px;
+        z-index: 45;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        padding: 0 10px 0 12px;
+        border: 1px solid var(--color-border-2, var(--color-border));
+        border-radius: 999px;
+        background: var(--color-glass, var(--color-surface));
+        -webkit-backdrop-filter: blur(12px) saturate(1.4);
+        backdrop-filter: blur(12px) saturate(1.4);
+        box-shadow: var(--shadow-lg, var(--shadow-3)), inset 0 1px 0 var(--color-sheen, transparent);
+        color: var(--color-text-muted);
+        font: 500 13px/1 "Inter Variable", Inter, system-ui, sans-serif;
+        cursor: pointer;
+      }
+      .zen-exit .si { width: 1rem; height: 1rem; }
+      html[data-zen="on"] .zen-exit:hover {
+        color: var(--color-text);
+        border-color: color-mix(in oklab, var(--color-primary) 45%, var(--color-border-2, var(--color-border)));
+      }
+      @media (pointer: coarse) {
+        .zen-exit .kc { display: none; }
+      }
     </style>
 
     {/* Toggle behavior. Re-binds on every ClientRouter navigation. Persists

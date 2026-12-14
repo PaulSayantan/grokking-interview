@@ -3,12 +3,23 @@
  * Subtopic practice — /practice/[domain]/[slug]
  *
  * Prerendered for every authored subtopic. Renders BaseLayout + the PracticeSession
- * island, which fetches the subtopic's question pool and runs a 25-question session.
+ * island (`client:idle`), which fetches the subtopic's slim question pool and runs
+ * a session. Direction C "Command" (CONTRACT §15.9): the header carries the crumbs,
+ * the Study/Practice switch and the session-progress line; the rail marks Practice.
+ *
+ * Build-time data handed to the island:
+ *   sectionTitles  anchor -> { n, title } of the owning H2 (H3 -> H2 by
+ *                  `sectionOwners`, the `tallyStops` rule), limited to the anchors
+ *                  this topic's questions cite. Feeds the `From §nn · <title>` chip.
  */
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import PracticeSession from "@/components/PracticeSession.tsx";
 import DomainSidebar from "@/components/DomainSidebar.astro";
+import SurfaceSwitch from "@/components/SurfaceSwitch.astro";
+import { getEntry, render } from "astro:content";
 import { getAllSubtopicRefs, getDomain, getAdjacentSubtopics } from "@lib/catalog";
+import { REF_PREFIX, topicRefCounts } from "@lib/manifest";
+import { sectionOwners } from "@lib/quickcheck";
 
 export function getStaticPaths() {
   return getAllSubtopicRefs().map(({ domain, slug }) => ({
@@ -19,15 +30,46 @@ export function getStaticPaths() {
 const { domain, slug } = Astro.params as { domain: string; slug: string };
 
 const domainEntry = getDomain(domain);
+const domainTitle = domainEntry?.title ?? domain;
 const subtopic = domainEntry?.groups
   .flatMap((g) => g.subtopics)
   .find((s) => s.slug === slug);
 const subtopicTitle = subtopic?.title ?? slug;
+const questionCount = subtopic?.questionCount ?? 0;
 
 const poolUrl = `/questions/${domain}/${slug}.json`;
 // The island fetches the slim twin of the pool — preload that, not the full file.
 const preloadUrl = poolUrl.replace(/\.json$/, ".slim.json");
 const backHref = `/topic/${domain}/${slug}`;
+const studyHref = `/study/${domain}/${slug}`;
+const practiceHref = `/practice/${domain}/${slug}`;
+
+// Section titles for the source chip. H2s are numbered in heading order, the
+// same numbering as the study page's badges and the route panel.
+const sectionTitles: Record<string, { n: number; title: string }> = {};
+const entry = await getEntry("concepts", `${domain}/${slug}`);
+if (entry) {
+  const { headings } = await render(entry);
+  const owners = sectionOwners(headings);
+  const byH2 = new Map(
+    headings
+      .filter((h) => h.depth === 2)
+      .map((h, i) => [h.slug, { n: i + 1, title: h.text }] as const),
+  );
+  const refs = topicRefCounts(domain, slug);
+  const cited = refs
+    ? new Set(
+        Object.keys(refs)
+          .filter((r) => r.startsWith(REF_PREFIX))
+          .map((r) => r.slice(REF_PREFIX.length)),
+      )
+    : null;
+  for (const [anchor, h2] of owners) {
+    if (cited && !cited.has(anchor)) continue;
+    const s = byH2.get(h2);
+    if (s) sectionTitles[anchor] = s;
+  }
+}
 
 const { prev, next } = getAdjacentSubtopics(domain, slug);
 ---
@@ -37,98 +79,153 @@ const { prev, next } = getAdjacentSubtopics(domain, slug);
   description={`Practice multiple-choice questions on ${subtopicTitle}.`}
   activeNav="catalog"
   preloadUrls={[preloadUrl]}
+  crumbs={[
+    { label: "Catalog", href: "/catalog" },
+    { label: domainTitle, href: `/domain/${domain}` },
+    { label: subtopicTitle, href: backHref },
+    { label: "Practice" },
+  ]}
+  topic={{ domain, slug, title: subtopicTitle }}
 >
-  <nav class="mb-4 text-sm" style="color: var(--color-text-muted);" aria-label="Breadcrumb">
-    <a href="/catalog" style="color: var(--color-text-muted);">Catalog</a>
-    <span aria-hidden="true"> / </span>
-    <a href={`/domain/${domain}`} style="color: var(--color-text-muted);">
-      {domainEntry?.title ?? domain}
-    </a>
-    <span aria-hidden="true"> / </span>
-    <a href={backHref} style="color: var(--color-text-muted);">{subtopicTitle}</a>
-  </nav>
-
-  <header class="mb-6">
-    <p class="anim-fade-up text-xs font-semibold uppercase tracking-wide" style="color: var(--color-primary);">
-      Practice
-    </p>
-    <h1 class="anim-fade-up anim-stagger-1 mt-1 text-2xl font-bold sm:text-3xl">
-      <span class="text-gradient">{subtopicTitle}</span>
-    </h1>
-    <p class="anim-fade-up anim-stagger-2 mt-1 text-sm" style="color: var(--color-text-muted);">
-      Up to 25 questions · immediate feedback
-    </p>
-  </header>
-
-  <DomainSidebar
-    domain={domain}
-    currentSlug={slug}
-    linkPrefix={`/practice/${domain}`}
-    mode="disclosure"
+  <SurfaceSwitch
+    slot="header-actions"
+    variant="header"
+    current="practice"
+    studyHref={studyHref}
+    practiceHref={practiceHref}
   />
 
-  <PracticeSession
-    client:idle
-    poolUrl={poolUrl}
-    backHref={backHref}
-    title={subtopicTitle}
-  />
+  <div class="pq">
+    <header class="pq-head">
+      <p class="pq-eyebrow">
+        <svg class="si" aria-hidden="true"><use href="#si-target" /></svg>
+        Practice · {domainTitle}
+      </p>
+      <h1 class="pq-title">{subtopicTitle}</h1>
+      <p class="pq-meta">
+        {questionCount > 0 && <>{questionCount} questions · </>}immediate feedback
+      </p>
+      <SurfaceSwitch variant="page" current="practice" studyHref={studyHref} practiceHref={practiceHref} />
+    </header>
 
-  {
-    (prev || next) && (
-      <nav class="topic-pager" aria-label="Topic navigation">
-        {prev ? (
-          <a class="topic-pager__link" href={`/practice/${domain}/${prev.subtopic.slug}`} rel="prev">
-            <span class="topic-pager__dir">← Previous</span>
-            <span class="topic-pager__title">{prev.subtopic.title}</span>
-          </a>
-        ) : (
-          <span />
-        )}
-        {next && (
-          <a class="topic-pager__link topic-pager__link--next" href={`/practice/${domain}/${next.subtopic.slug}`} rel="next">
-            <span class="topic-pager__dir">Next →</span>
-            <span class="topic-pager__title">{next.subtopic.title}</span>
-          </a>
-        )}
-      </nav>
-    )
-  }
+    <PracticeSession
+      client:idle
+      poolUrl={poolUrl}
+      backHref={backHref}
+      title={subtopicTitle}
+      sectionTitles={sectionTitles}
+    />
+
+    <section class="pq-more" aria-label="More practice">
+      {
+        (prev || next) && (
+          <nav class="pq-pager" aria-label="Topic navigation">
+            {prev ? (
+              <a class="pq-pager__link" href={`/practice/${domain}/${prev.subtopic.slug}`} rel="prev">
+                <span class="pq-pager__dir">← Previous</span>
+                <span class="pq-pager__title">{prev.subtopic.title}</span>
+              </a>
+            ) : (
+              <span />
+            )}
+            {next && (
+              <a class="pq-pager__link pq-pager__link--next" href={`/practice/${domain}/${next.subtopic.slug}`} rel="next">
+                <span class="pq-pager__dir">Next →</span>
+                <span class="pq-pager__title">{next.subtopic.title}</span>
+              </a>
+            )}
+          </nav>
+        )
+      }
+      <DomainSidebar domain={domain} currentSlug={slug} linkPrefix={`/practice/${domain}`} mode="disclosure" />
+    </section>
+  </div>
 </BaseLayout>
 
 <style>
-  .topic-pager {
+  .pq {
+    max-width: 46rem;
+    margin-inline: auto;
+  }
+  .pq-head {
+    margin: 0.25rem 0 1.5rem;
+  }
+  .pq-eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font: 600 11px/1.3 "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-primary);
+  }
+  .pq-eyebrow .si {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  .pq-title {
+    margin: 0.5rem 0 0;
+    font-size: clamp(1.625rem, 1.2rem + 1.4vw, 2.125rem);
+    line-height: 1.15;
+    font-weight: 650;
+    letter-spacing: -0.024em;
+    text-wrap: balance;
+  }
+  .pq-meta {
+    margin: 0.5rem 0 0;
+    font-size: 0.8125rem;
+    color: var(--color-text-muted);
+  }
+  .pq-head :global(.surface-seg--page) {
+    margin-top: 1rem;
+  }
+
+  .pq-more {
+    display: grid;
+    gap: 0.75rem;
+    margin-top: 2.5rem;
+  }
+  .pq-pager {
     display: flex;
     justify-content: space-between;
-    gap: 1rem;
-    margin-top: 2rem;
+    gap: 0.75rem;
   }
-  .topic-pager__link {
+  .pq-pager__link {
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
+    min-width: 0;
     min-height: 44px;
     max-width: 48%;
     padding: 0.75rem 1rem;
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    text-decoration: none;
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
     color: var(--color-text);
+    text-decoration: none;
+    transition: border-color var(--dur-fast) var(--ease-out);
   }
-  .topic-pager__link--next {
-    text-align: right;
+  .pq-pager__link--next {
     margin-left: auto;
+    text-align: right;
   }
-  .topic-pager__link:hover {
-    border-color: color-mix(in oklab, var(--color-primary) 55%, var(--color-border));
+  .pq-pager__link:hover {
+    color: var(--color-text);
+    border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
   }
-  .topic-pager__dir {
-    font-size: var(--step--1);
-    font-weight: 700;
+  .pq-pager__dir {
+    font: 600 11px/1.3 "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
     color: var(--color-primary);
   }
-  .topic-pager__title {
-    font-size: var(--step--1);
+  .pq-pager__title {
+    overflow: hidden;
+    font-size: 0.875rem;
+    line-height: 1.4;
     color: var(--color-text-muted);
+    text-overflow: ellipsis;
   }
 </style>

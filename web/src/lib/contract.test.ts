@@ -11,7 +11,7 @@
  *     tests green. Same for its POSITION: it must run last, after Shiki, or the
  *     caption loses its language word with no error.
  *  2. THE NUMBERS THIS DOCUMENT QUOTES. §13 quotes `--atl-locator-h`,
- *     `--st-header-h`, the `--prose-body` clamp, two type steps, two contrast
+ *     `--st-header-h`, the `--prose-body` sizes, two type steps, two contrast
  *     tokens and the reading contract's own figures. A doc that quotes a stale
  *     number is worse than one that quotes none, because the next agent trusts it.
  *  3. THE GRAFT 3 WITHDRAWAL. Each surface test checks its OWN page; only a
@@ -44,10 +44,11 @@ const pkg = JSON.parse(read("../../package.json"));
 const foundation = read("../components/AtlasFoundation.astro");
 const baseLayout = read("../layouts/BaseLayout.astro");
 
-/** The shell sources that may bind document-level keys (plan Task 0.2). */
+/** The shell sources that may bind document-level keys (plan Tasks 0.2 and 1.6). */
 const shellKeySources: Record<string, string> = {
   "BaseLayout.astro": baseLayout,
   "palette-loader.ts": read("../scripts/palette-loader.ts"),
+  "tools.ts": read("../scripts/tools.ts"),
 };
 
 /** Source with block and line comments removed, so prose that quotes code cannot match. */
@@ -177,15 +178,24 @@ describe("the values §13 quotes are the values the code ships", () => {
   it("the study page's header offset is the number §13.5 prints", () => {
     // RE-BASELINED for the Command shell (plan Tasks 0.2 + 0.4). This used to
     // compare the doc against a literal `68px` (the old 69px header, minus a 1px
-    // tuck). The header now publishes one height, `--hdr-h`, and the study page
-    // reads that property rather than keeping a copy, so the doc must quote BOTH
-    // declarations exactly — and the header's px figure beside it.
-    const st = decl(pages.study, "--st-header-h");
+    // tuck). The header now publishes one height, `--hdr-h`, and the doc must
+    // quote it exactly — and the header's px figure beside it.
+    //
+    // RE-BASELINED again (Phase 1, Task 1.3). The study page used to alias it as
+    // `--st-header-h: var(--hdr-h)` for the atlas locator. The locator is gone, so
+    // the alias is too: the page's sticky panels read `top: var(--hdr-h)` itself,
+    // and keeps no header token (or number) of its own.
+    const st = "var(--hdr-h)";
     const hdr = decl(baseLayout, "--hdr-h");
-    expect(st, "the study page keeps no header number of its own").toBe(
-      "var(--hdr-h)",
+    expect(pages.study, "the study page re-declared a header alias").not.toMatch(
+      /--st-header-h\s*:/,
     );
-    expect(doc, "§13.5 quotes the study page's header offset").toContain(
+    for (const file of ["../components/RoutePanel.astro", "../components/OutlineRail.astro"]) {
+      expect(read(file), `${file} sticks under the header by --hdr-h`).toMatch(
+        /top:\s*var\(--hdr-h\)/,
+      );
+    }
+    expect(doc, "§13.5 still records the alias it superseded").toContain(
       `--st-header-h: ${st}`,
     );
     const rem = hdr.match(/^([\d.]+)rem$/);
@@ -204,14 +214,22 @@ describe("the values §13 quotes are the values the code ships", () => {
     }
   });
 
-  it("GRAFT 1's raised body clamp is quoted verbatim", () => {
-    const clamp = decl(foundation, "--atl-prose-body");
-    expect(clamp).toMatch(/^clamp\(/);
-    expect(doc, "§13.1 quotes the raised --prose-body clamp").toContain(clamp);
-    // …and it still reaches global.css's `.prose` through the fallback hook,
-    // rather than through a `font-size` rule of atlas's own.
-    expect(foundation).toContain("--prose-body: var(--atl-prose-body)");
-    expect(doc).toContain(range(foundation, "--atl-prose-body"));
+  it("the prose body and its text-size contract are quoted verbatim", () => {
+    // Re-baselined (Phase 1, Task 1.2). This used to quote GRAFT 1's raised
+    // `--atl-prose-body` clamp (17.2 -> 19.8px). global.css now owns the body:
+    // 18px by default and 17 / 18 / 20px by `html[data-text-size]`, and the
+    // foundation declares no `--prose-body` at all.
+    const globalCss = read("../styles/global.css");
+    const sizes = [...globalCss.matchAll(/--prose-body:\s*([\d.]+rem)/g)].map((m) => m[1]);
+    expect(sizes, "one --prose-body per text size (m doubles as :root)").toEqual([
+      "1.125rem",
+      "1.0625rem",
+      "1.25rem",
+    ]);
+    for (const v of sizes) {
+      expect(doc, `§8 quotes the --prose-body value ${v}`).toContain(`--prose-body: ${v}`);
+    }
+    expect(foundation).not.toMatch(/(^|[;{\s])--(atl-)?prose-body\s*:/);
   });
 
   it("the two prose type steps are quoted with their real px range", () => {
@@ -230,14 +248,17 @@ describe("the values §13 quotes are the values the code ships", () => {
   });
 
   it("the frozen reading contract's figures appear in BOTH doc and source", () => {
-    const frozen = [
-      // 79ch, not 104ch — the measure was deliberately CAPPED so the line stops
-      // growing with the monitor. It is still asserted here because the number
-      // must never drift silently between the doc and the source, whatever it is.
-      "--measure: 79ch",
-      "line-height: 1.68",
-      "margin-right: calc(1rem - (100vw - 100%) / 2)",
-    ];
+    // The measure is global.css's own since the Phase 1 re-baseline (the study
+    // page's 79ch override is gone), so its number is checked there, doc and
+    // source alike, and must never drift silently between them.
+    const measure = decl(read("../styles/global.css"), "--measure");
+    expect(measure).toBe("66ch");
+    expect(doc, "§8 quotes the measured --measure").toContain(`--measure: ${measure}`);
+    // Re-baselined (Phase 1, Task 1.3): the TOC's flush-right pin,
+    // `margin-right: calc(1rem - (100vw - 100%) / 2)`, left this list with the
+    // atlas spine (spec §1 overrides §13.2's right-pinned TOC). The leading and
+    // the block gap did not move.
+    const frozen = ["line-height: 1.68"];
     for (const value of frozen) {
       expect(pages.study, `${value} left the study page`).toContain(value);
       // The doc may quote it without the property name (e.g. "104ch"), so match
@@ -344,14 +365,29 @@ describe("GRAFT 3's withdrawal in §13.1 is the withdrawal the pages ship", () =
     expect(code, "BaseLayout compares a key to a single character").not.toMatch(
       /\.key\s*===?\s*["'][^"'\\]["']/,
     );
+    // Every shell keydown handler either requires Cmd/Ctrl (the palette's ⌘K) or
+    // compares the key ONLY with "Escape" (tools.ts leaving zen, Task 1.6), which is
+    // not a character key and so is outside WCAG 2.1.4. Anything else (a letter, a
+    // digit, `switch (e.key)`, `e.code`, `keyCode`) fails.
+    const modded = /\.metaKey\s*\|\|\s*\w+\.ctrlKey|\.ctrlKey\s*\|\|\s*\w+\.metaKey/;
+    let handlers = 0;
     for (const [file, src] of Object.entries(shellKeySources)) {
       for (const handler of keydownHandlers(stripComments(src), file)) {
+        handlers += 1;
+        if (modded.test(handler)) continue;
+        const keys = [...handler.matchAll(/\.key\s*[!=]==?\s*["']([^"']*)["']/g)].map(
+          (m) => m[1],
+        );
         expect(
-          handler,
-          `a keydown handler in ${file} does not require Cmd/Ctrl`,
-        ).toMatch(/\.metaKey\s*\|\|\s*\w+\.ctrlKey|\.ctrlKey\s*\|\|\s*\w+\.metaKey/);
+          keys.length > 0 &&
+            keys.every((k) => k === "Escape") &&
+            !/\bswitch\s*\(\s*\w+\.key\b/.test(handler) &&
+            !/\.(?:code|keyCode|which)\b/.test(handler),
+          `a keydown handler in ${file} neither requires Cmd/Ctrl nor handles Escape alone`,
+        ).toBe(true);
       }
     }
+    expect(handlers, "the gate found no keydown handler at all").toBeGreaterThanOrEqual(2);
   });
 
   it("/study still never imports the retrieval module — the §13.5 bright line", () => {

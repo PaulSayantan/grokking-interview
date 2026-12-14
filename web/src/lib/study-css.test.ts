@@ -13,6 +13,12 @@
  * unless it is gated on the `data-pd` flag), the "JS only removes" rule, the single
  * 150ms fade, and the seven approved `.prose` typography changes (whose numbers are
  * the contract, per CONTRACT.md §8).
+ *
+ * PHASE 1 RE-BASELINE (Command redesign, Task 1.2; CONTRACT.md §8 and §15.6). Two
+ * numbers moved, because the spec moved them, and nothing else did: body leading
+ * 1.63 -> 1.7 (spec §2.2, "about 1.7" at the new 18px body) and `--measure` 68ch ->
+ * 66ch (MEASURED: a 77-character median line on the scalability topic at 1440px).
+ * The last describe block guards the rules that re-baseline added.
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -245,8 +251,8 @@ describe("motion is one 150ms opacity fade and nothing else", () => {
 describe("the seven approved .prose typography changes", () => {
   const prose = css.slice(css.indexOf(".prose {"));
 
-  it("1. body leading is 1.63", () => {
-    expect(ruleFor(prose, ".prose").body).toMatch(/line-height:\s*1\.63/);
+  it("1. body leading is 1.7 (Phase 1 re-baseline; was 1.63)", () => {
+    expect(ruleFor(prose, ".prose").body).toMatch(/line-height:\s*1\.7\b/);
   });
 
   it("2. the paragraph gap is 1.15em", () => {
@@ -266,8 +272,10 @@ describe("the seven approved .prose typography changes", () => {
     expect(ruleFor(prose, ".prose pre").body).toMatch(/line-height:\s*1\.55/);
   });
 
-  it("5. --measure-wide reaches pre and table, and --measure itself is unmoved", () => {
-    expect(css).toMatch(/--measure:\s*68ch/);
+  it("5. --measure-wide reaches pre and table; --measure is the measured 66ch", () => {
+    // Phase 1 re-baseline: 68ch -> 66ch, the value that measured a 75-80 character
+    // median line at the 18px body (CONTRACT.md §8). Change it only by measuring.
+    expect(css).toMatch(/--measure:\s*66ch/);
     expect(css).toMatch(/--measure-wide:\s*80ch/);
     const wide = ruleFor(prose, ".prose > pre, .prose > table");
     // `--measure-wide` is a FLOOR inside max(), not the width: `ch` resolves in the
@@ -325,5 +333,82 @@ describe("tier marks share colour and measure", () => {
     const eyebrow = ruleFor(revealBlock, ".prose .pd-seam__eyebrow");
     expect(eyebrow.body).toMatch(/text-transform:\s*uppercase/);
     expect(eyebrow.body).toMatch(/color:\s*var\(--color-text-muted\)/);
+  });
+});
+
+// --- the Command prose re-baseline (Phase 1, Task 1.2) ----------------------
+
+describe("Command prose: text size, badges, code bar, tables, hint panel", () => {
+  const prose = css.slice(css.indexOf(".prose {"));
+
+  it("the body is 18px and the text-size contract is 17 / 18 / 20px", () => {
+    expect(ruleFor(css, ':root, html[data-text-size="m"]').body).toMatch(
+      /--prose-body:\s*1\.125rem/,
+    );
+    expect(ruleFor(css, 'html[data-text-size="s"]').body).toMatch(/--prose-body:\s*1\.0625rem/);
+    expect(ruleFor(css, 'html[data-text-size="l"]').body).toMatch(/--prose-body:\s*1\.25rem/);
+    // `.prose` and both end-of-topic blocks read the one knob, so they stay in step.
+    expect(ruleFor(prose, ".prose").body).toMatch(/font-size:\s*var\(--prose-body,/);
+    expect(ruleFor(revealBlock, ".pd-panel, .pd-cliff").body).toMatch(
+      /font-size:\s*var\(--prose-body,/,
+    );
+  });
+
+  it("numbers sections with counters and never touches a heading's text", () => {
+    expect(ruleFor(prose, ".prose").body).toMatch(/counter-reset:\s*prose-h2 prose-h3/);
+    const h2 = ruleFor(prose, ".prose h2").body;
+    expect(h2).toMatch(/counter-increment:\s*prose-h2/);
+    // counter-SET, not counter-reset: a reset on each H2 did not restart the H3
+    // count in Chromium (measured), so the H3 numbers ran on across sections.
+    expect(h2).toMatch(/counter-set:\s*prose-h3 0/);
+    expect(h2).not.toMatch(/counter-reset/);
+    expect(ruleFor(prose, ".prose h3").body).toMatch(/counter-increment:\s*prose-h3/);
+    expect(ruleFor(prose, ".prose h2::before").body).toMatch(
+      /content:\s*counter\(prose-h2, decimal-leading-zero\)/,
+    );
+    expect(ruleFor(prose, ".prose h3::before").body).toMatch(
+      /content:\s*counter\(prose-h2, decimal-leading-zero\) "\." counter\(prose-h3\)/,
+    );
+    // An H3 before the first H2 owns no section and gets no false `00.1`.
+    expect(ruleFor(prose, ".prose h3:not(h2 ~ h3)::before").body).toMatch(/content:\s*none/);
+  });
+
+  it("the code bar lives inside the pre, and Shiki's token colours skip it", () => {
+    const bar = ruleFor(prose, ".prose pre > .code-bar").body;
+    // The negative margins must cancel the pre's padding exactly, or the bar
+    // overflows the block (or leaves a gap).
+    const pad = ruleFor(prose, ".prose pre").body.match(/padding:\s*([\d.]+)rem ([\d.]+)rem/);
+    expect(pad, ".prose pre padding must be `<top>rem <x>rem …`").toBeTruthy();
+    expect(bar).toContain(`margin: -${pad![1]}rem -${pad![2]}rem`);
+    // `.prose .astro-code span` would repaint the bar's spans in token colours.
+    expect(css).not.toMatch(/\.prose \.astro-code span\s*[,{]/);
+    expect(css).toMatch(/\.prose \.astro-code code span\s*[,{]/);
+  });
+
+  it("the table header row is sticky inside the table's own scroll box", () => {
+    const table = ruleFor(prose, ".prose table").body;
+    expect(table).toMatch(/display:\s*block/);
+    expect(table).toMatch(/overflow:\s*auto/);
+    expect(table).toMatch(/max-height:/);
+    // Collapsed borders do not travel with a sticky cell.
+    expect(table).toMatch(/border-collapse:\s*separate/);
+    const th = ruleFor(prose, ".prose thead th").body;
+    expect(th).toMatch(/position:\s*sticky/);
+    expect(th).toMatch(/top:\s*0/);
+    // A sticky cell slides over the rows, so its ground must be opaque.
+    expect(th).toMatch(/background:\s*var\(--color-surface-2\)/);
+  });
+
+  it("the hint panel's metrics sit on the shared row rule; states swap colour only", () => {
+    const row = ruleFor(revealBlock, ".prose .pd-row").body;
+    for (const prop of ["padding", "border", "border-radius"]) {
+      expect(row, `the panel's ${prop} belongs on the shared row rule`).toMatch(
+        new RegExp(`(^|[;\\s])${prop}\\s*:`),
+      );
+    }
+    // The quiet LOCKED look needs the flag: with JS off every row ships open.
+    const locked = ruleFor(revealBlock, '[data-pd="on"] .prose .pd-row[data-pd-state="locked"]');
+    expect(locked.body).toMatch(/border-color:/);
+    expect(locked.body).toMatch(/box-shadow:/);
   });
 });

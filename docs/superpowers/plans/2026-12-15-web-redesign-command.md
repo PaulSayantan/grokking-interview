@@ -95,7 +95,14 @@ Tests: an empty query returns all items in their original order; a prefix beats 
 
 ## Phase 1 — study + practice + tools
 
-**Waves:** A = 1.1, 1.2 and 1.5 in parallel. B = 1.3, 1.4 and 1.6 in parallel, after A. Then 1.7 (controller).
+**Waves (revised at execution):** 1.1 has landed (in the phase 0 commit). Wave A = 1.2, 1.4, 1.5 and 1.6 in parallel. Wave B = 1.3 alone (the study page rebuild), then 1.7 (controller).
+**File ownership in wave A:**
+- 1.2: `global.css` (`.prose` and the reveal UI block), `study-css.test.ts`, `src/scripts/code-copy.ts`, and ONE include line on the study page.
+- 1.4: `web/plugins/rehype-section-checks.mjs` (+ test), `astro.config.mjs`, `QuickCheck.tsx`, `quickcheck-loader.ts`, `src/styles/quickcheck.css` (imported by the loader), `pool.test.ts`, and ONE include line on the study page.
+- 1.5: `PracticeSession.tsx` and the practice pages.
+- 1.6: `Flashcards.tsx`, `Calculator.tsx`, `tools.ts` (+ tests), and `BaseLayout.astro`: the timer pill, the tools script include, and a new `layout?: "page" | "app"` prop (`app` = full-width `<main>` with no max-width and no horizontal padding, for the study page in 1.3).
+- `src/lib/pool.ts` is written by the controller (`loadPool`, `loadExplanations`, `explanationFor`, cached promises; a failed fetch isn't cached).
+- CONTRACT.md: each agent appends its own short §15 subsection and §5 entries. Edit only your own lines and re-read the file before editing.
 **Shared DOM/attribute contracts (fixed here so wave-B agents never wait on each other):**
 - `html[data-text-size="s|m|l"]` sets `--prose-body` to 17/18/20px (1.2 owns the CSS; 1.6 owns the toggle).
 - `html[data-zen="on"]` hides `.app-rail`, `[data-zen-hide]` and the header progress pill; the article column stays (1.3 marks its panels `data-zen-hide`; 1.6 owns the toggle and Esc-to-exit).
@@ -180,7 +187,35 @@ Tests: H3 under H2 attributed; an orphan H3 before any H2 ignored; refs without 
 - Delete atlas CSS and components used only by study/practice (`StudyRoute.astro` if unused). Full `npm test`, `npm run check`, `npm run check:marketing`, `npm run build`. Browser pass (390/1024/1440, both themes, every tool once, reduced motion). CONTRACT §15 updated. Commit `feat(web): Command study + practice, quick checks, flashcards, timer, calculator (phase 1/3)` → push.
 
 ## Phase 2 — /domain + /topic
-- 2.1 `/domain` on C (group panel + filter, topic rows with counts and a mastery glyph, Continue CTA). 2.2 `/topic` on C (section manifest, open questions, Study/Practice/Flashcards CTAs). 2.3 Delete the remaining `--atl-*` (AtlasFoundation and friends) and rewrite the surface tests around the surviving invariants; verify; docs; commit; push.
+2.1 and 2.2 run in parallel. 2.3 is done by the controller.
+
+### Task 2.1 — `/domain/[domain]` on C
+**Files:** `src/pages/domain/[domain].astro`, `src/components/SubtopicCard.astro` (the leg row), `src/components/DomainSidebar.astro` (if used here), `domain-surface.test.ts` (+ the atlas/contract pins for this page), and CONTRACT §15 "Domain page".
+- `layout="app"`, `crumbs` (Catalog / Domain), the rail active on Catalog. Left panel (`--route-w`, sticky, `data-zen-hide`): the domain title + blurb, groups (system-design has 7) as anchor links with topic counts, and the live filter (restyle and keep the existing one, with its status line and "no results"). Main: a hero (domain title, `domainBlurb`, chips: topics · questions · track) with a Continue CTA. Continue = the first topic in learning order whose `computeMastery()` level isn't `mastered`; if nothing is known, the first topic, labelled "Start". Then the topic rows grouped under group headings: mono number, title, question count, a mastery glyph from `computeMastery()` (none/attempted/familiar/mastered; a blank em dash where unknown, never a fake 0), and Study/Practice icon links. Then the "Practice the whole domain" CTA and the named route onward (next domain) restyled.
+- Keep: the honesty vocabulary (§13.3), the filter behaviour and its tests, `getStaticPaths`, SEO, and idempotent hydration (build-time data attributes, never DOM-derived state).
+
+### Task 2.2 — `/topic/[domain]/[slug]` on C
+**Files:** `src/pages/topic/[domain]/[slug].astro`, `topic-surface.test.ts` (+ atlas/contract pins for this page), and CONTRACT §15 "Topic page".
+- `layout="app"`, `crumbs`, `topic` (the rail shows Study/Practice), and the Study/Practice switch in `header-actions`. Hero: title, chips (sections · questions · ~min read), and three CTAs: Study (gradient), Practice, Flashcards (a `data-action="flashcards"`-style button that runs the flashcards action; this page must expose `data-pool`/`data-explanations` like the study page so the deck works). The section manifest as C rows: number, title, question count (`sectionManifest`; drop the column when `counted === 0`), the status glyph vocabulary from `ip:confidence:v1`/`ip:read:v1` ("Not marked" otherwise), and a link to `/study/…#anchor`. Open questions and the drill/onward blocks restyled. Keep the aria-label idempotency invariant (build from build-time facts).
+
+### Task 2.3 — Phase 2 cleanup and ship (controller)
+- Delete `AtlasFoundation.astro`, `src/lib/atlas.ts` (if unused) and its tests, every `--atl-*` rule, and `.atl` classes. Rewrite `atlas-css.test.ts` into a "no atlas residue" guard. Full gates, a browser pass, CONTRACT §13 marked fully superseded, then commit and push.
 
 ## Phase 3 — landing + /catalog + /progress
-- 3.1 Landing on C (hero, palette showcase, domain panels, the demo question with its rationale flip, stats). 3.2 `/catalog` on C. 3.3 `/progress` on C. 3.4 Delete `--ins-*`, update `check:marketing`'s location rule and the marketing tests; verify; docs; ROADMAP; memory; commit; push.
+3.1, 3.2 and 3.3 run in parallel. 3.4 is done by the controller.
+
+### Task 3.1 — Landing `/` on C
+**Files:** `src/pages/index.astro`, `src/lib/sample.ts` only if needed, and the marketing pins in `contract.test.ts`/`header-css.test.ts`/`card-css.test.ts` for this page, plus CONTRACT §15 "Landing".
+- A C hero: the headline and lede (keep the current copy's meaning), the primary CTA "Start learning" → /catalog (gradient), the secondary CTA "Search everything ⌘K" (`data-palette-open`), and a palette-style showcase panel (a static, non-interactive rendering of the palette with real domain names). Stats from `catalog.json` (keep the existing rounding rules in `@lib/figures` and the page-total rounding). Domain panels grouped by track (`@lib/channels`), each with its topic and question counts, linking to `/domain/…`. The existing demo question (`caching-and-cdn-031`, its rationale flip kept and restyled via `depth.css`). How-it-works / tools strip (study → quick check → practice → flashcards/timer/calculator). Footer CTA. The `welcome-back` CTA logic is kept.
+- 3D stays in `depth.css` only (the `check:marketing` location rule: no `rotate|perspective(|translateZ|matrix3d|preserve-3d` in index/catalog). **Fix the 28px overflow at 390px** (the `.d3-stack` card offset): there must be no horizontal overflow at 320–1440px.
+
+### Task 3.2 — `/catalog` on C
+**Files:** `src/pages/catalog.astro`, `src/components/DomainCard.astro`, `card-css.test.ts` + the catalog pins, and CONTRACT §15 "Catalog".
+- A hero with search (`data-palette-open`) and totals; track sections (sticky track head under `var(--hdr-h)`) with domain panels (title, blurb, topic/question counts, group chips for system-design, a mastery summary where computable, else an em dash). Keep any existing filter. No 3D transforms in the page source (the location rule).
+
+### Task 3.3 — `/progress` on C
+**Files:** `src/pages/progress.astro` (+ any progress-page test), and CONTRACT §15 "Progress".
+- Stat tiles (streak, answered, accuracy, due, mastered topics; an em dash when unknown), a mastery grid per domain (`computeMastery`), the review-missed and due CTAs (existing logic), study-aid summaries from `stores.ts` (topics with notes, saved sections, sections rated ready/shaky/review: computable), and reset controls (existing `resetProgress`/`resetActivity` with their confirmations). Everything is hydrated client-side from the stores, never from DOM-derived state.
+
+### Task 3.4 — Phase 3 cleanup and ship (controller)
+- Delete every `--ins-*` token/rule, the dead marketing CSS and unused components; update `check:marketing` only if a path changed (keep the location rule); rewrite the marketing tests into "no instrument residue" plus the surviving invariants. Full gates, a browser pass of every page (390/1024/1440, both themes, reduced motion), CONTRACT §12 marked superseded, ROADMAP.md + memory updated, then commit and push.

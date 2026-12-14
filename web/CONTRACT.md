@@ -41,6 +41,10 @@ stated otherwise.
     `rehype-prompts` (so it never sees an injected prompt row as prose). §11.
   - `rehype-prompts` — injects the think-prompt rows from the topic's `prompts.yaml` sidecar,
     read via `file.data.astro.frontmatter.prompts`. A no-op on topics with no sidecar. §11.
+  - `rehype-section-checks` (`plugins/rehype-section-checks.mjs`, Phase 1, §15.6) — emits the
+    build-time section quick-check placeholder (`div.qc` with a real `button.qc__open`) before each
+    next H2 (and at the end) for every section that owns ≥1 question in `question-refs.json`.
+    Registered immediately **before** `rehype-plates` (plates stays last); heading ids untouched.
   - `rehype-plates` — GRAFT 2 (§13.1): wraps every **root-level** code fence and table in
     `<figure class="atl-plate">` with a `Plate NN · <language>` caption. Registered **last**, and
     it must stay last: it reads the `data-language` Shiki emitted (Astro runs Shiki *before* every
@@ -80,12 +84,15 @@ web/
       AppRail.astro            the shell's icon rail + the drawer's nav list (§7, §15)
       ShellIcons.astro         the shell's inline SVG sprite (`#si-*` symbols, §15)
       CommandPalette.tsx       the ⌘K palette (Preact), import()ed on first open (§15)
-      AtlasFoundation.astro    the whole `.atl` foundation, imported by all three
-                               learning surfaces (§13)
-      StudyRoute.astro         the study page's two route lists from ONE source (§13.5)
+      AtlasFoundation.astro    the whole `.atl` foundation, imported by /domain and
+                               /topic (§13; /study left it in Phase 1)
+      RoutePanel.astro         the study page's route column / sheet (§15.10)
+      OutlineRail.astro        the study page's outline + notes column / sheet (§15.10)
     scripts/
       palette-loader.ts        Cmd/Ctrl+K + `[data-palette-open]`; loads the palette (§15)
       depth.ts                 the 3D layer's delegated listeners (§14)
+      code-copy.ts             the `.prose` code language bar + Copy button (§15.8)
+      study-shell.ts           the study page's scroll-spy, panels, notes, sheets (§15.10)
     lib/                   shared TS types + helpers (§5)
       types.ts  sample.ts  catalog.ts  index.ts (barrel)
     pages/
@@ -313,6 +320,17 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
     its bundle. Server-side callers may keep importing it from `@lib/manifest`.
 - **`ref-prefix.ts`** — `REF_PREFIX = "concepts.md#"`, the prefix of every authored question
   `ref`. Import-free on purpose (see `manifest.ts` above).
+- **`reflow.ts`** — display text for authored questions (Task 1.5, §15.9). Import-free, so client
+  islands can use it. `reflowText(text)` un-wraps the YAML hard line breaks inside prose
+  paragraphs (about two thirds of stems and nearly every explanation are hard-wrapped near 75
+  columns, which `white-space: pre-wrap` printed as a ragged staircase) and keeps everything
+  else verbatim: blank lines, fenced code, indented lines, list items, and lines ending in
+  `:` `;` `{` `}` (unfenced code keeps its breaks). `optionText(option)` turns an option that
+  YAML parsed as a one-key mapping (an unquoted `Set Cache-Control: no-store …`; 26 options
+  corpus-wide) back into `key: value` text; rendering the object crashed the island. Both are
+  display only: grading compares indices and never reads text. `PracticeSession.tsx` uses both;
+  `QuickCheck.tsx` and `Flashcards.tsx` use `reflowText` (any surface that renders an option
+  should use `optionText` too). `reflow.test.ts` pins both. **Keep the API stable.**
 - **`palette.ts`** — the ⌘K palette's pure logic (§15), no DOM and no fetch:
   - `PaletteKind` (`"action" | "domain" | "topic" | "heading" | "text"`) and `PaletteItem`
     (`{ id, kind, title, hint?, href?, keywords?, disabled? }`).
@@ -347,19 +365,40 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
   payload under `d`, and the flash map is `q`. Spec §5's table writes `s`, `text` and `c`. It does
   not import `progress.ts` (`stores.test.ts` asserts that), because a self-rating or a flashcard
   "Got it" is the learner's opinion, not retrieval evidence.
-- **`boe.ts`** — **Phase 1 building block, not yet wired.** The back-of-envelope calculator's
+- **`boe.ts`** — wired by `Calculator.tsx` (Task 1.6, §15.7). The back-of-envelope calculator's
   math: `estimate(i: BoeInput): BoeOutput`. Inputs are DAU in millions, requests per user per
   day, the peak multiplier, payload KB, write % and per-server QPS. Outputs are daily requests,
   average and peak QPS, MB/s and Gbps, daily GB and 5-year TB, and `servers`, which is
   `ceil(peak / max(1, serverQps))`. Units are binary (1 KB = 1024 B). Negative, NaN and infinite
   inputs clamp to 0.
-- **`quickcheck.ts`** — **Phase 1 building block, not yet wired.** The section quick check's
+- **`tools.ts`** — the learner tools' pure helpers (Task 1.6, §15.7), no DOM, no storage, no
+  fetch. Timer: `TIMER_WARN_MS` (5:00), `timerStatus(state, now)` (`idle | running | paused |
+  done`), the transitions `startTimer` / `pauseTimer` / `resetTimer` / `withPreset(25|45)` (a
+  preset change is a reset), `formatClock(ms)` (`mm:ss`, rounded **up** so a fresh run reads
+  `45:00`), `spokenClock(ms)`, `timerTone` (`idle | live | warn | done`), `msUntilNextTick` and
+  `timerAnnouncement(prevMs, nextMs)`, which reports a **crossing** of 5:00 or 0:00 (0 wins), so a
+  throttled tab still announces and a reload past a mark never re-announces it, plus
+  `TIMER_ANNOUNCEMENTS`. Flashcards: `correctIndices(q)` and `buildDeck(pool, seed)` (drops
+  ungradable cards, `seededShuffle`). Calculator: `formatCompact` (k/M/B/T, three significant
+  figures), `formatAmount` (grouped, fixed unit), `BOE_PRESETS` (the first is `boe.test.ts`'s
+  worked example) and `matchPreset`. `tools.test.ts` pins all of it. Not to be confused with
+  `src/scripts/tools.ts`, the shell script that uses it.
+- **`quickcheck.ts`** — **Wired in Phase 1** (QuickCheck.tsx, the practice source chip). The section quick check's
   attribution: `sectionOwners(headings)` (heading id → owning H2 id; an H2 owns itself, an H3 or
   deeper belongs to the nearest H2 above it, and headings before the first H2 own nothing) and
   `questionsForSection(pool, owners, h2)` (the pool's own objects, in pool order). This is the
   rule `tallyStops` uses, so a section's count and its quick check cannot disagree
   (`quickcheck.test.ts` asserts that). It imports `REF_PREFIX` from `ref-prefix.ts`, never from
   `manifest.ts`, because it runs in the browser.
+- **`pool.ts`** — the study-page tools' shared, cached client loaders (quick check now,
+  flashcards next). `loadPool(url)` → `Promise<Question[]>` and `loadExplanations(url)` →
+  `Promise<ExplanationMap>` (`id → explanation`, plus `id:r → rationales[]`) keep one promise per
+  URL in two separate module-level caches, so a page never fetches the same JSON twice. A failed
+  fetch (HTTP error or network) is **not** cached: the next call retries. `explanationFor(map, id)`
+  returns the explanation string or `""`, never the `:r` array. `__resetPoolCache()` is a test
+  hook. URLs come from the study page's `[data-pool]` / `[data-explanations]` attributes (§15,
+  "Section quick check"). `pool.test.ts` covers caching, the no-cache-on-failure rule and
+  `explanationFor`.
 - **`channels.ts`** — the seven marketing/learning **tracks**: `TRACKS` (name, token, member
   slugs), `trackFor(slug)`, and `trackCoverageErrors()` / `assertTrackCoverage()` so a newly
   authored domain cannot silently fall out of every track. Its `token` values are `--ins-*`
@@ -431,7 +470,8 @@ const { Content, headings } = await render(entry);   // headings[].slug === anch
 | `activeNav` | `"home" \| "catalog" \| "progress"` (optional) | the active rail/drawer item when the path alone does not name one (`/domain/*` and `/topic/*` pass `"catalog"`). `"home"` also hides the progress pill and the footer. |
 | `crumbs` | `{ label: string; href?: string }[]` (optional, default `[]`) | **New (Command shell).** The header breadcrumb, shown at ≥1024px only. The last crumb is the current page (`aria-current="page"`, never a link). |
 | `topic` | `{ domain: string; slug: string; title: string }` (optional) | **New (Command shell).** Turns on the contextual **Study** (`/study/<d>/<s>`) and **Practice** (`/practice/<d>/<s>`) items in the rail and the drawer. |
-| `width` | `"default" \| "wide"` (optional) | `<main>` max width: `max-w-5xl` or `max-w-6xl`. |
+| `layout` | `"page" \| "app"` (optional, default `"page"`) | **New (Task 1.6).** `"page"` is the centred column below. `"app"` renders `<main id="main" class="w-full min-w-0 flex-1" data-layout="app">`: full width, **no max-width and no padding at all**, for a page that lays out its own grid (the Phase 1 study page). `width` is ignored with it. `<main>` always carries `data-layout`. |
+| `width` | `"default" \| "wide"` (optional) | `<main>` max width with `layout="page"`: `max-w-5xl` or `max-w-6xl`. |
 | `preloadUrls` | `string[]` (optional) | each becomes `<link rel="preload" as="fetch" crossorigin>` (the practice pool preload). |
 | `ogImage` / `ogType` / `jsonLd` | optional | social card, `og:type` (`"website"` default, `"article"`), and JSON-LD block(s). |
 
@@ -446,7 +486,9 @@ the search trigger and before the progress pill. Phase 1 puts the study/practice
   (tile + wordmark; the wordmark is visually hidden below 400px but stays the link's accessible
   name, and the link is at least 44px), the breadcrumb (≥1024px), the ⌘K search trigger
   (`button[data-palette-open]`, input-styled at ≥768px and an icon below that), the
-  `header-actions` slot, the progress pill (`#progress-link`, with the streak and mastery stats
+  `header-actions` slot, the **interview-timer pill** (`<div id="timer-pill" data-zen-hide
+  transition:persist="timer-pill">`, ≥1024px only, driven by `tools.ts`, §15.7), the progress pill
+  (`#progress-link`, with the streak and mastery stats
   hydrated from `@lib/progress` as before; hidden on home), and the theme toggle
   (`#theme-toggle`, id and logic unchanged). The fill is `--color-glass` under
   `backdrop-filter: blur(12px) saturate(1.4)`, with a 1px `--color-border` bottom hairline.
@@ -490,14 +532,26 @@ the search trigger and before the progress pill. Phase 1 puts the study/practice
   drawer tool) dispatches `document.dispatchEvent(new CustomEvent("ip:action", { detail: { id } }))`.
   `@lib/actions`' `bindActionEvents` (bound by the loader) runs the registered action if it is
   enabled. Otherwise the loader opens the palette pre-filled with that action's title, which shows
-  the disabled row and its hint. In Phase 0 all three tools are disabled placeholders.
+  the disabled row and its hint. Phase 1's `tools.ts` registers the real tools (§15.7); only
+  Flashcards can still be disabled (outside a page with `[data-pool]`).
+- **The learner tools (Task 1.6, §15.7).** `<script src="../scripts/tools.ts">` in `<head>`; a
+  second pre-paint inline script that applies `ip:prefs:v1` (`html[data-text-size="s|m|l"]`,
+  `html[data-zen="on"]`); the zen rules (`--rail-w: 0px`, and `.app-rail`, `[data-zen-hide]` and
+  `#progress-link` hidden); and, after `#palette-host`: `<div id="tools-host"
+  transition:persist="tools-host">` (Flashcards and Calculator mount in child hosts there), the
+  timer popover `<dialog id="timer-dialog" class="tool-dlg">`, the zen exit button
+  `#zen-exit` (shown only in zen) and the polite announcer `#tools-live`. The shared tool-dialog
+  skin (`.tool-dlg`, `.tool-panel`, `.tool-head`, `.tool-title`, `.tool-x`, `.tool-body`,
+  `.tool-foot`, `.tool-btn`, `.tool-btn--primary`, `.tool-seg`, `.tool-row`) lives in BaseLayout's
+  global style.
 - **Removed:** the Pagefind modal (`#site-search-dialog`, its `PagefindUI` loader and all its
   styles) and the **`/` search shortcut**. Full-text search now lives in the palette (§15). With
   `/` gone, BaseLayout binds **no single-character key**. Its own scripts bind no `keydown` at
   all (Esc belongs to the `<dialog>`), and the one global key, Cmd/Ctrl+K, belongs to
   `palette-loader.ts`. `contract.test.ts` asserts both.
 - Unchanged: `<ClientRouter />` view transitions, the skip link,
-  `<main id="main" class="mx-auto w-full flex-1 px-4 py-8 max-w-5xl|max-w-6xl">`, the footer
+  `<main id="main" class="mx-auto w-full flex-1 px-4 py-8 max-w-5xl|max-w-6xl">` with
+  `layout="page"` (the default; see the `layout` prop for `"app"`), the footer
   (hidden on home), font preloads, SEO/OG/JSON-LD, and `depth.ts`. The theme toggle persists to
   `localStorage["ip:theme"]`, respects `prefers-color-scheme`, and applies the theme in a
   pre-paint inline script that `astro:after-swap` re-applies (**no flash of wrong theme**). The
@@ -564,6 +618,39 @@ hand-rolled `.prose` ruleset. Do not rename tokens/classes below.
 > `--color-primary-contrast` that stays dark, and `:where(a):hover`. Phase 1's prose
 > re-baseline (18px body, a re-measured `--measure`) is the first one planned to touch
 > `study-css.test.ts`.
+
+> **Phase 1 prose re-baseline (2026-12-15, Task 1.2, spec §2.2 and §4 "Prose").** Three reading
+> numbers moved, because the spec moved them. Old → new:
+>
+> | What | Was | Now |
+> | --- | --- | --- |
+> | body size | no `--prose-body` in global.css (`.prose` fell back to `clamp(1.03rem, 0.98rem + 0.25vw, 1.1rem)`; the study page's `.atl` raised it to a 17.2 → 19.8px clamp, §13.1 GRAFT 1) | `--prose-body: 1.125rem` (18px) on `:root, html[data-text-size="m"]`; `html[data-text-size="s"]` `--prose-body: 1.0625rem` (17px); `html[data-text-size="l"]` `--prose-body: 1.25rem` (20px). The atlas declaration is gone |
+> | body leading | `.prose` `line-height: 1.63` (clarity change 1 of 7) | `1.7` (also `.pd-panel`, `.pd-cliff`, `.pd-cliff__hook`) |
+> | measure | `--measure: 68ch`, and the study page's `--measure: 79ch` override at ≥1024px | `--measure: 66ch`, at every width. The study page override is removed |
+>
+> **`--measure` was measured, not reasoned** (the measure was mis-set twice before). On
+> `/study/system-design/scalability-and-load-balancing` at 1440px in Chromium, at the 18px body:
+> every visible `.prose p`, a `Range` per character, characters grouped into visual lines by
+> their rect's vertical centre, then the median over **all** lines (each paragraph's ragged last
+> line included). 64ch → 74, 65ch → 76, **66ch → 77**, 67ch → 77. 66ch is 749px, inside the
+> 956px article column the current study grid gives it at 1440px. Over 1,236 lines the p90 is 86 and the
+> maximum 94. Root-level paragraphs alone give 79, and dropping each paragraph's last line gives 82.
+> The spec's starting estimate (65ch) was one ch short of the band's centre.
+>
+> **What did not move:** the paragraph gap 1.15em; h2 `margin-top: 2.75em` / `margin-bottom:
+> 0.75em`; `li` 1.5 with 0.4em between; `td`/`th` 1.45; `pre` 1.55; `tab-size: 2`;
+> `tabular-nums`; `text-wrap: pretty`; `--measure-wide: 80ch` as the floor inside `max()`; the
+> right-only `--prose-bleed: 4rem`; and the `ch` trap above (now 672px of 0.875rem mono against
+> ~750px of 18px Inter, the same inversion). **Re-baselined assertions:** `study-css.test.ts`
+> "1. body leading" (1.63 → 1.7) and "5. … --measure" (68ch → 66ch); `atlas-css.test.ts` "the
+> reading contract is still intact" (global 68ch → 66ch; page `--measure: 79ch` → no page
+> `--measure`), the GRAFT 1 block (the `--atl-prose-body` clamp and its 100–105 cpl band →
+> the foundation declares no `--prose-body`, global.css declares `1.125rem`) and "never reduces
+> leading" (1.63 → 1.7); `study-surface.test.ts` "caps the desktop measure at … 79ch" → "declares
+> no measure of its own" (`["79ch"]` → `[]`, global 68ch → 66ch); `contract.test.ts` "GRAFT 1's
+> raised body clamp" → "the prose body and its text-size contract are quoted verbatim", and the
+> frozen-figures list drops `--measure: 79ch` for global.css's `--measure: 66ch`. The new prose
+> rules are §15.8.
 
 **Phase 0 replaced these values** (dark block `:root, [data-theme="dark"]`, light block
 `[data-theme="light"]`, old value in parentheses):
@@ -641,13 +728,16 @@ because long bare URLs pushed `/study` 270–339px past a 320–390px viewport.
   `--color-text-muted`, `--color-primary`, `--color-primary-hover`, `--color-primary-contrast`,
   `--color-accent`, `--color-focus`, `--color-code-bg`, `--color-correct`, `--color-incorrect`,
   plus the Command additions in the table above; spacing `--space-1..8`; radius
-  `--radius-sm|md|lg|xl`; reading measure `--measure` (68ch). Use them in inline `style` or
+  `--radius-sm|md|lg|xl`; reading measure `--measure` (66ch) and reading size `--prose-body`
+  (18px; 17 / 18 / 20px by `html[data-text-size]`). Use them in inline `style` or
   arbitrary Tailwind values so light/dark just work.
 - **Component classes:** `.card` (surface + border + radius), `.skip-link`.
 - **`.prose`** — wrap rendered concept HTML in `<div class="prose">…</div>`. Styles headings
   (with `scroll-margin-top` for sticky-header anchor offset), lists, inline code, Shiki code
-  blocks, **GFM tables** (horizontally scrollable, zebra rows), blockquotes, `hr`, and the
-  `.heading-anchor` affordance (hover shows a `#`). Max width is the ~68ch reading measure.
+  blocks (with a language bar and Copy, §15.8), **GFM tables** (their own scroll box with a
+  sticky header row, zebra rows, tabular numerals), blockquotes, `hr`, mermaid diagrams (a
+  dot-grid panel), numbered h2/h3 badges (CSS counters), and the `.heading-anchor` affordance
+  (hover shows a `#`). Max width is the 66ch reading measure.
 - Accessibility: global `:focus-visible` outline uses `--color-focus`. Keep semantic HTML.
 
 ## 9. Build / deploy
@@ -979,6 +1069,13 @@ catches an uncommitted or staged edit; a PR-level gate against the merge base be
 
 ## 13. The learning pages (`/domain/*`, `/topic/*`, `/study/*`) — the `.atl` foundation
 
+> **`/study` is SUPERSEDED (Phase 1, Task 1.3, 2026-12-15).** The study page left `.atl`: it
+> no longer includes `AtlasFoundation.astro`, and its locator, route line, right-pinned spine,
+> `Section NN` folios and `StudyRoute.astro` are deleted. §15.10 is its contract now. What
+> follows still governs `/domain` and `/topic` until Phase 2. The study-page passages below
+> (§13.1's measure figures, §13.2's first rule, all of §13.5) are kept as history and for the
+> method; where they disagree with §15.10, §15.10 wins.
+
 The three learning surfaces share a page-scoped design system called `.atl` ("atlas"), whose thesis
 is **position**: a domain → subtopic → section spine the reader can always locate themselves on,
 progress drawn as ground covered rather than a percentage, every page ending in a named route
@@ -1029,6 +1126,11 @@ specificity, exactly as §12 rule 4 describes for component-vs-foundation order.
     `atlas-css.test.ts`.
 
 ### 13.1 The three grafts onto the atlas direction
+
+> **SUPERSEDED (Phase 1 prose re-baseline, §8 and §15.8).** The two GRAFT 1 numbers below are
+> history now: the body is global.css's 18px `--prose-body` (17 / 18 / 20px by `data-text-size`),
+> the foundation declares no `--prose-body`, and the study page no longer overrides `--measure`,
+> which is global.css's measured 66ch. The measurement record below is kept for the method.
 
 **GRAFT 1 — a bigger prose body (from `reading-room`; the size, never the serif).** Prose stays
 Inter. `--prose-body` is raised to `clamp(1.075rem, 1.0077rem + 0.2873vw, 1.2375rem)` (17.2 →
@@ -1138,10 +1240,10 @@ the app cannot compute.
 
 > **2026-12-15 — Direction C "Command", approved by the user (spec D1, D2, D7).** Phase 1 moves
 > the study page's **route (syllabus) to the left** and the **outline ("On this page") to the
-> right**, in a rail | route | article | outline grid (§15). When Phase 1 lands, that layout
-> **supersedes** the first rule above: the TOC pinned flush to the right edge, and the rejection
-> of a left rail. Until then the rule stands as written, and the pin still ships (§13.5 records
-> how it was kept working under Phase 0's icon rail). The other two rules in this section stay
+> right**, in a rail | route | article | outline grid (§15). That layout **supersedes** the
+> first rule above: the TOC pinned flush to the right edge, and the rejection of a left rail.
+> **It has landed (Task 1.3, §15.10):** the pin is gone from `/study` (§13.5 records how it was
+> kept working under Phase 0's icon rail, as history). The other two rules in this section stay
 > in force through the redesign. There is **no serif** (C is all sans plus mono). And **never
 > display state the app cannot compute**: Command's status vocabulary is `Interview ready` /
 > `Shaky` / `Needs review` (user-set, `ip:confidence:v1`), `Read` (`ip:read:v1`, instrumented
@@ -1276,6 +1378,14 @@ current meter cell.
 
 ### 13.5 `/study/<domain>/<slug>` — the read
 
+> **SUPERSEDED by §15.10 (Phase 1, Task 1.3).** Everything in this subsection describes the
+> atlas read that shipped before the Command rebuild: the 46px locator, the route line, the
+> right-pinned spine and its observer, the folios, the rail-margin fix, `.atl.study-page`,
+> `--st-header-h` and `StudyRoute.astro` are all deleted. What carried over, and where it now
+> lives: the reading contract (leading 1.68, the 1.35em gap, the right-only bleed, now capped by
+> the column), the seam and its single `st-route-next`, the outro and the pager (§15.10); and
+> the §13.2 honesty rule, restated as spec §5's status vocabulary.
+
 The forty-minute page. Its one unanswerable question was "where am I, and what do I do next", and
 four devices answer it — **every one of them outside the reading measure**, which is the whole
 reason atlas does not become chrome crowding the prose. Page rules are prefixed
@@ -1322,7 +1432,9 @@ text — the next topic's own heading, found by `payoff.anchor` in that entry's 
 cliffhanger points at the genuine next leg.
 
 **The reading contract came through intact**, and that is asserted here as well as in the two
-frozen files. One value moved by explicit decision and one only: `--measure: 79ch` at ≥1024px,
+frozen files. *(Superseded in part by the Phase 1 prose re-baseline, §8: the page's 79ch
+override below is removed, and the measure is global.css's measured 66ch at every width.)*
+One value moved by explicit decision and one only: `--measure: 79ch` at ≥1024px,
 capped so the line stops growing with the monitor (was 104ch — see the GRAFT 1 section above for
 the measurements). Everything else is unchanged: 68ch/80ch stay global.css's and are not
 re-declared,
@@ -1431,7 +1543,8 @@ inverted no-JS contract and the `[data-pd="on"]` flag, the single 150ms fade, th
 `.prose` typography changes — including `--measure` 68ch, `--measure-wide`, `--topic-accent` and
 the `.prose > pre, .prose > table` bleed list **by exact string** — the tier marks, the fixed grid
 backdrop, and `--color-primary-contrast`'s AA on its fills. Note what they do **not** cover, so
-the halves are not confused: the desktop `79ch`, the `1.68` leading, the `1.35em` block gap and
+the halves are not confused (*Phase 1: those two files' measure and leading are now 66ch and
+1.7, and the page's desktop 79ch is removed; §8*): the desktop `79ch`, the `1.68` leading, the `1.35em` block gap and
 the TOC's flush-right pin live in the study page's own block and are gated by
 `study-surface.test.ts` (plus, doc-side, by `contract.test.ts`). **Never weaken, edit or extend an existing
 assertion in those two files.** If a change appears to require it, the change is wrong or the
@@ -1563,11 +1676,12 @@ search trigger becomes input-styled and the pill gets a border), **1024px** (rai
 header comment records the widths and pages) and is unverified after any change until it is
 measured again.
 
-**Phase 1 study grid (specified, not built).** At ≥1280px: rail | route (`--route-w`, 288px) |
+**Phase 1 study grid (built, Task 1.3; §15.10).** At ≥1280px: rail | route (`--route-w`, 288px) |
 article (the measure) | outline (`--outline-w`, 252px). From 1024px to 1279px the outline becomes
-a button-opened sheet. Below 1024px the route goes in the drawer and the outline in a bottom
-sheet. The `header-actions` slot takes the study/practice switch, and `--hdr-progress` shows
-reading progress on `/study` and session progress on `/practice`.
+a button-opened sheet. Below 1024px the route opens as a left sheet from the page's "Sections"
+button and the outline as a bottom sheet. The `header-actions` slot takes the study/practice
+switch, and `--hdr-progress` shows reading progress on `/study` and session progress on
+`/practice`.
 
 ### 15.2 The token system
 
@@ -1633,9 +1747,11 @@ inside the open palette are `aria-hidden`.
 
 The gate is `contract.test.ts`, "BaseLayout binds no single-character key (only Cmd/Ctrl+K)".
 After comments are stripped, BaseLayout must not compare `.key` with `"/"` or with any other
-single character, and every `keydown` handler in BaseLayout and `palette-loader.ts` must require
-`metaKey || ctrlKey`. **A new shell script that binds `keydown` (Phase 1's `tools.ts`, for
-example) must be added to that test's `shellKeySources`.**
+single character, and every `keydown` handler in `shellKeySources` (BaseLayout,
+`palette-loader.ts` and, since Task 1.6, `tools.ts`) must either require `metaKey || ctrlKey` or
+compare `.key` with `"Escape"` and nothing else (no `switch (e.key)`, `e.code` or `keyCode`).
+Escape is not a character key, so it is outside 2.1.4; `tools.ts` uses it to leave zen.
+**A new shell script that binds `keydown` must be added to that test's `shellKeySources`.**
 
 ### 15.5 Phases, and what each one supersedes
 
@@ -1654,3 +1770,397 @@ phase updates this table and the sections it supersedes, runs `npm test`, `npm r
 `npm run check:marketing` and `npm run build`, re-measures in a browser at 390, 1024 and 1440px
 in both themes, and names every deliberate test re-baseline in its commit message (spec §7, D8).
 Nothing under `topics/` is touched, and `sync-content.mjs` output does not change.
+
+### 15.6 Section quick check (Phase 1, Task 1.4)
+
+A collapsed `Quick check · n questions` block at the end of every `## H2` section that has at least
+one authored question (spec §4). Four pieces:
+
+| Piece | File | Ships |
+| --- | --- | --- |
+| Build-time placeholder | `plugins/rehype-section-checks.mjs` (after `rehype-prompts`, just before `rehype-plates`, which stays last) | in the HTML |
+| Loader | `src/scripts/quickcheck-loader.ts` (one `<script src>` on the study page) | initial bundle, vanilla |
+| Styles | `src/styles/quickcheck.css` (imported **statically** by the loader) | linked in `<head>` by the build |
+| Island | `src/components/QuickCheck.tsx` (`mountQuickCheck(panel, props)`) | `import()`ed on the first open |
+
+**Placeholder (the shared contract).** `<div class="qc" data-qc-section="<h2-id>"
+data-qc-count="<n>" data-pagefind-ignore>` holding `<button type="button" class="qc__open"
+aria-expanded="false" aria-controls="qc-panel-<h2-id>">` (accessible name exactly `Quick check ·
+<shown> question(s)`) and an empty `<div class="qc__panel" id="qc-panel-<h2-id>" hidden>`. `n`
+counts `question-refs.json` refs (§4.2.1) per H2 with the `sectionOwners` rule (§5 `quickcheck.ts`;
+`section-checks.test.ts` proves it equals `tallyStops`), keyed by the `<domain>/<slug>` of the
+vfile path `src/content/concepts/<d>/<s>.md` (frontmatter `domain`/`slug` as the fallback). The
+button names what the island serves, `min(n, QC_MAX = 3)`, while `data-qc-count` keeps the full
+tally. **Position:** the end of the section, walking back over trailing `<hr>` and whitespace (the
+rehype-prompts walk), so the order is content → think-prompt row (if any) → quick check → `<hr>` →
+next H2; the last section's check closes the article. No heading id or other node changes (the
+test diffs the output with and without the plugin). The collapsed block is a fixed 3rem row (no
+CLS), hidden under `@media (scripting: none)`. In dev, Vite injects the stylesheet from the module
+script, so the placeholder is unstyled until JS runs; built pages link it in the head.
+
+**Page data.** BaseLayout owns `<main>`, so the study page's outermost wrapper (`div.study-page`)
+carries `data-topic="<d>/<s>"`, `data-pool="/questions/<d>/<s>.slim.json"` and
+`data-explanations="/questions/<d>/_explanations.json"`. Readers use
+`document.querySelector("[data-pool]")`, never `main[data-pool]`.
+
+**Runtime.** Nothing is fetched until a reader opens a check. The first open imports the island,
+which loads the pool through `@lib/pool` (shared with flashcards), picks the section's questions
+with `questionsForSection` over the article's root-level headings, orders them with
+`seededShuffle(owned, hashSeed(sectionId))` and serves up to 3, one at a time. Options keep their
+**authored** order, lettered A–E, because explanations cite options by authored letter (unlike
+practice, nothing is shuffled). Single questions lock on the first tap; multi
+questions are native checkboxes plus **Check answer**. Grading is PracticeSession's
+`selectionCorrect` (all-or-nothing). Each locked answer is recorded at once with `recordAnswers`
+(`ip:answers:v1`). The domain's `_explanations.json` is fetched on the **first answer**, not on
+open. After the last answer (or at once, if the section already has a mark) the footer offers
+**Needs review / Shaky / Interview ready**: `setConfidence(topicKey, sectionId, value)`, then
+`document.dispatchEvent(new CustomEvent("ip:confidence", { detail: { topicKey, sectionId, value }
+}))`. Pressing the pressed rating clears it (`value: null`). The loader paints the saved mark as a
+`.qc__rating` chip on the collapsed row (and `data-qc-rating` on `.qc`) from the store, on every
+`astro:page-load`, on `ip:confidence` and on a cross-tab `storage` event.
+
+**Opening one from elsewhere** (the outline's drill card): scroll to the `.qc`, then click its
+`.qc__open` if its `aria-expanded` is not `"true"` (a click toggles).
+
+**Rules.** No key handler of any kind (native buttons and checkboxes only; §15.4). Open state lives
+in a `WeakMap`, never read back from the DOM, and every mounted island is unmounted on
+`astro:before-swap`; the loader binds once per window (`__ipQuickCheck`). Text renders as text,
+never HTML, with stems and explanations passed through `reflowText` (`@lib/reflow`) as practice
+does. The §13.5 bright line still holds for the page source (`contract.test.ts`: the study
+page never imports `@lib/progress`); only the lazily imported island records answers, which spec
+§4 asks for. Tests: `section-checks.test.ts` (placement, counts, `tallyStops` agreement, output
+unchanged, the markup contract, topic keys, registration order) and `pool.test.ts`.
+
+### 15.7 Tools (Phase 1, Task 1.6)
+
+Spec §5's flashcards, interview timer and back-of-envelope calculator, plus the text-size and zen
+prefs. All of it is reached from the ⌘K palette's Actions and, for the three tools, from the rail
+and drawer Tools buttons (the `ip:action` event, §7).
+
+| Piece | File | Ships |
+| --- | --- | --- |
+| Shell script | `src/scripts/tools.ts` (`<script src>` in BaseLayout's `<head>`) | initial bundle, vanilla |
+| Pure helpers | `src/lib/tools.ts` (§5) | with whichever piece imports them |
+| Timer pill + popover, tool-dialog skin, zen CSS | `BaseLayout.astro` | in the HTML and the global CSS |
+| Flashcards island | `src/components/Flashcards.tsx` (`mountFlashcards(host)`) | `import()`ed on first use |
+| Calculator island | `src/components/Calculator.tsx` (`mountCalculator(host)`) | `import()`ed on first use |
+
+**Actions** (`registerAction`, re-registered on every `astro:page-load`, so the hints follow the
+page; they replace Phase 0's placeholders in place, after palette-loader's built-ins):
+
+| id | Title | Enabled | Runs |
+| --- | --- | --- | --- |
+| `flashcards` | Flashcards | only when `document.querySelector("[data-pool]")` has a `data-pool` (hint "Available on study pages" otherwise) | the deck modal |
+| `timer` | Interview timer | always | focuses the header pill where it shows (≥1024px, not zen), else opens `#timer-dialog` |
+| `calculator` | Back-of-envelope calculator | always | the calculator modal |
+| `text-size-s` / `-m` / `-l` | Text size: small / medium / large | always | `writePrefs({ textSize })` → `html[data-text-size]` (task 1.2's CSS maps it to 17 / 18 / 20px) |
+| `zen` | Zen mode / Exit zen mode | always | toggles `writePrefs({ zen })` → `html[data-zen="on"]` |
+
+**Prefs.** An inline head script applies `ip:prefs:v1` before first paint; `tools.ts` re-applies
+it on `astro:after-swap` (a ClientRouter swap replaces `<html>`'s attributes) and on a cross-tab
+`storage` event. `data-text-size` is always set (`m` by default). Zen hides the rail, every
+`[data-zen-hide]` element (the timer pill; the study page's panels) and `#progress-link`, and sets
+`--rail-w: 0px` so the body padding, the header's pull-back and any grid that reads the token
+close up. **Esc leaves zen** when no `dialog[open]` exists (a dialog's own Esc wins), and the
+fixed **Exit zen** button is the pointer and touch way out.
+
+**Timer.** State is `ip:timer:v1` only; the remaining time is always `timerRemaining(state,
+Date.now())`, so there is no drift, and it survives navigation and reload. The pill is
+`transition:persist`ed, so a running clock never re-renders on navigation. It shows a preset
+toggle (45m mock / 25m sprint, locked while a run is live: reset to change it), `mm:ss` in a
+`role="timer"` span, Start/Pause/Resume/Restart and Reset. Below 1024px and in zen the same
+controls live in `#timer-dialog` (44px targets). One timeout per displayed second, aligned to the
+second boundary, runs only while a run is live. `#tools-live` (`aria-live="polite"`, outside
+every hidden container) announces the 5:00 and 0:00 crossings (`timerAnnouncement`) and each
+start, pause and reset. Visual state: `data-tone="live"` (orange), `"warn"` at or under 5:00
+(`--color-warn`), `"done"` at 0 (`--color-incorrect`). Every `[data-timer-root]` (pill and
+popover) is painted from the store by one function.
+
+**Flashcards.** The deck is the page's slim pool (`data-pool`, through `@lib/pool`'s cache),
+`buildDeck(pool, seed)` with a fresh seed per open. Front: the question; back: the correct
+option(s) and the explanation, fetched from `data-explanations` (or the pool's sibling
+`_explanations.json`) on the **first flip**; stems and explanations go through `reflowText`. The
+card is a `.d3-flip` (a real turn, an instant swap under reduced motion); the hidden face gets the
+`inert` **property** as a boolean (Preact sets the property, and `inert=""` is false). The card
+is focusable (`role="group"`, `aria-roledescription="flashcard"`), and **Space or Enter flips
+only while the card itself has focus**. Again / Got it unlock once the back has been shown and
+call `recordFlash` (`ip:flash:v1` only, never `ip:answers`). A progress count and meter, a tally,
+and a summary at the end (review the Again cards, or shuffle all). Focus goes to the card when
+the deck is ready and after each grade.
+
+**Calculator.** Six inputs (DAU M, requests per user per day, peak ×, payload KB, write %, QPS
+per server) → `estimate()` on every keystroke, formatted by `formatCompact` / `formatAmount`,
+each output with its formula. Presets fill all six (`aria-pressed` via `matchPreset`); the first,
+"Social feed", is the worked example (200M DAU, 12 req, 3×, 8 KB, 10%, 1270 QPS → 83.3k peak QPS,
+5.09 Gbps, 1,831 GB/day, 3,263 TB over 5 years, **66 servers**). The inputs persist for the
+page's lifetime. A debounced polite summary announces peak QPS, Gbps and servers.
+
+**Dialog rules.** All three are native modal `<dialog>`s (`showModal`: focus trap and inert
+background from the platform) on BaseLayout's `.tool-*` skin. Esc (the dialog's `cancel`), the
+close button and the backdrop close them, and focus returns to the opener (the focused element,
+or the visible menu button when a drawer tap left nothing focused). `astro:before-preparation`
+closes every one. Every target is at least 44px. Nothing binds a document-level key except the
+zen Escape above, and every document listener is bound once per window (`__ipTools`).
+
+### 15.8 Prose (Phase 1, Task 1.2)
+
+The `.prose` rules and the reveal UI block in `global.css`, restyled to mock C. The re-baselined
+numbers (18px, leading 1.7, the measured 66ch) and every re-baselined test are in §8.
+
+- **Text size.** `--prose-body` is declared only in global.css: `1.125rem` on `:root,
+  html[data-text-size="m"]`, `1.0625rem` on `s`, `1.25rem` on `l`. `.prose`, `.pd-panel` and
+  `.pd-cliff` read it, so the article and its end-of-topic blocks change size together. Task 1.6's
+  control sets the attribute (§15.7). A `--prose-body` declared on any wrapper would beat the
+  inherited value and silently disable the control, so `atlas-css.test.ts` bans it on `.atl`.
+- **Section badges.** `.prose` resets `prose-h2 prose-h3`; each H2 increments `prose-h2` and
+  **sets** `prose-h3` back to 0; each H3 increments `prose-h3`. The H2 badge is
+  `counter(prose-h2, decimal-leading-zero)` (`01`); the H3 badge is `01.1`. Both match the
+  palette's "This page" hints. An H3 before the first H2 gets no badge (it owns no section, the
+  `sectionOwners` rule). **`counter-set`, not a per-H2 `counter-reset`:** measured in Chromium
+  159, a reset on each H2 did not restart the H3 count for the H3s after it (a fixture printed
+  `2.3` for `2.1`). Heading ids and text are untouched. The chips are opaque (7% orange mixed into
+  `--color-surface`), so `--color-primary` on them is 4.75:1 (light) and 5.04:1 (dark). H2 is
+  22 → 26px / 650, H3 19 → 21px / 620, and the hover `#` hangs in the gutter left of the badge.
+- **Code blocks.** A panel on `--color-bg-2` (both themes; Shiki's own `#24292e` ground is
+  dropped), a hairline and an inset `--color-sheen`. `src/scripts/code-copy.ts` (included once,
+  by the study page) prepends `<span class="code-bar">` **inside** each `.prose pre.astro-code`:
+  the language from `data-language` (else a `language-*` class, else `text`) and a real
+  `<button data-code-copy>` (name "Copy code"). Inside, because a wrapper would stop `.prose > pre`
+  (the frozen bleed list) matching and would change reading.ts's root-level blocks, and a sibling
+  would have to copy the `max()` width. Shiki emits `white-space: pre-wrap`, so the bar never
+  scrolls sideways. Shiki's token rule is scoped to `.astro-code code span` so the bar keeps its
+  own colours. Copy: `navigator.clipboard.writeText`, else a temporary textarea and
+  `execCommand("copy")`, else the code is selected and the status says to press ⌘C / Ctrl+C.
+  The copied text is the `<code>`'s `textContent` (never the bar). The button reads "Copied" for
+  1.6s. One polite `role="status"` region, `#code-copy-status`, is created on the **first** copy,
+  so a page nobody copies from keeps §11.7's single live region. Each pre is marked
+  `data-code-bar` once enhanced; the click listener and the `astro:page-load` hook are bound once
+  per window (`__ipCodeCopy`). No key is bound. The button is 44px on a coarse pointer. Without
+  JS there is no bar and no dead button.
+- **Tables.** The `<table>` is its own scroll box (`display: block; overflow: auto;
+  max-height: min(36rem, 70vh)`), so a long table keeps its header row in view: `thead th` is
+  `position: sticky; top: 0` on the opaque `--color-surface-2`, as a 12px mono uppercase label
+  (`code` in a header keeps its case). `border-collapse: separate` (collapsed borders do not travel
+  with a sticky cell). The frame is drawn on the cells, not the box, because the inner table
+  shrinks to its content. Zebra rows stay, a row tints on hover where hover exists, and print
+  drops the max-height. Measured at 390px: a 853px table scrolls inside its 576px box with the
+  header fixed at its top.
+- **Think-prompt rows (§11) as the glowing hint panel.** Every panel box property (padding,
+  1px border, radius) sits on the shared `.prose .pd-row` rule; the states change only
+  border-colour, background and shadow. With JS off every row ships open, so the resting rule *is*
+  the open, glowing panel (an accent hairline, a top-left radial tint, a 4px halo and a soft
+  drop glow, all from `--pd-accent: var(--topic-accent, var(--color-primary))`).
+  `[data-pd="on"] … [data-pd-state="locked"]` is the quiet panel (hairline, surface, sheen):
+  ~95% of a page's rows are locked. The line is the panel's label: 12px mono, uppercase,
+  tracked. The armed label is the accent mixed 15% toward `--color-text`, which keeps it at
+  5.51:1 (light) and 6.19:1 (dark) even on the tint's strongest corner. **Unchanged:** every
+  selector, the 44px line, height parity (locked and armed lines both 44px, rows 50px, measured),
+  grow-downward-only (row top shift 0 on open), the single 150ms fade (no transition added),
+  and the no-JS contract.
+- **Mermaid.** `pre.mermaid` is a dot-grid panel (`--color-text` dots at 7% on a 16px grid,
+  over `--color-surface`, radius 14px), with the SVG centred. The corpus has no image figures.
+  Plated code and tables (`figure.atl-plate`) get the code and table treatment.
+
+**Until Task 1.3 rebuilds `/study`**, the study page's own `.atl.study-page …` prose rules still
+win on specificity and mask part of this. Most visibly, the atlas section folio
+(`counter-reset: atl-sec` on `.study-prose` and `counter-increment: atl-sec` on its H2s) replaces
+both of `.prose`'s counter properties, so the live page shows atlas's `Section 01` on H2s and
+`00.1` on H3s. Atlas also restyles `pre`, `th`/`td`, `.pd-line`, `.pd-row`'s top border,
+callouts and `pre.mermaid`. Those rules go with 1.3. The re-baseline itself (the 18px body and
+the 66ch measure) already applies on the live page, because the two atlas hooks that overrode it
+are gone.
+
+### 15.9 Practice (Phase 1, Task 1.5)
+
+`/practice/<d>/<s>` and `/practice/<d>` on C. `PracticeSession.tsx` changed only markup, its
+styles (`PS_CSS`, in the component, reading only global tokens) and three new optional props.
+**Untouched** (a diff of the hook and helper region against the previous file is empty): scoring,
+`selectionCorrect`, multi-select grading, sampling and option shuffling, SRS (`dueIds`), the
+missed filter, streaks and milestones, `recordAnswers`, the slim-pool fetch and the lazy
+`_explanations.json` fetch, the page preload, `client:idle`, and the scoped keys (`1`–`N`,
+arrows, Enter, Space) on the quiz wrapper's `onKeyDown`. No new key is bound anywhere.
+
+**Pages.** Both pass `crumbs` to BaseLayout (`Catalog / <Domain> / <Topic> / Practice`, or
+`Catalog / <Domain> / Practice`). The subtopic page also passes `topic`, so the rail marks
+Practice. Both put `SurfaceSwitch.astro` (Study | Practice links, `aria-current="page"` on the
+current one) in the `header-actions` slot, and a `variant="page"` twin in the page header for
+widths below 768px (spec §3). The header variant is icon-only from 768px to 1023px; measured, the
+header row stays 56px with no horizontal overflow at 320, 360, 390, 768, 800, 1024, 1100, 1280
+and 1440px. On the domain page, Study goes to `/domain/<d>`. Study (Task 1.3) can reuse
+`SurfaceSwitch` with `current="study"`. Below the island the subtopic page keeps the prev/next
+pager and the `DomainSidebar` disclosure. `DomainSidebar` now uses the one C accent; the
+per-domain accent map and its blue count badge are gone.
+
+**Props.** `sectionTitles?: Record<anchor, { n, title }>` (subtopic page): built at build time
+from `render(entry).headings`, with `sectionOwners` mapping each H3 to its H2. `n` is the H2's
+1-based heading index, the study badges' numbering. The map holds only the anchors that the
+topic's refs cite (`topicRefCounts`). `topicTitles?: Record<topic_slug, title>` (domain page):
+from the catalog. `backLabel?` (default `Back to topic`; the domain page passes `Back to domain`).
+
+**The card.** It is centred in a 46rem column. Above it sit the back link and the segmented
+session bar `ol.ps-segs`: one `li` per question, `data-s="ok|bad|cur"`, inside a
+`role="progressbar"` with `aria-valuetext="Question n of N"`. A session with more than 60
+questions (All missed / Due on a whole domain) collapses into one proportional ok / bad / rest
+bar. The polite `role="status"` reads `n answered · c correct`. The meta row has
+`Question n of N`, a difficulty badge (`data-d`: beginner `--color-correct`, intermediate
+`--color-warn`, advanced `--color-incorrect`, expert `--color-primary`) and the source chip:
+`From §nn · <section title>` from `sectionTitles`, `From <topic>` from `topicTitles`, and no chip
+when the ref is unknown. Options are 58px rows with a `span.ps-key` keycap (aria-hidden, never
+`<kbd>`). Their state is `data-state="picked|correct|wrong|dim"`. The mark column is always
+reserved, so the two flip faces wrap text at the same width. The foot shows `Press 1–N …`
+(`span.ps-kc` keycaps) and the question id (hidden below 720px). Three display-only stat tiles
+(Accuracy, Correct, In a row) sit under the card.
+
+**Answer, explanation, Next.** The §14 flips stay: the chosen option and every correct option
+turn over to `.d3-flip__back`, re-skinned in `PS_CSS` (`--color-correct-soft` /
+`--color-incorrect-soft` fills, a filled keycap, a check or x icon). Their 3D stays in
+`depth.css`. The hidden face is `inert` as a real boolean (`inert={!flips}`). The old `inert=""`
+was a falsy DOM property, so the face was never inert. The verdict and explanation slide in
+(`translateY(-10px)` and opacity, 340ms, transform and opacity only), and Next is the gradient
+button. **Focus moves to Next as soon as an answer locks.** A smooth `scrollIntoView({ block:
+"nearest" })` follows after the slide (instant under reduced motion). This also fixes focus
+being dropped to `<body>` when a multi question's Submit button unmounted. Under
+`prefers-reduced-motion: reduce` there is no card entrance, no slide and no flip rotation (an
+instant face swap), and no seg or header-line transition.
+
+**The header line.** `--hdr-progress` on `<html>` is `answered / total` during a session, `1`
+on the results screen, and removed (so 0, hidden) on the picker, on unmount and on
+`astro:before-preparation`.
+
+**Picker and results.** Difficulty pills have a tone dot and a mono count, and
+`aria-pressed="true"` turns them orange. Session presets are cards in a two-column grid at 640px
+and wider. **The Missed / Due counts are read after mount** (`pickerCounts`). Reading
+localStorage during render made the hydrating client disagree with the server HTML, and Preact
+does not patch attributes while it hydrates, so a preset the server rendered `disabled` stayed
+disabled even with misses on record. The results card (`ps-results-in`, the §14 entrance
+keyframe) shows a mono `score / total`, the pct, the trend, best and attempts, the session bar,
+and Review missed (or Retry) next to the back link. The by-subtopic breakdown uses
+`topicTitles` when present. The review list is `li.ps-rcard`. Milestone confetti uses C tokens.
+
+**Display text.** Stems and explanations go through `reflowText`, and options through
+`optionText` (§5 `reflow.ts`). `caching-and-cdn-052` and 25 other options are YAML mappings. Before
+this change, an `Objects are not valid as a child` error took the quiz down whenever one was
+drawn. The content should still be quoted at the source; this is flagged for the content effort.
+
+### 15.10 Study page (Phase 1, Task 1.3)
+
+`/study/<d>/<s>` on C. It replaces the atlas read (§13.5, now marked superseded). The page no
+longer includes `AtlasFoundation.astro` or wears `.atl`, and `StudyRoute.astro` is deleted.
+Every page rule names `.study-page`.
+
+| Piece | File | Ships |
+| --- | --- | --- |
+| Page, grid, article header, the end of the read | `src/pages/study/[domain]/[slug].astro` | HTML + its `<style is:global>` |
+| Route column / sheet | `src/components/RoutePanel.astro` | HTML + its own style block |
+| Outline + notes column / sheet | `src/components/OutlineRail.astro` | HTML + its own style block |
+| Behaviour | `src/scripts/study-shell.ts` (one `<script src>` on the page) | initial bundle, vanilla |
+
+**Layout.** `BaseLayout layout="app"` with `crumbs` (Catalog / Domain / Topic), `topic` (the rail
+marks Study) and `SurfaceSwitch current="study"` in `header-actions`, plus its `variant="page"`
+twin in the article header below 768px. The grid, in DOM order route | article | outline:
+
+| Width | Grid | Route | Outline |
+| --- | --- | --- | --- |
+| ≥1280px | `var(--route-w) minmax(0, 1fr) var(--outline-w)` | sticky column, `top: var(--hdr-h)`, `height: calc(100dvh - var(--hdr-h))`, its own scroll | sticky column, the same |
+| 1024–1279px | `var(--route-w) minmax(0, 1fr)` | sticky column | right sheet from the dock's **Outline** button |
+| <1024px | one column | left sheet from the dock's **Sections** button | bottom sheet from **Outline** |
+| zen | one column | hidden (`data-zen-hide`) | hidden (`data-zen-hide`) |
+
+The dock (`.sp-dock`, the two buttons) is sticky to the bottom of the article column, so it
+never covers the footer, and is hidden at ≥1280px, in zen and under `scripting: none`. With
+scripting off below 1024px the route renders inline above the article. The sheets are two empty
+native modal `<dialog data-sp-sheet="route|outline">` elements inside `.study-page`.
+`study-shell.ts` **moves** the panel's inner node (`[data-sp-route-in]`, `[data-sp-outline-in]`)
+into the dialog on open and back on `close`, so every row, input and textarea exists once. Esc,
+the backdrop and the close button close a sheet. A heading link inside a sheet closes it first,
+then sets `location.hash`. A sheet closes when the viewport grows past its breakpoint and on
+`astro:before-preparation`. A route-panel skip link ("Skip to the article") jumps over the rows.
+
+**The article column** is `.sp-main` (`container-type: inline-size`). Its `.sp-doc` is centred,
+`max-width: calc(var(--measure) + 3rem)`, with `font-size: var(--prose-body)`, so its `ch` is
+the prose's own. The header, the article and the end blocks share one left edge, and the
+text-size control moves all of them. **Measured at 1440px** on the scalability topic, with
+§8's method (every visible `.prose p`, a `Range` per character, lines grouped by vertical centre,
+the ragged last lines included): the prose is still 749px, and the median line is still
+**77** characters over 1,236 lines (p90 87). Dropping each paragraph's last line gives 83. At
+1024px the column is 680px and the prose 632px. **The reading rhythm** is unchanged: at ≥1024px
+`.study-prose` leading 1.68 and a 1.35em block gap. The gap rule is now
+`:where(.study-page) .study-prose > * + *`, because the atlas rule's (0,3,0) weight had pulled
+every H2's 2.75em opening down to 1.35em. **The right-only bleed** stays (global.css's
+`--measure-wide` floor and 4rem `--prose-bleed`). With no right-pinned TOC to stop it, the cap is
+`max-width: min(calc(100% + var(--prose-bleed)), calc(50% + 50cqi - 1rem))`: the bleed, or 1rem
+short of the column edge, whichever comes first. Bare `pre`/`table`, `figure.atl-plate` (GRAFT 2,
+its own rule, restated from the foundation) and a bare `pre.mermaid` all use it. Measured: at
+1440px a table ends at 1172px against the column's 1188px, and at 1024px at 1008 against 1024.
+The plate figure takes the code panel's radius and carries the mono `Plate 01` caption.
+depth.css's study recipes follow the page out of `.atl`: `.study-page .prose >
+figure.atl-plate`, `.study-page .prose blockquote.callout` and `.study-page .sp-onward`, and
+the dead `.toc-aside` rule is gone.
+
+**Article header.** Chips: `Section nn / N` (live), `~N min read` (`readingMinutes`),
+`N questions`, and `n/R ready`. Then the H1, the domain and `Topic nn of NN`, the gradient
+**Practice this topic** (`#st-route-practice`, `--grad-primary` + `--color-on-grad`), and
+`Jump anywhere` with a `.kc` span (`data-palette-open`; no `aria-keyshortcuts`; the keycap is
+hidden below 768px).
+
+**Route panel.** `ROUTE · N sections · Q Qs`, the readiness meter `n of R ready` (R = sections
+that have a quick check, i.e. at least 1 question, so 100% is reachable; n = their `ready`
+marks), a filter (matches the build-time `data-sp-match`, `"<nn> <title>"` lowercased), the
+**All / Review / Saved** views (`aria-pressed` buttons; Review = sections rated `shaky` or
+`review`), and one row per H2. A row is a link (glyph, mono number, 2-line title, count, ticks)
+plus a separate star button (`aria-pressed`, `toggleSaved`). The count column uses /topic's gate,
+`manifest.exact && manifest.counted === questionCount`. When the gate is shut, the column is
+dropped (`rt-list--noq`), so a stale anchor can never print a false "0". The current row has
+`aria-current="location"` and one tick per H3 of its section, `is-on` as you pass each one.
+**Status glyphs (spec §5):** `Interview ready` / `Shaky` / `Needs review` from
+`ip:confidence:v1`, `Read` from `ip:read:v1`, and otherwise `Not marked`. Before a store is
+read, a row's status is empty (`data-status="unknown"`) and readiness is an em dash. A legend
+names all five. Every attribute-hidden element has a `[hidden]` companion rule (§13.3 failure
+mode 1).
+
+**Outline rail.** **Outline | Notes** (`aria-pressed` buttons). Outline: the current section's
+label, its H3s (server-rendered per section and shown by `data-sp-ol`, numbered `nn.k` like the
+badges), a glowing marker on the H3 being read, the scroll bar with `% read · N min left`, the
+**Section nn drill** card, and an always-present **Practice whole topic**. The drill card shows
+`min(data-qc-count, 3)` questions (`QC_SERVED_MAX`, asserted equal to `QC_MAX`). It is hidden
+when the section has no `.qc`. Its button scrolls to that `.qc` and clicks `.qc__open` if it is
+not expanded (§15.6). Notes: `readNote` / `writeNote` debounced 500ms, flushed on
+`astro:before-swap`, `pagehide` and a hidden tab, and refreshed by a cross-tab `storage` event
+when not focused. **Copy** uses `navigator.clipboard`, and otherwise selects the text and says
+how to copy. **Export .md** downloads `<slug>-notes.md` (`# <title> · notes`, then the text)
+from a Blob URL, through a detached anchor whose click is kept from ClientRouter. Both buttons
+are disabled while the note is empty. Announcements go to BaseLayout's `#tools-live`, so the
+page keeps §11.7's single reveal live region.
+
+**study-shell.ts.** Document and window listeners are bound once per window
+(`__ipStudyShell`). Page state is rebuilt on every `astro:page-load` from `.study-page[data-topic]`,
+its `data-sp-*` attributes (`data-sp-slug`, `data-sp-title`, `data-sp-minutes`, `data-sp-row`,
+`data-sp-ol`, `data-sp-ol-n`, `data-sp-ol-title`, `data-sp-h3`, `data-sp-rateable`) and the
+stores. It is never read back from rendered text. The scroll-spy is rAF-throttled on `scroll`.
+The current H2 is the last one whose top is within `header + 96px`, or the last one at the
+page bottom, and the current H3 is found the same way. It reads rects and needs no observer.
+`--hdr-progress` (unitless 0–1) is set on `<html>` from the prose's scroll position and removed
+on `astro:before-swap`. The route repaints on `ip:confidence` (the quick-check footer), on
+`ip:read` (a new event the reading tracker now dispatches after `addSections(READ_KEY, …)`), on a
+cross-tab `storage` event and on every section change. The route list keeps the current row in
+its own scroll box and never scrolls the page. **No key is bound** (the sheets' Esc is the
+dialog's). The only element it creates is the export anchor. It never imports `@lib/progress`.
+
+**Kept as they were:** the reading tracker (`ip:read:v1`, its selectors, the `.study-page[data-pd-topic]`
+hook and `.study-prose`, with the last section's tail now `.sp-outro`), the §11 reveal UI (the
+inline `PD_FLAG_SCRIPT`, the rows, OpenQuestions, Cliffhanger, the payoff seam and its onward
+card, the one live region), the `code-copy.ts` and `quickcheck-loader.ts` includes, the
+`data-topic` / `data-pool` / `data-explanations` / `data-pd-topic` attributes on the outermost
+wrapper, heading ids, `readingMinutes`, the practice links, and the prev/next pager with one
+`st-route-next`. **Dropped on purpose:** `--topic-accent` (one orange, spec §2.3) and the atlas
+`Section NN` folio counters (`counter-reset` / `counter-increment: atl-sec`, the H2 `::before`),
+so global.css's `01` / `01.1` badges (§15.8) render unopposed. §15.8's closing note about the
+masking atlas rules is therefore history. The `--atl-*` foundation itself stays for `/domain`
+and `/topic` until Phase 2.
+
+**Re-baselined tests (markup pins only):** `study-surface.test.ts` is rewritten around the C
+markup, with its seven groups of invariants re-asserted. `atlas-css.test.ts` "the reading
+contract is still intact": the flush-right pin assertion is now an absence check, plus the
+column cap. `contract.test.ts` "the study page's header offset": the page declares no
+`--st-header-h` and the two panels stick at `top: var(--hdr-h)`. Its "frozen reading contract's
+figures" check drops the pin, and keeps 1.68 and 1.35em.

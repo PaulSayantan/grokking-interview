@@ -38,10 +38,12 @@ const globalRaw = readFileSync(
 );
 
 /**
- * The three surfaces that wear `.atl`. Read whole (markup, style block AND
+ * The surfaces that wear (or wore) `.atl`. Read whole (markup, style block AND
  * script blocks), because the withdrawal checks in §5 have to prove the absence
  * of a printed keycap, of a key binding and of an `aria-keyshortcuts` claim —
  * and those three used to live in three different halves of the same file.
+ * `/study` left `.atl` in Phase 1 (Task 1.3, the Command read) and stays listed:
+ * the GRAFT 3 withdrawal still binds it.
  */
 const consumers: Record<string, string> = Object.fromEntries(
   [
@@ -235,10 +237,11 @@ describe("adding the `atl` class is visually inert", () => {
   });
 
   it("declares no reading-contract token, so nothing is narrowed by accident", () => {
-    // --measure / --measure-wide / --prose-bleed stay owned by global.css and
-    // the study page's own >=1024px block. Re-declaring one here would make the
-    // outcome depend on emit order.
-    for (const frozen of ["--measure", "--measure-wide", "--prose-bleed"]) {
+    // --measure / --measure-wide / --prose-bleed / --prose-body are owned by
+    // global.css. Re-declaring one here would make the outcome depend on emit
+    // order — and a `--prose-body` on `.atl` would beat the inherited
+    // `html[data-text-size]` value and silently disable the text-size control.
+    for (const frozen of ["--measure", "--measure-wide", "--prose-bleed", "--prose-body"]) {
       expect(
         cssNoFrames,
         `${frozen} must not be re-declared in the foundation`,
@@ -247,7 +250,9 @@ describe("adding the `atl` class is visually inert", () => {
   });
 
   it("the reading contract is still intact where it actually lives", () => {
-    expect(globalRaw).toMatch(/--measure:\s*68ch/);
+    // Phase 1 re-baseline (Task 1.2): 68ch -> 66ch, MEASURED to a 75-80 character
+    // median line at the 18px body (CONTRACT.md §8).
+    expect(globalRaw).toMatch(/--measure:\s*66ch/);
     expect(globalRaw).toMatch(/--measure-wide:\s*80ch/);
     expect(globalRaw).toMatch(/--prose-bleed:\s*4rem/);
     const page = readFileSync(
@@ -256,48 +261,44 @@ describe("adding the `atl` class is visually inert", () => {
       ),
       "utf8",
     );
-    // 79ch, not the earlier 104ch: the line is now CAPPED so it stops growing
-    // with the monitor (measured 118 chars at 1920px before this). 79ch = 987px
-    // at the 19.8px body = ~95 chars, the same line a 1440px reader already got.
-    expect(page).toMatch(/--measure:\s*79ch/);
+    // Phase 1 re-baseline: the page no longer overrides the measure (it was 79ch
+    // at >=1024px, capping a 19.8px body). One declaration, in global.css, so
+    // the measured value is the value every width reads.
+    expect(page.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/--measure\s*:/);
     expect(page).toMatch(/line-height:\s*1\.68/);
     expect(page).toMatch(/margin-top:\s*1\.35em/);
-    // The TOC stays pinned flush to the viewport's right edge.
-    expect(page).toMatch(
+    // Re-baselined (Phase 1, Task 1.3). This used to assert the TOC's flush-right
+    // pin, `margin-right: calc(1rem - (100vw - 100%) / 2)`. Direction C moved the
+    // route to the left and the outline into the grid (spec §1's override of
+    // §13.2), so the pin is gone, and the right-only bleed is capped by the
+    // article column instead.
+    expect(page.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(
       /margin-right:\s*calc\(1rem - \(100vw - 100%\) \/ 2\)/,
+    );
+    expect(page).toMatch(
+      /max-width:\s*min\(calc\(100% \+ var\(--prose-bleed\)\), calc\(50% \+ 50cqi - 1rem\)\)/,
     );
   });
 });
 
-// --- 3. GRAFT 1: the raised prose body -----------------------------------
+// --- 3. GRAFT 1: retired by the Phase 1 prose re-baseline --------------
 
-describe("GRAFT 1 — a bigger prose body, delivered through the existing hook", () => {
-  it("raises the size via --prose-body and never narrows the measure", () => {
-    expect(darkBlock).toMatch(/--atl-prose-body:\s*clamp\(/);
-    expect(darkBlock).toMatch(/--prose-body:\s*var\(--atl-prose-body\)/);
-    // global.css's `.prose` reads that token as its fallback hook, so no
-    // font-size rule is needed and the OpenQuestions panel — which reads the
-    // same token — stays in step with the article.
+describe("GRAFT 1 (retired) — the prose body belongs to global.css", () => {
+  it("the foundation no longer raises the body; global.css owns --prose-body", () => {
+    // Re-baselined (Task 1.2). GRAFT 1 declared `--atl-prose-body: clamp(…)`
+    // (17.2 -> 19.8px) and `--prose-body: var(--atl-prose-body)` on `.atl`.
+    // The body is now 18px from global.css, 17 / 18 / 20px by
+    // `html[data-text-size]`, and `.atl` must not re-declare it.
+    expect(darkBlock).not.toMatch(/--atl-prose-body\s*:/);
+    expect(darkBlock).not.toMatch(/(^|[;{\s])--prose-body\s*:/);
+    expect(globalRaw).toMatch(/--prose-body:\s*1\.125rem/);
+    // global.css's `.prose` and the OpenQuestions panel still read the one token.
     expect(globalRaw).toMatch(/font-size:\s*var\(--prose-body,/);
   });
 
-  it("the raised cap lands chars-per-line in the 100-105 band at 1440px", () => {
-    // MEASURED in headless Chromium against this worktree: at a 1440px viewport
-    // the study article column is 984px and Inter's average advance in the prose
-    // is 0.4818em, so 984 / (0.4818 * size) is the character count. 17.6px gave
-    // 116; the cap below is the size that gives 103 in the SAME column.
-    const m = darkBlock.match(
-      /--atl-prose-body:\s*clamp\([^,]+,[^,]+,\s*([\d.]+)rem\s*\)/,
-    );
-    expect(m, "--atl-prose-body must cap at a rem value").toBeTruthy();
-    const capPx = parseFloat(m![1]) * 16;
-    const cpl = 984 / (0.4818 * capPx);
-    expect(cpl).toBeGreaterThanOrEqual(100);
-    expect(cpl).toBeLessThanOrEqual(105);
-  });
-
   it("never reduces leading to pay for the size", () => {
-    expect(globalRaw).toMatch(/line-height:\s*1\.63/);
+    // Phase 1 re-baseline: the body leading is 1.7 (spec §2.2; was 1.63).
+    expect(globalRaw).toMatch(/line-height:\s*1\.7\b/);
     // Nothing in the foundation touches `.prose` leading at all.
     for (const r of rules(cssNoFrames)) {
       if (!/\.prose\b/.test(r.selector)) continue;
