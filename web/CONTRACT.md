@@ -424,6 +424,18 @@ hand-rolled `.prose` ruleset. Do not rename tokens/classes below.
 - **Gitignored (generated, never commit):** `src/content/concepts/`, `public/questions/`,
   `src/data/catalog.json`, plus `node_modules/`, `dist/`, `.astro/`. CI/deploy regenerates them
   via the `build` script.
+- **`patches/astro+5.18.2.patch` is load-bearing, never delete it.** It fixes a confirmed
+  upstream race condition (withastro/astro#15453, fixed upstream by #15454 but not yet in any
+  published 5.x release as of 5.18.2) in `MutableDataStore.writeToDisk()`: concurrent
+  `store.set()` calls while markdown renders could silently drop a content-collection entry
+  from the data store even though `catalog.json` still lists the route, crashing the build with
+  `[study] No "concepts" entry for "<domain>/<slug>"...`. The fix adds a write-in-progress queue
+  identical to the upstream patch. Applied automatically by `postinstall: "patch-package"` after
+  every `npm ci`/`npm install` — if `npm run build` ever throws that exact error again, check
+  first whether `npm install` actually ran (and thus `postinstall` fired) before assuming the
+  patch failed. Remove this patch only after upgrading to an Astro release that already contains
+  PR #15454's fix (check the installed `node_modules/astro/dist/content/mutable-data-store.js`
+  for a `#writeInProgress` field before assuming a bump supersedes it).
 
 ## 10. Route map — pages feature agents must implement
 
