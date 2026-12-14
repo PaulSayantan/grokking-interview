@@ -25,6 +25,14 @@ stated otherwise.
   - `remark-gfm` — GFM tables in `concepts.md` comparison sections.
   - `remark-mermaid` (`plugins/rehype-mermaid.mjs` — misnamed, it is a **remark** plugin) —
     rewrites ` ```mermaid ` fences to `<pre class="mermaid">` **before** Shiki sees them.
+  - `remark-katex` (`plugins/remark-katex.mjs`) — renders math to KaTeX HTML at **build time**
+    (no client JS), before Shiki. Syntax is GitHub's: a ` ```math ` fence for display math and
+    `` $`...`$ `` for inline math. Bare `$...$` is deliberately unsupported because ~136 prose
+    lines use `$` for money. A TeX error fails the build with the file path. Styles come from
+    `katex/dist/katex.min.css` (imported in BaseLayout, fonts self-hosted, CSP-clean); the
+    `.math-display` scroll rule lives in the study page's own block, not in frozen global.css.
+    `katex-math.test.ts` tests the transform. **Fourth approved addition** — signed off by the
+    owner on 2026-12-14.
   - `rehype-slug` — GitHub-slugger-compatible heading ids (matches `ref` anchors).
   - `rehype-autolink-headings` (`behavior: "wrap"`, class `heading-anchor`) — anchor affordance.
   - `rehype-callouts` — the four `> [!TYPE]` callout boxes.
@@ -60,6 +68,7 @@ web/
     sync-content.mjs       reads ../topics -> generates all data (§3)
   plugins/                 markdown pipeline plugins, registered in astro.config.mjs (§1)
     rehype-mermaid.mjs  rehype-callouts.mjs  rehype-lede.mjs  rehype-prompts.mjs
+    remark-katex.mjs       build-time KaTeX math (§1)
     rehype-plates.mjs      GRAFT 2 — the numbered plates (§13.1, §13.5)
   src/
     content.config.ts      'concepts' collection definition (§6)

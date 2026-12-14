@@ -7,6 +7,7 @@ import rehypeAutolinkHeadings from "rehype-autolink-headings";
 import remarkGfm from "remark-gfm";
 import rehypeCallouts from "./plugins/rehype-callouts.mjs";
 import remarkMermaid from "./plugins/rehype-mermaid.mjs";
+import remarkKatex from "./plugins/remark-katex.mjs";
 import rehypeLede from "./plugins/rehype-lede.mjs";
 import rehypePrompts from "./plugins/rehype-prompts.mjs";
 import rehypePlates from "./plugins/rehype-plates.mjs";
@@ -32,7 +33,9 @@ export default defineConfig({
     // remark-gfm explicitly so the pipeline is unambiguous and portable.
     // remarkMermaid rewrites ```mermaid code nodes into raw <pre class="mermaid">
     // HTML BEFORE Shiki runs, so Shiki never tries to highlight the graph source.
-    remarkPlugins: [remarkGfm, remarkMermaid],
+    // remarkKatex renders ```math fences and $`...`$ inline math to KaTeX HTML at
+    // build time, also before Shiki (see plugins/remark-katex.mjs for the syntax).
+    remarkPlugins: [remarkGfm, remarkMermaid, remarkKatex],
     // rehype-slug generates github-slugger-compatible ids on headings so that
     // `concepts.md#some-heading` refs line up with in-page anchors.
     // rehype-autolink-headings wraps each heading in an anchor affordance.
