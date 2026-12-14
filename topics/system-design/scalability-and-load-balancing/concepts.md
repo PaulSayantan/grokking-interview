@@ -128,17 +128,31 @@ Once any node can serve a request, a load balancer can choose which healthy node
 
 ## Load balancer fundamentals, L4 versus L7
 
-A client opens a TLS connection to `api.example.com`, and a fleet of proxies must send it to one app instance. A **load balancer** accepts or forwards traffic and spreads it across healthy backends. Its network layer determines which facts it can inspect and which routing choices it can make.
+The user whose requests can reach app node A or B now opens a TLS connection to `api.example.com`. The connection reaches one public endpoint, so something must choose a healthy backend instead of sending every connection to one node. That traffic distributor is a **load balancer**: it accepts or forwards traffic and spreads it across healthy backends. Its network layer determines which facts it can inspect and which routing choices it can make.
 
-An **L4 load balancer** routes at the transport layer. It sees source and destination IP addresses, ports, and the TCP or UDP protocol. It can preserve end-to-end TLS by forwarding encrypted bytes without reading the application payload.
+The TLS bytes are still encrypted when that connection arrives. A fast dispatcher can place the connection using only source and destination IP addresses, ports, and the TCP or UDP protocol, without reading the application payload. An **L4 load balancer** is that transport-layer dispatcher. It can preserve end-to-end TLS by forwarding encrypted bytes.
 
-L4 forwarding commonly uses NAT or direct server return. In NAT mode, the balancer rewrites packet addresses and stays on the request and response path. In **direct server return (DSR)**, the balancer directs the request to a backend, but the backend sends the response directly to the client. Avoiding the response path reduces work at the balancer.
+The first packet still names the balancer's virtual address rather than the chosen backend. One forwarding mode rewrites packet addresses so the request reaches that backend, then keeps the balancer on the return path to reverse the rewrite. **Network address translation (NAT)** is this address-rewriting mode. In NAT mode, the balancer stays on the request and response path.
 
-Independent L4 balancers need stable flow placement. **Maglev** first records a selected backend in a local connection-tracking table on each balancer. The balancers do not share those per-flow entries. If a packet for the flow reaches another balancer, a deterministic lookup table provides the fallback choice. Every balancer builds the same table from the same backend set. A membership change rebuilds the table and changes some entries. Maglev accepts some flow disruption to keep load even.
+Now picture a small request that produces a large response. With NAT, every response byte crosses the balancer even though the backend already knows the client address. Another mode sends the request through the balancer but lets the backend reply to the client without that return hop. **Direct server return (DSR)** is this one-way forwarding path. Avoiding the response path reduces work at the balancer.
 
-An **L7 load balancer** terminates the client connection and understands an application protocol such as HTTP or gRPC. It can route by host, path, method, header, cookie, or traffic weight. It can also retry requests, enforce timeouts, buffer bodies, compress responses, and apply rate limits.
+One connection can cross two independent L4 balancers. Its first packet reaches balancer A, which chooses a backend and records that choice locally. A later packet reaches balancer B, whose local table has no entry for the flow. A fresh choice can send that connection's packets to a different backend. The fallback must return the same backend without sharing flow records. **Maglev** is a flow-placement scheme that combines local connection tracking with a common deterministic lookup table. Maglev first records a selected backend in a local connection-tracking table on each balancer, and the balancers do not share those per-flow entries. If a packet for the flow reaches another balancer, the deterministic lookup table provides the fallback choice. Every balancer builds the same table from the same backend set. A membership change rebuilds the table and changes some entries. Maglev accepts some flow disruption to keep load even.
 
-TLS termination lets an L7 proxy inspect HTTP and apply a web application firewall. That proxy becomes the point where plaintext exists, which gives attackers a richer target than an encrypted pass-through path. The proxy can encrypt a separate backend connection. A client certificate used for mutual TLS proves the client's identity during the original TLS handshake. The backend receives a different connection after proxy termination. It can trust the client identity only when the proxy verifies the certificate and forwards that identity through an authenticated channel.
+Suppose `/checkout` must reach one fleet while `/images` reaches another, although both use `api.example.com`. IP addresses and ports cannot distinguish those requests. A proxy must terminate the client connection, understand HTTP or gRPC, and inspect each request before choosing a destination. An **L7 load balancer** is this application-protocol proxy. It can route by host, path, method, header, cookie, or traffic weight. It can also retry requests, enforce timeouts, buffer bodies, compress responses, and apply rate limits.
+
+The `/checkout` path remains hidden inside encrypted TLS bytes until the proxy decrypts the client connection. Decrypting there makes HTTP inspection and a web application firewall possible. **TLS termination** is the point where the proxy ends that encrypted client session. The proxy becomes the point where plaintext exists, which gives attackers a richer target than an encrypted pass-through path. It can encrypt a separate backend connection.
+
+A client certificate proves a bank client's identity during the original TLS handshake. TLS termination then ends that original session at the proxy, so the backend receives a different connection and cannot see that original proof. The backend can trust that identity only when the proxy verifies the certificate and carries it forward through an authenticated channel. **Mutual TLS (mTLS)** is a handshake in which the client certificate proves the client's identity.
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Proxy
+    participant Backend
+    Client->>Proxy: prove the client identity
+    Note over Proxy: end the original session
+    Proxy->>Backend: carry the verified identity
+```
 
 | Property | L4 load balancer | L7 load balancer |
 | --- | --- | --- |
@@ -214,17 +228,26 @@ Algorithms place traffic only among backends that the balancer marks as usable. 
 
 ## Health checks and failover
 
-A process can accept TCP connections while every application request returns `500`. A **health check** supplies evidence that a backend should remain in the routing pool. The evidence can come from probes or from real requests.
+One process can accept TCP connections while every application request it serves returns `500`. The balancer needs evidence about whether a backend should stay in the routing pool. A **health check** supplies that evidence, from probes or from real requests.
 
-An active check sends a probe such as `GET /healthz`. Operators configure an interval, timeout, unhealthy threshold, and healthy threshold. A common interval may fall between 5 and 30 seconds, but the correct value follows the service's detection target and false-positive tolerance. Several failed probes remove a target; several successful probes restore it.
+Suppose no users are reaching a new backend yet. Production traffic cannot reveal that its handler returns `500`, so the balancer must create a small request and judge the response. This is active checking. An active check sends a probe such as `GET /healthz`. Operators configure an interval, timeout, unhealthy threshold, and healthy threshold. A common interval may fall between 5 and 30 seconds, but the correct value follows the service's detection target and false-positive tolerance. The unhealthy threshold removes a target after repeated failures; the healthy threshold restores it after repeated successes.
 
-Passive checking, also called outlier detection, observes production traffic. Repeated timeouts or `5xx` responses can eject one backend for a limited period. Envoy supports this pattern. It reacts to failures that a synthetic probe might miss, though it needs enough real traffic to form a useful signal.
+Now suppose `GET /healthz` stays fast while real checkout requests time out on one backend. Synthetic probes miss the failure, but the requests already passing through the balancer expose it. Observing those requests is passive checking, also called outlier detection. Repeated timeouts or `5xx` responses can eject one backend for a limited period. Envoy supports this pattern. It reacts to failures that a synthetic probe might miss, though it needs enough real traffic to form a useful signal.
 
-A shallow membership check tests the local process and its ability to serve a minimal response. A deep check also calls a database or another shared dependency. Deep checks can detect dependency failure, but they can turn one database problem into fleet-wide ejection. Every app instance fails the same deep check, leaving the balancer with zero targets.
+A probe that calls the database can answer a useful question about the full request path. During one database outage, however, every app instance fails that same probe and the balancer ejects the whole fleet. A deep check calls a database or another shared dependency. Deep checks can detect dependency failure, but they can turn one database problem into fleet-wide ejection.
 
-Keep the load-balancer membership check shallow and local. Observe deep dependencies separately, then return degraded or cached responses when possible. Some systems fail open by retaining targets when every check fails. This safety valve preserves a chance of partial service during a correlated check failure.
+The membership decision still needs a local signal that distinguishes one broken process from a shared outage. A shallow membership check tests the local process and its ability to serve a minimal response. Keep the load-balancer membership check shallow and local. Observe deep dependencies separately, then return degraded or cached responses when possible.
 
-Failover moves traffic after removal. A fleet balancer can stop using one node within seconds. A multi-AZ target group can send traffic to another zone. Regional failover through DNS or GSLB takes longer because cached DNS answers can remain in use. Detection and DNS publication may take tens of seconds. Some clients keep an old answer longer, so complete traffic movement may take minutes.
+If a correlated check failure leaves the balancer with zero targets, the service is down even if some instances could still serve partial responses. Retaining targets in that all-failed state is fail-open behavior. Some systems use this safety valve to preserve a chance of partial service during a correlated check failure.
+
+A target can be marked unhealthy and removed from the pool, yet some clients keep sending it traffic because they cached an old answer. Moving traffic away after removal is failover. A fleet balancer can stop using one node within seconds. A multi-AZ target group can send traffic to another zone. Regional failover through DNS or GSLB takes longer because cached DNS answers can remain in use.
+
+```mermaid
+flowchart LR
+    Detect["detect and remove the failed target (tens of seconds)"] --> Publish["publish the replacement route (tens of seconds)"] --> Expire["wait out cached answers (up to minutes)"]
+```
+
+Some clients hold an old DNS answer well past its advertised TTL, which is why this last step sets the real failover time.
 
 Aggressive thresholds shorten detection time but can eject healthy nodes during brief packet loss or pauses. Conservative thresholds reduce flapping but expose users to a failed node longer. Probe traffic also consumes resources, especially when a deep endpoint queries the database.
 
@@ -328,21 +351,52 @@ Autoscaling the app tier can overload one shared database. A maximum fleet size,
 
 ## Backpressure and load shedding
 
-A fleet safely serves 2,000 requests per second, then a flash sale raises arrivals to 6,000 RPS. Assume new instances need 90 seconds to boot. The extra 4,000 requests per second create about 360,000 waiting requests during that window if nothing rejects or drains them. The backlog keeps growing while arrivals remain above service capacity.
+Consider a fleet that safely serves 2,000 requests per second before a flash sale raises arrivals to 6,000 RPS. Assume new instances need 90 seconds to boot, so auto-scaling cannot add capacity during that window. The extra 4,000 requests per second create about 360,000 waiting requests in those 90 seconds if nothing rejects or drains them. The backlog keeps growing while arrivals remain above service capacity.
 
-When arrivals exceed service rate, the queue grows. Little's Law gives the size of the work already inside the system. At 2,000 RPS and 50 ms, `L = 2,000 × 0.05 = 100` requests are in flight. At 6,000 RPS with the same service time, the fleet would need 300 in-flight slots. Longer waits pass client timeouts, so clients retry. Servers may finish work after the client has stopped waiting. Retries add arrivals without adding useful completed responses. The service can collapse into completing almost no useful work while every machine remains busy.
+When arrivals exceed service rate, the queue grows. Little's Law gives the size of the work already inside the system. At 2,000 RPS and 50 ms, `L = 2,000 × 0.05 = 100` requests are in flight. At 6,000 RPS with the same service time, the fleet would need 300 in-flight slots. The overload then feeds itself through a timeout and retry loop:
 
-**Load shedding** rejects selected work before overload consumes the fleet. Edge admission control can return `429 Too Many Requests` once accepted demand reaches safe capacity. Prioritized shedding rejects anonymous or background work before paid or interactive work. It also rejects retries before first attempts when the system can identify them. Dropping 10% of low-value demand may preserve fast service for the remaining 90%. Shedding matters when capacity cannot start fast enough or when an overloaded downstream belongs to another team.
+```mermaid
+flowchart LR
+    Grow["queue grows<br/>arrivals exceed service rate"]
+    Retry["clients give up and retry<br/>waits pass client timeouts"]
+    Waste["wasted completions<br/>servers finish work nobody awaits"]
+    Grow --> Retry
+    Retry --> Waste
+    Retry -->|"retries add arrivals"| Grow
+```
 
-A **token bucket** adds tokens at a fixed rate and lets each accepted request spend one. Saved tokens permit a bounded burst.
+Retries add arrivals without adding useful completed responses. The service can collapse into completing almost no useful work while every machine remains busy.
 
-A **leaky bucket** releases work at a steady rate. The steady release smooths bursts but can add queueing delay.
+The fleet survives by refusing selected requests before they consume its remaining capacity. **Load shedding** is this deliberate rejection of work before overload consumes the fleet. Shedding matters when capacity cannot start fast enough or when an overloaded downstream belongs to another team.
 
-**Backpressure** sends an upstream signal that the consumer cannot accept more work. A bounded queue rejects or pauses producers when full. TCP flow control reduces how much unacknowledged data a sender may place on a connection. A credit-based protocol grants a producer a fixed number of items or bytes before it must wait for more credit.
+If all 6,000 RPS enter the fleet, the 2,000 RPS of useful work is buried under waiting requests. A gate at the edge can stop accepting more work once accepted demand reaches safe capacity and return `429 Too Many Requests` for the excess. We call this capacity gate before the serving fleet **edge admission control**.
 
-A queue can smooth a short write spike into the database's sustainable drain rate. The queue must have a bound. An unbounded queue moves overload into memory or storage and lets waiting time grow without limit.
+Suppose anonymous refreshes, background jobs, paid requests, and interactive requests all arrive together. Rejecting them indiscriminately can discard high-value work while low-value work occupies the fleet. Classifying requests lets the service reject anonymous or background work before paid or interactive work, an order known as **prioritized shedding**. It also rejects retries before first attempts when the system can identify them. Dropping 10% of low-value demand may preserve fast service for the remaining 90%.
 
-A circuit breaker stops calls to a slow or failing dependency for a cooldown period. In its open state, callers fail fast or use a fallback. A half-open state admits a few probes before normal traffic resumes. Fast failure releases thread and connection slots. This keeps the wait time `W` from filling the system with more in-flight work under Little's Law. A sensitive or stuck breaker can still deny a recovered dependency.
+A client may send a short burst even though its long-term request rate is safe. A strict limiter that allows exactly 100 requests every second (illustrative numbers) would reject the 150th request of that safe burst. A limit that stores unused permission can admit the burst while still enforcing a fixed refill rate. A **token bucket** adds tokens at a fixed rate and lets each accepted request spend one. Saved tokens permit a bounded burst.
+
+A burst may still reach a downstream faster than that downstream can work. Holding the burst and releasing its requests at one steady rate smooths the arrival pattern; a **leaky bucket** works this way. The steady release smooths bursts but can add queueing delay.
+
+Now picture a producer continuing to send work after a consumer has filled every available slot. The consumer needs to tell the producer to slow down or stop instead of silently accumulating more work. That upstream signal, saying the consumer cannot accept more work, is **backpressure**.
+
+A queue can smooth a short write spike into the database's sustainable drain rate, but the queue must have a bound. A queue with no limit moves overload into memory or storage and lets waiting time grow without limit. Capping the queue forces producers to pause or receive a rejection when it fills. This finite waiting area is a **bounded queue**.
+
+On one connection, a fast sender can place data faster than a slow receiver can acknowledge it. **TCP flow control** limits the amount of unacknowledged data, which forces the sender to wait for the receiver.
+
+A message producer can likewise outrun a consumer when it keeps publishing without permission. In a **credit-based protocol**, the consumer grants a fixed allowance of items or bytes, and the producer waits when that allowance is spent.
+
+A slow or failing dependency creates another overload path. Callers wait, thread and connection slots fill, and new calls add pressure to the same dependency. Temporarily stopping those calls releases the occupied slots and gives the dependency a cooldown period. A **circuit breaker** is a fail-fast guard around a dependency that does this.
+
+```mermaid
+flowchart LR
+    Stop["stop adding pressure<br/>open state: fail fast or use a fallback"]
+    Test["test recovery<br/>half-open state: admit a few probes"]
+    Restore["restore normal traffic<br/>normal calls resume"]
+    Stop -->|"cooldown period ends"| Test
+    Test -->|"probes succeed"| Restore
+```
+
+In the stop adding pressure phase, fast failure releases thread and connection slots. This keeps the wait time `W` from filling the system with more in-flight work under Little's Law. A sensitive or stuck breaker can still deny a recovered dependency.
 
 For the 6,000 RPS sale, the fleet can admit about 2,000 RPS and reject the excess. It can also enqueue bounded, delay-tolerant work and drain it after capacity arrives. Accepting every request restarts the timeout and retry loop that can collapse useful work.
 
@@ -410,11 +464,13 @@ Surviving a zone still requires enough remaining capacity, which turns redundanc
 
 ## N plus one redundancy and capacity planning
 
-The 200-million-DAU example needs 62 servers to carry 80,000 peak reads per second under its linear per-server estimate. The 63rd server is the N+1 spare already included in topic 1's total. **N+1 redundancy** means `N` units can serve demand and one additional unit can fail without reducing required capacity.
+The two application groups that survive the AZ loss from the previous section must carry the failed group's traffic immediately. The same sizing question applies to single servers. In the 200-million-DAU example, 62 servers carry 80,000 peak reads per second under the linear per-server estimate. If one of those 62 fails at peak, the remaining fleet no longer has the stated capacity. The 63rd server in topic 1's total is the spare that covers this loss. **N+1 redundancy** means `N` units can serve demand and one additional unit can fail without reducing required capacity.
 
-N+2 survives two unit losses. A 2N design duplicates the full required fleet. These labels describe independent units, so two nominal copies on one rack or one shared power path do not provide 2N failure protection.
+If two units fail, a fleet with only one spare falls below the required `N` serving units. Adding two spares gives **N+2**, which survives two unit losses.
 
-Topic 1 used Little's Law to connect arrival rate, time in the system, and concurrent work:
+A failure that removes an entire required fleet, such as a power loss at the site that hosts it, exceeds either unit-spare allowance. A **2N design** duplicates the full required fleet. These labels describe independent units, so two nominal copies on one rack or one shared power path do not provide 2N failure protection.
+
+A team sizing only from 2,000 RPS may keep the same fleet while latency rises from 50 ms to 200 ms. Thread and connection pools then fill even though the arrival rate did not change. Multiplying arrival rate by time in the system exposes that concurrent work. Topic 1 called this relationship Little's Law, which connects arrival rate, time in the system, and concurrent work:
 
 ```text
 L = λ × W
@@ -422,7 +478,7 @@ L = λ × W
 
 At `λ = 2,000 RPS` and `W = 50 ms = 0.05 s`, the system holds `L = 100` requests on average. If one instance safely carries about 40 busy request threads, `100 / 40` requires 3 instances before redundancy. If latency rises to 200 ms at the same arrival rate, concurrency rises to `2,000 × 0.2 = 400`. A separate case at `3,000 RPS` and 40 ms gives `3,000 × 0.04 = 120` concurrent requests.
 
-Little's Law handles concurrent work. Plain rate conversion handles a separate workload. `2,000,000 requests/minute ÷ 60 = 33,333.3 RPS`. At 500 RPS per server, `ceil(33,333.3 / 500) = 67` servers carry the load. One spare makes 68.
+Another team receives demand in requests per minute but has a server limit in requests per second. Comparing those numbers directly produces the wrong server count. Divide the minute rate by 60 before dividing by per-server capacity. This **plain rate conversion** puts demand and capacity in the same unit. `2,000,000 requests/minute ÷ 60 = 33,333.3 RPS`. At 500 RPS per server, `ceil(33,333.3 / 500) = 67` servers carry the load. One spare makes 68.
 
 Capacity plans should use a latency distribution and a target load rather than relying only on the average. A high-percentile latency event can fill thread and connection pools even when average latency looks safe. The chosen percentile and safety margin must follow the SLO, the target value the team has committed to for that metric, and measured traffic.
 
@@ -430,9 +486,9 @@ Capacity plans should use a latency distribution and a target load rather than r
 
 Three AZs each carry about one-third of peak traffic. To survive one AZ loss, each remaining AZ must be sized for 50% of peak. Before failure, each uses about `33.3 / 50 = 66.7%` of its provisioned capacity. The fleet therefore keeps about one-third of its total capacity available for the loss.
 
-The general one-failure rule requires each survivor to absorb `100% × N / (N - 1)` of its former load. If all `N` units were already full, that increase would overload them. With two AZs, the factor is `2 / 1 = 2`, so each must hold 100% of peak and normally run at 50%. With five equal AZs, the factor is `5 / 4 = 1.25`. Each holds 25% of peak, normally carries 20%, and runs at 80%, so only about 20% is held back instead of about 33% across three AZs. More AZs require less spare capacity because each failed share is smaller.
+If all `N` equal units are already full, losing one would overload the survivors. Each survivor must instead have room to absorb `100% × N / (N - 1)` of its former load. This is the **general one-failure rule**: reserve enough headroom for the failed unit's share. With two AZs, the factor is `2 / 1 = 2`, so each must hold 100% of peak and normally run at 50%. With five equal AZs, the factor is `5 / 4 = 1.25`. Each holds 25% of peak, normally carries 20%, and runs at 80%, so only about 20% is held back instead of about 33% across three AZs. More AZs require less spare capacity because each failed share is smaller.
 
-**Static stability** means the overall system keeps working when a dependency becomes impaired. The serving path must avoid a control-plane action during that event. For an AZ loss, pre-provisioned survivor capacity is the practical form of static stability. Autoscaling can restore long-term headroom later, but boot time cannot protect the first seconds after a node or AZ disappears.
+When an AZ disappears, capacity needed in the first seconds cannot wait for a control plane to notice the loss and boot replacements. **Static stability** means the overall system keeps working when a dependency becomes impaired. The serving path must avoid a control-plane action during that event. For an AZ loss, pre-provisioned survivor capacity is the practical form of static stability. Autoscaling can restore long-term headroom later.
 
 More spare capacity raises availability and cost. Fewer spares reduce cost but can overload survivors at peak. High-dependency control planes may use N+2 or more failure domains. Standard services often combine N+1 capacity with at least three AZs and autoscaling for sustained recovery.
 
@@ -442,9 +498,11 @@ Correlated failures can defeat this math. A shared database, one configuration p
 
 ## Cell-based architecture
 
-A multi-tenant service needs a bad deploy to affect no more than 5% of customers. Splitting customers across at least 20 independent stacks creates that upper bound when placement is even. A **cell** is a self-contained copy of the service, including compute and data, that serves a subset of customers or keys.
+The larger fleet from the previous section can limit capacity loss, but a bad deploy can still reach every customer in one shared stack. A multi-tenant service needs that failure to affect no more than 5% of customers. Running at least 20 self-contained copies creates that upper bound when placement is even. A **cell** is one such copy, including compute and data, that serves a subset of customers or keys.
 
-A thin cell router maps a stable key, such as tenant ID, to the right cell. The router stays small because every request depends on it. It avoids dependencies on cell data and changes rarely. A separate control plane creates cells, records placement, and migrates tenants without joining the serving path.
+Twenty healthy cells are useless to tenant 417 if the entry point cannot find that tenant's cell. A small front door maps a stable key, such as tenant ID, to the right destination. This front door is the **thin cell router**: the small serving-path component that selects a cell. The router stays small because every request depends on it. It avoids dependencies on cell data and changes rarely.
+
+If the router also creates cells, records placement, and moves tenants, an operational failure can block the serving path. Keeping those jobs in another component removes them from request handling. A **separate control plane** is that operational component. It creates cells, records each tenant's cell in a **placement store**, and migrates tenants without joining the serving path.
 
 ```mermaid
 flowchart TD
@@ -465,23 +523,32 @@ Cell isolation buys a bounded failure scope but creates operating costs:
 | --- | --- |
 | One cell failure affects about `1/K` of evenly placed customers | Operators run and observe many stacks |
 | Deployment waves stop after the first bad cells | The router and placement store remain shared |
-| A hot tenant or poison request stays within assigned cells | Global queries and joins need a cross-cell path |
+| A hot tenant or a request that crashes workers stays within assigned cells | Global queries and joins need a cross-cell path |
 | Each cell scales to its own tested limit | Placement, rebalancing, and tenant migration are hard |
 | Failure tests have a bounded target | Every cell carries spare capacity, which fragments headroom |
 
-The cell router and placement store also need static stability. They keep routing with preloaded placement data when their control plane is impaired. Otherwise, one shared control-plane failure can make every healthy cell unreachable.
+If the placement control plane becomes impaired, a router that must query it cannot reach any healthy cell. One shared control-plane failure then makes every healthy cell unreachable. The cell router and placement store therefore also need static stability. They keep routing with preloaded placement data when their control plane is impaired.
 
 ### Reducing overlap with shuffle sharding
 
-Eight worker cells offer 28 distinct two-cell pairs because `C(8, 2) = 28`. **Shuffle sharding** assigns each customer a small random subset, such as 2 of 8 cells. Two independent customers have a `1 / 28`, or about 3.6%, chance of receiving the same pair when every pair is equally likely.
+Eight worker cells offer 28 distinct two-cell pairs because `C(8, 2) = 28`. If two customers receive the same pair and both cells fail, both customers lose all service. Giving each customer a small random subset reduces the chance of that complete overlap. **Shuffle sharding** is this assignment of each customer to a small random subset, such as 2 of 8 cells. Two independent customers have a `1 / 28`, or about 3.6%, chance of receiving the same pair when every pair is equally likely.
 
-A **poison request** triggers excessive work or a bug whenever a service processes it. Suppose one customer's poison requests exhaust both assigned cells. Another customer loses all service only when its assigned pair matches those two failed cells.
+Suppose one customer sends a malformed payload that sends a worker into a loop every time a cell processes it. A **poison request** is a request like this one, which triggers excessive work or a bug whenever a service processes it. If that customer's poison requests exhaust both assigned cells, another customer loses all service only when its assigned pair matches those two failed cells.
 
 A customer with one healthy assigned cell can continue if the router sends requests to healthy members of the pair. Sharing one failed cell can still reduce capacity, so partial overlaps matter too. The Builders' Library article “Workload isolation using shuffle-sharding” describes this Route 53 design.
 
-Wave deployment keeps a bad release from reaching every cell at once. Tenant placement must also account for whales because one tenant can exceed the expected per-cell share.
+A bad release in one cell stays bounded only if it does not reach every other cell at once. **Wave deployment** releases to bounded groups of cells in turn, so a bad release stops before every cell receives it.
 
-Moving a whale requires four coordinated actions. Operators copy its state, control writes during the handoff, switch routing, and verify the new copy before cleanup. Cross-cell joins remain expensive because they contact several independent stores. Cells fit large multi-tenant systems with a measured blast-radius requirement. Their operating cost can exceed their benefit in a small system.
+A **whale** is one tenant whose load can exceed the expected per-cell share, so tenant placement must account for it. If a whale fills one cell, other customers in that cell lose capacity while other cells still have room. **Tenant migration** is the coordinated move of one tenant and its state from one cell to another.
+
+The move runs four coordinated phases, in the order shown below.
+
+```mermaid
+flowchart LR
+    Copy["Copy tenant state"] --> Writes["Control writes during handoff"] --> Route["Switch tenant routing"] --> Verify["Verify new copy before cleanup"]
+```
+
+Cross-cell joins remain expensive because they contact several independent stores. Cells fit large multi-tenant systems with a measured blast-radius requirement. Their operating cost can exceed their benefit in a small system.
 
 Cells isolate application and data stacks, but each cell still needs a plan for scaling its stateful data tier.
 ---
