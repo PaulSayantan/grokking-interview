@@ -1,6 +1,8 @@
 # Scalability and Load Balancing
 
-Topic 1 estimated a 63-server fleet and left its serial fraction unexplained. Scalability means handling more users, requests, or data by adding resources without a proportional increase in latency or cost per request. Load balancing makes horizontal scaling useful by spreading traffic across a fleet and routing around failed nodes. You will learn about sublinear gains, scaling choices, traffic steering, overload control, failure isolation, global routing, cells, and data-tier limits. It prepares you for caching by showing why one hot key can defeat an otherwise balanced fleet.
+Scalability means handling more users, requests, or data by adding resources without a proportional increase in latency or cost per request. Load balancing makes horizontal scaling useful by spreading traffic across a fleet and routing around failed nodes. 
+
+You will learn about sublinear gains, scaling choices, traffic steering, overload control, failure isolation, global routing, cells, and data-tier limits. It prepares you for caching by showing why one hot key can defeat an otherwise balanced fleet.
 
 The request path connects the mechanisms in the order that traffic meets them:
 
@@ -422,7 +424,7 @@ At `λ = 2,000 RPS` and `W = 50 ms = 0.05 s`, the system holds `L = 100` request
 
 Little's Law handles concurrent work. Plain rate conversion handles a separate workload. `2,000,000 requests/minute ÷ 60 = 33,333.3 RPS`. At 500 RPS per server, `ceil(33,333.3 / 500) = 67` servers carry the load. One spare makes 68.
 
-Capacity plans should use a latency distribution and a target load rather than relying only on the average. A high-percentile latency event can fill thread and connection pools even when average latency looks safe. The chosen percentile and safety margin must follow the SLO and measured traffic.
+Capacity plans should use a latency distribution and a target load rather than relying only on the average. A high-percentile latency event can fill thread and connection pools even when average latency looks safe. The chosen percentile and safety margin must follow the SLO, the target value the team has committed to for that metric, and measured traffic.
 
 ### Sizing for the instant of failure
 
