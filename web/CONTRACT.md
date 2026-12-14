@@ -73,7 +73,7 @@ web/
   plugins/                 markdown pipeline plugins, registered in astro.config.mjs (§1)
     rehype-mermaid.mjs  rehype-callouts.mjs  rehype-lede.mjs  rehype-prompts.mjs
     remark-katex.mjs       build-time KaTeX math (§1)
-    rehype-plates.mjs      GRAFT 2 — the numbered plates (§13.1, §13.5)
+    rehype-plates.mjs      GRAFT 2 — the numbered plates, `figure.atl-plate` (§13.1, §15.10)
   src/
     content.config.ts      'concepts' collection definition (§6)
     layouts/BaseLayout.astro   shared shell (§7)
@@ -84,8 +84,6 @@ web/
       AppRail.astro            the shell's icon rail + the drawer's nav list (§7, §15)
       ShellIcons.astro         the shell's inline SVG sprite (`#si-*` symbols, §15)
       CommandPalette.tsx       the ⌘K palette (Preact), import()ed on first open (§15)
-      AtlasFoundation.astro    the whole `.atl` foundation, imported by /domain and
-                               /topic (§13; /study left it in Phase 1)
       RoutePanel.astro         the study page's route column / sheet (§15.10)
       OutlineRail.astro        the study page's outline + notes column / sheet (§15.10)
     scripts/
@@ -402,13 +400,16 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
 - **`channels.ts`** — the seven marketing/learning **tracks**: `TRACKS` (name, token, member
   slugs), `trackFor(slug)`, and `trackCoverageErrors()` / `assertTrackCoverage()` so a newly
   authored domain cannot silently fall out of every track. Its `token` values are `--ins-*`
-  scoped, which is the whole reason `atlas.ts` exists.
-- **`atlas.ts`** — the `.atl` foundation's build-time half (§13 rule 8). `atlasChannel(slug)` and
-  `atlasChannelStyle(slug)` resolve the ONE channel property `--atl-ch`, mapping
-  `var(--ins-brand)` (which resolves to nothing outside a `.ins` wrapper) onto `--atl-brand`;
-  `ATLAS_CHANNEL_FALLBACK` keeps the value always-resolvable. `atlasChannelLabel(slug)`,
-  `atlasTrackPosition(slug)` and `atlasNextDomain(slug)` feed the spine and the named route
-  onward. Build-time only — nothing here ships to the client.
+  scoped (why `atlas.ts` once carried a channel translation for `.atl`, deleted in Phase 2).
+- **`atlas.ts`** — a domain's place in its track, and the named route onward. `atlasTrackPosition(slug)`
+  gives `{ index, total, label, href }` within the track's AUTHORED domains (the /domain hero's
+  `<Track> · domain nn of NN` chip, §15.11); `atlasNextDomain(slug)` gives the next authored domain
+  in the track, else the first of the next track, wrapping (`sameTrack` says which), for the named
+  route onward on /domain, /topic and /study. Build-time only — nothing here ships to the client.
+  The name is history: the module was the `.atl` foundation's build-time half (§13 rule 8) until
+  Phase 2 deleted the foundation and its channel helpers (`atlasChannel`, `atlasChannelStyle`,
+  `atlasChannelLabel`, `ATLAS_CHANNEL_FALLBACK`); renaming it would churn three page imports for
+  no gain. `atlas-css.test.ts` asserts it exports exactly the two helpers.
 - **`domain-title.ts`** — `cardTitle(slug, title)`: the SHORT domain title (cap 36 chars) the
   spine waypoints take, with the full title kept as the `title` attribute. A 55-character domain
   name in a `nowrap` waypoint overflows 360px; this is one of the two guards (§13.4).
@@ -1069,6 +1070,19 @@ catches an uncommitted or staged edit; a PR-level gate against the merge base be
 
 ## 13. The learning pages (`/domain/*`, `/topic/*`, `/study/*`) — the `.atl` foundation
 
+> **FULLY SUPERSEDED (Phase 2, Task 2.3, 2026-12-15). This whole section is history.** All three
+> learning pages are on the Command design: `/study` is §15.10, `/domain` is §15.11, `/topic` is
+> §15.12. `AtlasFoundation.astro`, the `.atl` class, every `--atl-*` token and `@lib/atlas`'s
+> channel helpers (`atlasChannel*`, rule 8) are deleted, so rules 7–10, the type ladder, the
+> contrast audit and the 44px / 46px primitives below describe code that no longer exists.
+> `atlas.ts` survives with only its two route helpers (§5). The one `atl-` name left is the
+> numbered plate, `figure.atl-plate` (`__cap`, `__no`, `__kind`), which `rehype-plates.mjs`
+> emits from the frozen pipeline (§1) and the study page styles (§15.10). `atlas-css.test.ts` is
+> now the **no-atlas-residue guard** (§15.5) and allowlists exactly those four names. What
+> outlives the foundation, re-asserted on the new markup: §13.1's GRAFT 3 withdrawal (WCAG
+> 2.1.4), §13.2's honesty rule, GRAFT 2's plate bleed split, and the reading contract. The
+> text below is kept for the method and the reasoning; where it disagrees with §15, §15 wins.
+>
 > **`/study` is SUPERSEDED (Phase 1, Task 1.3, 2026-12-15).** The study page left `.atl`: it
 > no longer includes `AtlasFoundation.astro`, and its locator, route line, right-pinned spine,
 > `Section NN` folios and `StudyRoute.astro` are deleted. §15.10 is its contract now. What
@@ -1251,6 +1265,19 @@ the app cannot compute.
 
 ### 13.3 `/domain/<domain>` — the itinerary
 
+> **SUPERSEDED by §15.11 (Phase 2, Task 2.1).** This subsection describes the atlas itinerary
+> that shipped before the Command rebuild: the spine, the territory panel with its coverage
+> meter and COVERED / LAST HERE / NO RECORD legend, the legs on one hairline rail, `.dm-leg*`
+> and `.atl.atl-domain` are all gone, and the page no longer includes `AtlasFoundation.astro`.
+> What carried over, and where it now lives (§15.11): the honesty gate (an em dash and never a
+> fake 0 before a store is read; `No record`, never "not visited"), the `[hidden]` companion
+> rules (failure mode 1), one store read per hydration pass (failure mode 2), the flattened
+> numbering (failure mode 3), the live title filter with its status line and "no results", the
+> drill route that ships `hidden`, the named route onward, and no key binding. Two things
+> changed on purpose: the page now reads only `ip:answers:v1` (through `computeMastery()`) and
+> no longer `ip:read:v1`, and the catalog groups are back as headed sections with a groups panel
+> (the "group structure stays flattened" note below is history).
+
 The index is an **itinerary**: the spine, a territory panel, every subtopic as a numbered leg on
 one hairline rail, the existing live filter restyled, and a named route onward. `SubtopicCard.astro`
 is no longer a card — it renders one leg row and its `.dm-leg*` rules live in its own
@@ -1306,6 +1333,17 @@ seven groups) — atlas wants them back as named stages on the rail, and that is
 `catalog.json` groups are consumed, not a restyle.
 
 ### 13.4 `/topic/<domain>/<slug>` — the junction
+
+> **SUPERSEDED by §15.12 (Phase 2, Task 2.2).** Everything in this subsection describes the
+> atlas junction that shipped before the Command rebuild: the spine, `LEG nn OF nn`, the position
+> meter and its legend, the two hairline ports, the railed manifest and `.atl.atl-topic` are all
+> gone, and the page no longer includes `AtlasFoundation.astro`. What carried over, and where it
+> now lives (§15.12): the manifest's heading text and per-section count gate, the drill route that
+> ships `hidden`, the named route onward (the cliffhanger payoff, else the next topic, else the
+> next domain), the flattened numbering from `getDomainSequence()`, one-string number phrases, no
+> key binding, and the idempotent-hydration lesson below. One rule here is deliberately reversed
+> by spec §5: rows now carry a per-section status (the five-word vocabulary), because "Not marked"
+> claims nothing that "not read" would.
 
 The hub becomes a **position page**. What it replaced answered none of "where am I, what is
 inside this, what next": a back-link, a mesh-textured gradient `h1`, two icon-tiled cards (one on
@@ -1526,6 +1564,12 @@ every code-heavy section would silently lose its coverage blocks on all 460 topi
 
 ### 13.6 How all of this is enforced — the gate map, and what no gate covers
 
+> **SUPERSEDED in part (Phase 2, Task 2.3).** The four commands still apply. The test table
+> below is the atlas-era snapshot: `atlas-css.test.ts` is now the 21-test no-atlas-residue
+> guard (§15.5), `atlas.test.ts` keeps only `atlasTrackPosition` and `atlasNextDomain` (10
+> tests), and `contract.test.ts` no longer cross-checks the foundation's numbers
+> (`--atl-locator-h`, the `--atl-t-ph*` steps, `--atl-node-ring`), which left with the code.
+
 Four commands. Run all four before claiming a change to a learning surface is done; the first
 three are cheap enough that there is no excuse, and the fourth is the only one that proves the
 corpus still renders.
@@ -1611,14 +1655,17 @@ nothing leaks across a `ClientRouter` swap. Preact drives its own flips through 
 | `.d3-flip` / `__inner` / `__face` / `__front` / `__back` | two-face card, `[data-flipped="1"]` shows the back; faces share one grid cell so the height never changes; hidden face is `inert` + `aria-hidden` | landing demo options, practice options |
 | `.d3-lift` | hover: `translateZ` + shadow step | landing "03" cells |
 | `.d3-stack` / `__card` | fanned card stack, children carry `--i`; slow orbit, paused on hover | landing hero (five biggest domains) |
-| `.d3-shelf` / `__row` | depth = progress via `--d3-depth` 0..1 | domain page legs |
+| `.d3-shelf` / `__row` | depth = progress via `--d3-depth` 0..1 | /domain topic rows: each group's `ol.dm-rows` is the shelf, each `li.dm-row` (SubtopicCard) a row; `--d3-depth` 1 / 0.7 / 0.4 / 0 by mastery (§15.11) |
 | `.d3-enter` | one-shot `rotateX` entrance | available; results card uses its own keyframe |
 
 Surface recipes (also in `depth.css`, so no page CSS gains an `animation:`): study plates and
-callouts lift on hover inside a `.prose` scene; the think-prompt body turns up from the table
-(`d3-turn-up`) when a row opens; the onward card at the seam sits back in Z and comes forward on
-hover; practice option backs are styled by `[data-verdict]`; `/progress` mastery cells stand at a
-Z set by `[data-level]`.
+callouts lift on hover inside a `.prose` scene (`.study-page .prose > figure.atl-plate`,
+`.study-page .prose blockquote.callout`); the think-prompt body turns up from the table
+(`d3-turn-up`) when a row opens; the onward card at the seam (`.study-page .sp-onward`) sits back
+in Z and comes forward on hover; practice option backs are styled by `[data-verdict]`;
+`/progress` mastery cells stand at a Z set by `[data-level]`. Every learning-page recipe is keyed
+on a current page class (`.study-page`, or the `.d3-shelf` primitives on `/domain`); none is
+keyed on `.atl`, which is deleted (§13). `/topic` wears no 3D (§15.12).
 
 **Per-option rationales.** `questions.yaml` gained an optional `rationales:` list (parallel to
 `options`, validated for length and blanks). `sync-content.mjs` strips it from the slim pool and
@@ -1627,8 +1674,11 @@ that key and fall back to the shared `explanation` when absent. Schema: `docs/co
 
 **What changed in the gates.** `check:marketing` still freezes `global.css` and still greps the two
 marketing pages for transform tokens — as a *location* rule (§12 Guard). `atlas-css.test.ts` no
-longer asserts the zero-3D thesis; it asserts the foundation itself declares no transform, which is
-still true because the study recipes live in `depth.css`.
+longer asserts the zero-3D thesis. Since Phase 2 (Task 2.3) it applies the same location rule to
+the learning surfaces: no `rotate` / `perspective(` / `translateZ` / `matrix3d` / `preserve-3d` in
+the style blocks of `/study`, `/topic`, `/domain`, `SubtopicCard`, `RoutePanel`, `OutlineRail` or
+`SurfaceSwitch`, and every depth hook those pages wear has its `depth.css` recipe, keyed on
+`.study-page` (or the `.d3-shelf` primitives).
 
 ---
 
@@ -1758,8 +1808,8 @@ Escape is not a character key, so it is outside 2.1.4; `tools.ts` uses it to lea
 | Phase | Scope | Supersedes when it lands |
 | --- | --- | --- |
 | **0** (implemented) | Tokens (D3 re-baseline), the shell (glass header, rail, drawer), the lazy ⌘K palette, the depth restyle | §7 (rewritten above); §8's token values (old values kept in §8's table); BaseLayout's Pagefind modal and its `/` shortcut; §13.5's header figures (now `--hdr-h`) |
-| **1** | `/study` and `/practice` on C; section quick checks; flashcards, timer, calculator; text size, zen, notes, saved; the prose re-baseline (18px body, a measured 75–80-character line). Wires up `stores.ts`, `boe.ts` and `quickcheck.ts` | §13.2's flush-right TOC and left-rail rejection (route left, outline right); §13.5's study layout (locator, spine, route drawer, folios), including the rail-margin fix above; §13.1 GRAFT 1's body and measure figures. Atlas CSS used only by study and practice is deleted |
-| **2** | `/domain` and `/topic` on C | §13.3 and §13.4; then the remaining `--atl-*` foundation (`AtlasFoundation.astro`, §13 rules 7–10) is deleted and its surviving invariants are re-asserted on the new markup |
+| **1** (implemented) | `/study` and `/practice` on C; section quick checks; flashcards, timer, calculator; text size, zen, notes, saved; the prose re-baseline (18px body, a measured 75–80-character line). Wires up `stores.ts`, `boe.ts` and `quickcheck.ts` | §13.2's flush-right TOC and left-rail rejection (route left, outline right); §13.5's study layout (locator, spine, route drawer, folios), including the rail-margin fix above; §13.1 GRAFT 1's body and measure figures. Atlas CSS used only by study and practice is deleted |
+| **2** (implemented) | `/domain` and `/topic` on C (§15.11, §15.12); then the atlas cleanup (Task 2.3) | §13.3 and §13.4; then **all of §13** (marked fully superseded). Deleted: `AtlasFoundation.astro` (the whole `.atl` class, every `--atl-*` token, §13 rules 7–10) and `@lib/atlas`'s channel helpers (`atlasChannel`, `atlasChannelStyle`, `atlasChannelLabel`, `ATLAS_CHANNEL_FALLBACK`) with their 7 tests; `atlas.ts` keeps `atlasTrackPosition` / `atlasNextDomain` (§5). `atlas-css.test.ts` (62 foundation tests) became the 21-test no-atlas-residue guard: no `.atl` class, `--atl-*` token or AtlasFoundation import in live `src/` or `plugins/`, `atl-` names allowlisted to the four plate classes, plus the cross-surface WCAG 2.1.4, §14 location, honesty, reading-token and plate-bleed checks. `contract.test.ts` dropped its three foundation-number checks and re-pointed the plate rule at the study page |
 | **3** | Landing, `/catalog` and `/progress` on C | §12 (the `.ins` discipline); `--ins-*` is deleted, and `check:marketing`'s location rule and the marketing tests are updated |
 
 **Through every phase:** §13.2's honesty rule (never display state the app cannot compute, an
@@ -1911,7 +1961,9 @@ numbers (18px, leading 1.7, the measured 66ch) and every re-baselined test are i
   html[data-text-size="m"]`, `1.0625rem` on `s`, `1.25rem` on `l`. `.prose`, `.pd-panel` and
   `.pd-cliff` read it, so the article and its end-of-topic blocks change size together. Task 1.6's
   control sets the attribute (§15.7). A `--prose-body` declared on any wrapper would beat the
-  inherited value and silently disable the control, so `atlas-css.test.ts` bans it on `.atl`.
+  inherited value and silently disable the control, so `atlas-css.test.ts` bans it (with the
+  `--measure*` and `--prose-bleed` tokens) in every learning surface's CSS; it banned it on
+  `.atl` until Phase 2 deleted the foundation.
 - **Section badges.** `.prose` resets `prose-h2 prose-h3`; each H2 increments `prose-h2` and
   **sets** `prose-h3` back to 0; each H3 increments `prose-h3`. The H2 badge is
   `counter(prose-h2, decimal-leading-zero)` (`01`); the H3 badge is `01.1`. Both match the
@@ -2090,7 +2142,8 @@ every H2's 2.75em opening down to 1.35em. **The right-only bleed** stays (global
 `--measure-wide` floor and 4rem `--prose-bleed`). With no right-pinned TOC to stop it, the cap is
 `max-width: min(calc(100% + var(--prose-bleed)), calc(50% + 50cqi - 1rem))`: the bleed, or 1rem
 short of the column edge, whichever comes first. Bare `pre`/`table`, `figure.atl-plate` (GRAFT 2,
-its own rule, restated from the foundation) and a bare `pre.mermaid` all use it. Measured: at
+its own rule, `.study-page .study-prose > figure.atl-plate`, restated from the foundation) and a
+bare `pre.mermaid` all use it. Measured: at
 1440px a table ends at 1172px against the column's 1188px, and at 1024px at 1008 against 1024.
 The plate figure takes the code panel's radius and carries the mono `Plate 01` caption.
 depth.css's study recipes follow the page out of `.atl`: `.study-page .prose >
@@ -2164,3 +2217,197 @@ contract is still intact": the flush-right pin assertion is now an absence check
 column cap. `contract.test.ts` "the study page's header offset": the page declares no
 `--st-header-h` and the two panels stick at `top: var(--hdr-h)`. Its "frozen reading contract's
 figures" check drops the pin, and keeps 1.68 and 1.35em.
+
+### 15.11 Domain page (Phase 2, Task 2.1)
+
+`/domain/<d>` on C. It replaces the atlas itinerary (§13.3, now marked superseded). The page no
+longer includes `AtlasFoundation.astro` or wears `.atl`, and it reads no `--atl-*` token. Every
+page rule names `.domain-page`.
+
+| Piece | File | Ships |
+| --- | --- | --- |
+| Page: grid, hero, index panel, group sections, practice block, onward card | `src/pages/domain/[domain].astro` | HTML + its `<style is:global>` + two small module scripts |
+| One topic row | `src/components/SubtopicCard.astro` (the historical name is kept) | HTML + its own `<style is:global>`, no script |
+
+`DomainSidebar.astro` is not used here (only `/practice/<d>/<s>` uses it).
+
+**Layout.** `BaseLayout layout="app"`, `activeNav="catalog"` (the rail marks Catalog) and
+`crumbs` (Catalog / Domain). SEO is unchanged (`title` = the domain title, `description` =
+`domainBlurb`), and so is `getStaticPaths` (every authored domain). DOM order is hero, index
+panel, body, so the H1 comes first in the reading order.
+
+| Width | Grid | Index panel |
+| --- | --- | --- |
+| ≥1024px | `var(--route-w) minmax(0, 1fr)`, rows `auto 1fr` | column 1 across both rows: sticky, `top: var(--hdr-h)`, `height: calc(100dvh - var(--hdr-h))`, `--color-bg-2`, its own scroll for the group list. The hero is row 1 and the body row 2 of column 2, both centred at `max-width: 60rem` |
+| <1024px | one column | inline between the hero and the rows: the filter, then the groups as a horizontal chip row that scrolls itself. The title and blurb are hidden (the hero has them). A single-group domain shows no chip row |
+| zen | one column | hidden (`data-zen-hide`) |
+
+**Index panel.** `INDEX · 7 groups · 94 topics` (`16 topics` on a single-group domain), the domain
+title and blurb (clamped to 4 lines), the live filter, and one row per catalog group: mono number,
+label (`All topics` for a single unlabelled group), topic count, linking `#group-<key>` (or
+`#dm-topics`). A "Skip to the topics" link heads the panel. **The filter keeps its contract:**
+`#subtopic-filter`, title-only matching on the row's build-time `data-title`, the `hidden`
+attribute on rows, the live `#filter-status` line (`N topics match` / `1 topic matches`, empty
+when the field is empty) and `#no-results`. It also hides a group section with no match, shows
+each group's match count in the panel (`data-total` restores it), and dims a group with none.
+Under `scripting: none` the field is hidden, because it could filter nothing.
+
+**Hero.** Chips: `<Track> · domain nn of NN` (`atlasTrackPosition`), `N topics`, `N questions`,
+and `—/N mastered`. Then the H1, the blurb, and the gradient CTA `#dm-route-resume`
+(`--grad-primary` + `--color-on-grad`) with a one-line reason under it. **The Continue rule:**
+the first topic in learning order whose `computeMastery()` level is not `mastered`, labelled
+**Continue**. With no record in this domain it is topic 01, labelled **Start** (this is also the
+build-time markup, so it works with JS off). With every topic mastered it is topic 01, labelled
+**Revisit**. It links to `/topic/<d>/<s>`. The target row gets `is-next` (an orange marker) and
+an `Up next` (or `Start here`) tag; both are a suggestion from the rule, not stored state.
+
+**Rows** (`SubtopicCard`), under `h2 Topics` and one `h3` per group (`nn  Label  N topics · Q
+Qs`). A single-group domain has no group heading. **No per-group Practice link**, although §10's
+route map lists one and the `_group-<key>` pools exist: `/practice/[domain]` statically preloads
+the whole-domain `_all.slim.json` (5.3 MB on system-design) and its header still says "whole
+domain", so a `?group=` visit downloads both pools and mislabels its scope. That needs a
+practice-page change first (Phase 2 follow-up). A row is the topic
+link (mono number from `getDomainSequence()`, title with `Topic n of N:` for screen readers, the
+question count, the mastery glyph, the tag) and two icon links, Study (`si-book`) and Practice
+(`si-target`), each with an `aria-label`. Below 640px the count drops under the title. Rows are
+hairline-separated inside a surface panel per group with 4px of padding, so a shelf row's lean
+never meets the border.
+
+**The mastery glyph and the honesty gate** (§13.2, §15.5). Vocabulary, from `computeMastery()`:
+`Mastered` (≥80% over 5+ seen), `Familiar` (50–79%), `Attempted` (<50%), and `No record` when
+`ip:answers:v1` holds nothing for the topic. It is never "not started" or "not visited": an
+empty map says nothing about another device. Each level is a different shape in the page's
+sprite (`dm-g-mastered|familiar|attempted|none`), coloured on the glyph only (correct / primary /
+warn / faint), and a legend names all four in words. **Before the store is read** (with JS off,
+forever) a row's slot is `data-level="unknown"`: an em dash, no glyph, and an empty
+screen-reader label. The mastered chip is an em dash and the drill route ships `hidden`.
+
+**Onward.** A practice block: "Test yourself on the whole domain", the gradient
+`#dm-route-practice` to `/practice/<d>`, and `#dm-route-drill` (`?review=1`, "Review N missed",
+`hidden` until N > 0; N = answers whose latest outcome is wrong, i.e. `seen − correct` summed
+from the same `computeMastery()` result). Then `h2 Onward` and `#dm-route-next`, the next domain
+by name from `atlasNextDomain` ("Next in <Track>" or "New track · <Track>", `domain nn of NN`,
+counts, blurb). All routes are plain anchors. **No key is bound** (§13.1, §15.4).
+
+**Scripts.** The filter binds once per input (`dataset.bound`). The hydrator makes **one**
+`computeMastery()` call per pass and one loop over `[data-dm-row]`. It writes `data-level`, the
+glyph's `href`, the label, a `title` tooltip (`Familiar · 75% of 4 seen`) and `--d3-depth`, and
+it retargets the CTA from the rows' build-time `data-topic-slug`, `data-dm-n` and
+`data-dm-name`. It only ever **writes** `textContent`; nothing is read back from rendered text,
+so a second pass paints the same page. It runs on `astro:page-load`, and once per window
+(`__ipDomainPage`) it also repaints on a cross-tab `storage` event for `ip:answers:v1` and on a
+bfcache `pageshow`. The page no longer reads `ip:read:v1`.
+
+**Depth (spec D5).** The `.d3-shelf` placement stays: each group's `ol.dm-rows` is a
+`.d3-shelf` and each row a `.d3-shelf__row`, with `--d3-depth` 1 / 0.7 / 0.4 / 0 for mastered /
+familiar / attempted / no record. The page's CSS declares no animation and no 3D transform.
+
+**Two overflow bugs, measured in Chromium and fixed (both asserted).** (1) The group chips'
+`.sr-only` spans are absolutely positioned. With no positioned ancestor inside the chip row they
+resolved against `.dm-panel__in`, escaped the row's scroll clip and widened `/domain/system-design`
+to 1292px at 390. `.dm-groups` is `position: relative` now. (2) The CTA sat in an `auto` grid
+track that grew to its nowrap min-content, which pushed `/domain/docker` to 441px at 390.
+`.dm-actions` is `grid-template-columns: minmax(0, 1fr)`, so the title ellipsizes. Measured after
+the fix: `scrollWidth === clientWidth` at 320, 390, 1024 and 1440px, in both themes, on
+system-design (7 groups, 94 topics) and docker (1 group, 16 topics).
+
+**Re-baselined tests.** `domain-surface.test.ts` is rewritten around the C markup, and each of
+its eight groups of invariants is re-asserted, plus a ninth group for the C layout and the
+Continue rule. Named re-baselines: rule 1's `.atl` prefix becomes `.domain-page`; the `--atl-*`
+resolution check becomes "every `var()` resolves to a token in global.css, BaseLayout or the
+page"; §13 rules 9 and 10 (channel-as-text, the 3:1 node ring) become "one orange, the CTA
+label is `--color-on-grad`"; "the one `.atl-in`" becomes "no animation and no 3D transform";
+the legend words `Covered / Last here / No record` become `Mastered / Familiar / Attempted /
+No record`; the `data-dm-covered` / `data-dm-missed` em dashes become `data-dm-mastered`; the
+meter's "Coverage not loaded." label becomes the row slot's `unknown` state; "Start at leg 01"
+becomes `Start` at topic `01`; "one `readAnswers()` + one `readStore(READ_KEY)`" becomes "one
+`computeMastery()`, no other store"; the leg-row and meter overflow pins become the row, CTA and
+chip-row pins above; `String(leg)` / `Leg {leg} of {legTotal}` become `String(index)` /
+`Topic {index} of {total}`. `atlas-css.test.ts` and `contract.test.ts` needed no assertion
+change: their `/domain` and `SubtopicCard` checks are GRAFT 3 absence checks, which still pass.
+The consumer list's comment records that both files left `.atl`.
+
+### 15.12 Topic page (Phase 2, Task 2.2)
+
+`/topic/<d>/<s>` on C. It replaces the atlas junction (§13.4, now marked superseded). The page no
+longer includes `AtlasFoundation.astro` or wears `.atl`, and it reads no `--atl-*` token. Every
+rule in its `<style is:global>` block names `.topic-page`, and it uses global tokens only (no
+colour literal). One file: `src/pages/topic/[domain]/[slug].astro` (markup, styles and one
+bundled hydration script). `SurfaceSwitch.astro` gained one change: `current` is optional, so a
+page that is neither surface can render the switch with neither item marked (the study and
+practice callers are unchanged).
+
+**Shell.** `BaseLayout layout="app"` with `crumbs` (Catalog / Domain / Topic), `topic` (the rail
+shows Study and Practice; Catalog stays the active item through `activeNav="catalog"`) and
+`SurfaceSwitch variant="header"` without `current` in `header-actions`. There is no in-page
+twin below 768px: the hero's own Study and Practice CTAs are that twin. The content sits in a
+centred `.tp-wrap` (max 72rem). Below the hero it is one column, and at 1180px and wider it is
+`minmax(0, 1fr) 21rem` (the manifest, then an aside with open questions and the route onward).
+
+**The hooks.** The outermost wrapper, `div.topic-page`, carries `data-topic="<d>/<s>"`,
+`data-pool="/questions/<d>/<s>.slim.json"` and `data-explanations="/questions/<d>/_explanations.json"`,
+exactly as the study page does (§15.6), so `tools.ts` enables the `flashcards` action here.
+
+**Hero.** Chips `N sections` (accent), `~N min read`, `N questions`; the H1; the domain link and
+`Topic nn of NN` (from `getDomainSequence()`, the numbering /study prints); three CTAs, each at
+least 44px: **Study the notes** (`#tp-route-read`, `--grad-primary` + `--color-on-grad`),
+**Practice** (`#tp-route-practice`) and **Flashcards**, a `<button type="button"
+data-tp-action="flashcards" aria-haspopup="dialog">`. Its click (one delegated document
+listener) dispatches `ip:action` with `{ id: "flashcards" }`; the registry runs the deck, and
+focus returns to the button on close. It is `data-tp-action`, not `data-action`, because
+BaseLayout's rail delegate owns `data-action`. It is only rendered when the topic has questions,
+and it is hidden under `@media (scripting: none)`. A one-line note says what Practice draws and
+what Flashcards uses. Under it, **Review N missed on this topic** (`#tp-route-drill`, to
+`/practice/<d>/<s>?review=1`) ships `hidden` and is shown only when `missedCount({ domain,
+topic_slug })` is above 0. `.tp-drill` sets `display`, so `.tp-drill[hidden]` is its companion.
+
+**The section manifest.** A panel: the `SECTIONS` label, `N sections · Q Qs`, the readiness meter
+`n of R ready` (R = sections with at least one question, so their quick check exists; n = their
+`ready` marks), then one row per H2. A row is one link to `/study/<d>/<s>#<anchor>`: status
+glyph, mono number, the heading text verbatim, the count, a chevron. The count column uses the
+same gate as /study's route panel, `exact && counted === questionCount`; with the gate shut the
+column is dropped (`tp-rows--noq`), never printed as 0. **Status (spec §5):** `Interview ready` /
+`Shaky` / `Needs review` from `ip:confidence:v1`, `Read` from `ip:read:v1`, otherwise
+`Not marked`. Rows ship `data-status="unknown"` with an empty status span and **no visible
+glyph**, and the readiness figures ship as em dashes, so with JS off the page claims nothing. A
+legend names the five words; it and the meter are hidden under `scripting: none`. The glyphs are
+the page's own `tp-g-*` symbols (the same drawings as the study page's `sp-g-*`).
+
+**Open questions** (only on a topic with a `prompts` sidecar). How many think-prompts the topic
+holds and across how many sections, then one link per section that holds any (number, heading,
+the prompt **kinds**, e.g. `Predict the failure · Refute`), attributed with `sectionOwners`.
+The prompt **text** is deliberately not printed: the study page's reveal UI (§11) unlocks each
+prompt once its section has been read, and listing them here would bypass that. When the sidecar
+has `resolves`, a line names the previous topic whose open question this one settles and links
+to that section.
+
+**The route onward.** One card, `#tp-route-next`: the cliffhanger's `payoffHref` when its
+`nextTopic` is the real next topic (the blurb names the payoff section from the next topic's own
+headings), else `/topic/<d>/<next>`, else on the last topic the next domain
+(`atlasNextDomain`). Under it, the previous topic. Every "number + word" phrase is one string
+built in the frontmatter (§13.4 failure mode 2).
+
+**Hydration.** One bundled script, listeners bound once per window (`__ipTopicHub`):
+`astro:page-load`, `ip:confidence`, a cross-tab `storage` event (confidence, read or answers),
+and the Flashcards click. `hydrateTopic()` also runs directly at module load, so it runs twice
+on a cold load; it is idempotent because every write is a whole value composed from build-time
+`data-*` attributes plus one read of each store (`readConfidence`, `readStore(READ_KEY)`,
+`missedCount`). **No accessible name is set by script.** A row's name is its server text plus a
+status span whose `textContent` is replaced whole (`, Interview ready`). Nothing is read back
+from rendered text, so the §13.4 doubled-label bug cannot recur. No key is bound and no keycap
+is printed (§15.4).
+
+**Measured** (Chromium, dev server) on `caching-and-cdn` and `scalability-and-load-balancing`
+at 1440, 1024, 390 and 320px in both themes: no horizontal overflow, the header row stays 56px,
+every row links to its anchor, and the longest topic title (86 characters) and an
+end-of-domain topic also fit at 320px. A rating set through a quick check on /study turned that
+row to `Interview ready` and the meter to `1 of 15 ready` after a ClientRouter navigation.
+Flashcards opened from the hero. Repeated `astro:page-load` passes left the page's HTML
+byte-identical. No console errors.
+
+**Re-baselined tests.** `topic-surface.test.ts` is rewritten around the C markup (48 tests in ten
+groups: the page's CSS discipline and no atlas residue, the reading contract, honesty, idempotent
+hydration, the manifest and its count gate, the `[hidden]` companion, the withdrawn accelerators,
+the shell and flashcards hooks, 44px targets and 320px containment, numbering and landmarks).
+`atlas-css.test.ts` and `contract.test.ts` needed no change for this page: their topic checks
+(no `<kbd>`, no ROUTES map, no keydown, no `aria-keyshortcuts`) hold on the new markup.

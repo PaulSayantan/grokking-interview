@@ -1,64 +1,48 @@
 ---
 /**
- * /domain/[domain] — THE ITINERARY (atlas, CONTRACT.md §13).
+ * /domain/[domain] — THE DOMAIN INDEX, on Direction C "Command" (CONTRACT.md §15.11).
  *
- * The index becomes a route you travel. Four devices, in order down the page:
+ * A two-column app at >=1024px, the study page's grid without the outline:
  *
- *  1. THE SPINE — the breadcrumb drawn as a transit line
- *     (`HOME ── CATALOG ── PLATFORM & OPS ── ▪ DOCKER`). Segments behind you take
- *     the channel, segments ahead stay hairline. Below 640px the two outer
- *     waypoints drop; their destinations are still one tap away through the track
- *     waypoint, which links to that track's head on /catalog.
- *  2. THE TERRITORY PANEL — four mono figures, a one-cell-per-subtopic meter, and
- *     a legend. Progress is stated as PLACES ("3 of 16") and drawn as CELLS,
- *     never as a percentage. A map without a key is decoration, so the legend
- *     ships with the meter and nothing is conveyed by colour alone.
- *  3. THE ITINERARY — every subtopic as a numbered leg on one continuous hairline
- *     rail (`SubtopicCard.astro`), with the existing live title filter preserved
- *     and restyled from a boxed field to a hairline one.
- *  4. THE ROUTE ONWARD — the next domain, BY NAME, with its own track position.
+ *   icon rail (BaseLayout) | INDEX panel (--route-w, sticky) | hero, topic rows, routes onward
  *
- * WHAT THE PROGRESS STORES CAN AND CANNOT PROVE (CONTRACT.md §13.2 — "never ship
- * a UI that displays state the app cannot compute"). Two stores exist:
+ * DOM order is hero, panel, body, so the H1 comes first for a screen reader and, below
+ * 1024px, the page reads top to bottom with no script: the hero, then the panel inline
+ * (the filter, and the groups as a horizontal row of chips), then the rows. At >=1024px
+ * the panel moves into the left column and spans both rows; the hero and the body sit in
+ * the right one. The panel carries `data-zen-hide`.
  *
- *   · `ip:answers:v1` (@lib/progress) — every question ever answered, with its
- *     domain, subtopic, correctness and timestamp. Real retrieval evidence,
- *     written on EVERY topic, so it is the only signal that is trustworthy
- *     corpus-wide.
- *   · `ip:read:v1` (@lib/reading) — per-section reading detection, but the study
- *     page only starts its observer on topics that carry think-prompt rows
- *     (`if (!prose || !rows.length) return`). On every other topic the store stays
- *     empty however carefully the reader read it.
+ *  1. THE INDEX PANEL — the domain's title and blurb, the live title filter (its status
+ *     line and "no results" kept), and the catalog groups as anchor links with topic
+ *     counts (system-design has seven). While a filter is active each group's count is
+ *     its match count, and a group with no match dims.
+ *  2. THE HERO — the title, `domainBlurb`, chips (topics · questions · track · mastered)
+ *     and the Continue / Start CTA.
+ *  3. THE ROWS — one per topic (`SubtopicCard.astro`), under one heading per group: mono
+ *     number, title, question count, a mastery glyph, Study and Practice icon links.
+ *  4. ONWARD — practise the whole domain (plus "Review N missed" once there
+ *     is something to drill), then the next domain BY NAME.
  *
- * So this page says COVERED (practised, or sections recorded read) and NO RECORD
- * — never "read" and never "not visited", because the second store cannot tell
- * the difference between "not visited" and "not instrumented". The mock's
- * `read · 2 rounds · 88%` is degraded to `practised 24 · 88%`, which is exactly
- * what the answer map holds: questions seen and accuracy over them. "Rounds" is
- * not stored anywhere and is omitted rather than guessed.
+ * HONESTY (§13.2, §15.5: never display state the app cannot compute). The one store this
+ * page reads is `ip:answers:v1`, through ONE `computeMastery()` call. It is written on
+ * every topic, so a topic with nothing in it says `No record`, never "not started" or
+ * "not visited" (it may have been practised on another device). Before the store is
+ * read — with JS off, forever — every glyph is an em dash with an empty screen-reader
+ * label, the mastered chip is an em dash, the drill route ships `hidden`, and the CTA is
+ * the build-time truth: "Start" at topic 01.
  *
- * The mock's content-driven `SUGGESTED NEXT` (leg 04 because leg 02's prose defers
- * to it) needs a cross-reference graph that does not exist. `NEXT UP` here is an
- * openly positional suggestion — the first leg with no record after the one you
- * were last on — which is a route, not a claim about state.
+ * CONTINUE is a rule, stated on the page: the first topic in learning order whose level
+ * is not `mastered`. With no record in this domain it is the first topic, labelled
+ * "Start"; with every topic mastered it is the first topic, labelled "Revisit".
  *
- * NO-JS. Everything server-rendered is build-time truth: leg numbers, titles,
- * question counts, the two count figures, and a `Start at leg 01` route. The two
- * derived figures render as an em dash, the meter's cells all render in the
- * "no record" state with an aria-label that says coverage has not been read yet,
- * and the "Review N missed" route ships `hidden`. Nothing asserts anything about
- * the reader until a store has actually been read.
+ * NO KEYS. The routes are ordinary links: the withdrawn GRAFT 3 accelerators (§13.1,
+ * WCAG 2.1.4) stay withdrawn, and this page binds no `keydown` at all.
  */
 import BaseLayout from "@/layouts/BaseLayout.astro";
-import AtlasFoundation from "@/components/AtlasFoundation.astro";
 import SubtopicCard from "@/components/SubtopicCard.astro";
 import { getAuthoredDomains, getDomain, getDomainSequence } from "@lib/catalog";
 import { domainBlurb } from "@lib/domain-blurbs";
-import {
-  atlasChannelStyle,
-  atlasNextDomain,
-  atlasTrackPosition,
-} from "@lib/atlas";
+import { atlasNextDomain, atlasTrackPosition } from "@lib/atlas";
 
 export function getStaticPaths() {
   return getAuthoredDomains().map((d) => ({ params: { domain: d.slug } }));
@@ -69,583 +53,1145 @@ const domainData = getDomain(domain!);
 if (!domainData) return Astro.redirect("/404");
 
 const blurb = domainBlurb(domainData.slug, domainData.subtopicCount);
+const pad = (n: number) => String(n).padStart(2, "0");
 
 /**
- * The domain's legs in learning order, groups flattened. The flattening is the
- * page's existing behaviour and is deliberately kept: atlas would rather have
- * the groups back as named STAGES on the rail, but that is a change to how
- * catalog groups are consumed and is out of this step's scope.
+ * The domain's topics in learning order. Numbers come from this flattened sequence,
+ * never from `subtopic.position` (1-based within its group), so they are unique across
+ * the domain and match /topic and /study.
  */
-const legs = getDomainSequence(domainData.slug);
-const legTotal = legs.length;
-const firstLeg = legs[0]?.subtopic;
+const sequence = getDomainSequence(domainData.slug);
+const total = sequence.length;
+const first = sequence[0]?.subtopic;
+const indexOf = new Map(sequence.map((e, i) => [e.subtopic.slug, i + 1]));
+
+/**
+ * The catalog's groups, in catalog order, each with its rows in sequence order. A
+ * single-group domain ("all", no label) gets no group heading in the body: its one
+ * group is the whole list.
+ */
+const groups = domainData.groups.map((g, gi) => {
+  const rows = sequence.filter((e) => e.group.key === g.key).map((e) => e.subtopic);
+  return {
+    key: g.key,
+    n: pad(gi + 1),
+    label: g.label || "All topics",
+    anchor: `group-${g.key}`,
+    rows,
+    questions: rows.reduce((sum, s) => sum + s.questionCount, 0),
+  };
+});
+const grouped = groups.length > 1;
+const groupWord = groups.length === 1 ? "group" : "groups";
+const topicsWord = total === 1 ? "topic" : "topics";
+/** One string, so "number + word" never loses its space. */
+const panelMeta = grouped
+  ? `${groups.length} ${groupWord} · ${total} ${topicsWord}`
+  : `${total} ${topicsWord}`;
+const questionsLabel = `${domainData.questionCount.toLocaleString()} ${domainData.questionCount === 1 ? "question" : "questions"}`;
 
 const pos = atlasTrackPosition(domainData.slug);
 const next = atlasNextDomain(domainData.slug);
 const nextDomain = next ? getDomain(next.slug) : undefined;
 
-const pad = (n: number) => String(n).padStart(2, "0");
+const practiceHref = `/practice/${domainData.slug}`;
+
+/** The legend, in words: the glyph shape AND its name, never colour alone. */
+const LEGEND = [
+  ["mastered", "Mastered", "≥80%, 5+ seen"],
+  ["familiar", "Familiar", "50–79%"],
+  ["attempted", "Attempted", "<50%"],
+  ["none", "No record", ""],
+] as const;
 ---
 
-<BaseLayout title={domainData.title} description={blurb} activeNav="catalog">
+<BaseLayout
+  title={domainData.title}
+  description={blurb}
+  activeNav="catalog"
+  layout="app"
+  crumbs={[{ label: "Catalog", href: "/catalog" }, { label: domainData.title }]}
+>
   {/*
-    The `.atl` root for this surface (AtlasFoundation.astro, CONTRACT.md §13).
-    A properties-only wrapper: `atl` carries the atlas tokens and `--atl-ch`
-    carries this domain's single channel colour, resolved at build time so it is
-    always a `var()` reference and can never resolve to nothing.
+    The OUTERMOST wrapper carries the scripts' build-time hooks (BaseLayout owns
+    <main>). `data-dm-domain` keys the mastery lookup; nothing is read back from text.
   */}
-  <div
-    class="atl atl-domain"
-    style={atlasChannelStyle(domainData.slug)}
-    data-dm-root
-    data-dm-domain={domainData.slug}
-  >
-    {/* ---------------------------------------------------------------- */}
-    {/* 1. THE SPINE — the breadcrumb as a transit line                  */}
-    {/* ---------------------------------------------------------------- */}
-    <nav class="atl-route dm-route" aria-label="Breadcrumb">
-      <ol class="atl-route__list">
-        <li class="atl-wp atl-wp--passed atl-wp--far">
-          <span class="atl-wp__node" aria-hidden="true"></span>
-          <a href="/">Home</a>
-        </li>
-        <li class="atl-wp atl-wp--passed atl-wp--far">
-          <span class="atl-wp__seg" aria-hidden="true"></span>
-          <span class="atl-wp__node" aria-hidden="true"></span>
-          <a href="/catalog">Catalog</a>
-        </li>
-        {pos && (
-          <li class="atl-wp atl-wp--passed atl-wp--mhead">
-            <span class="atl-wp__seg" aria-hidden="true"></span>
-            <span class="atl-wp__node" aria-hidden="true"></span>
-            <a href={pos.href}>{pos.label}</a>
-          </li>
+  <div class="domain-page" data-dm-root data-dm-domain={domainData.slug}>
+    {/* The page's own glyphs: the four mastery levels and the CTA's play mark. */}
+    <svg class="dm-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+      <symbol id="dm-g-mastered" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6.5" fill="currentColor" stroke="none"></circle>
+        <path d="m5.2 8.2 1.9 1.9 3.7-3.9" style="stroke: var(--color-surface)" stroke-width="1.8"></path>
+      </symbol>
+      <symbol id="dm-g-familiar" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"></circle>
+        <path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" stroke="none"></path>
+      </symbol>
+      <symbol id="dm-g-attempted" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"></circle>
+        <path d="M8 2a6 6 0 0 1 6 6H8z" fill="currentColor" stroke="none"></path>
+      </symbol>
+      <symbol id="dm-g-none" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6" stroke-dasharray="2.4 2.2"></circle>
+      </symbol>
+      <symbol id="dm-i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z"></path></symbol>
+    </svg>
+
+    <div class="dm-grid">
+      {/* ---------------------------------------------------------------- */}
+      {/* 1. THE HERO — title, blurb, chips, Continue / Start               */}
+      {/* ---------------------------------------------------------------- */}
+      <header class="dm-hero">
+        <div class="dm-chips">
+          {pos && (
+            <span class="dm-chip dm-chip--acc">
+              <span class="dm-chip__dot" aria-hidden="true"></span>
+              {`${pos.label} · domain ${pad(pos.index)} of ${pad(pos.total)}`}
+            </span>
+          )}
+          <span class="dm-chip">{`${total} ${topicsWord}`}</span>
+          <span class="dm-chip">{questionsLabel}</span>
+          {/* An em dash until the store is read: "0" would be a claim about the reader. */}
+          <span class="dm-chip">
+            <span><span data-dm-mastered>—</span>{`/${total} mastered`}</span>
+          </span>
+        </div>
+        <h1 class="dm-title">{domainData.title}</h1>
+        <p class="dm-lead">{blurb}</p>
+        {first && (
+          <div class="dm-actions">
+            {/*
+              An ordinary link. Topic 01 is build-time truth, so it works with no JS;
+              the hydrator retargets it by the rule in the file header.
+            */}
+            <a class="dm-cta" id="dm-route-resume" href={`/topic/${domainData.slug}/${first.slug}`} data-dm-resume>
+              <svg class="dm-cta__play" aria-hidden="true"><use href="#dm-i-play"></use></svg>
+              <span class="dm-cta__verb" data-dm-resume-verb>Start</span>
+              <span class="dm-cta__sep" aria-hidden="true">·</span>
+              <span class="dm-cta__t">
+                <span class="sr-only">topic </span><span class="dm-cta__n" data-dm-resume-n>01</span>{" "}
+                <span data-dm-resume-title>{first.title}</span>
+              </span>
+            </a>
+            <p class="dm-why" data-dm-resume-why>The first topic in this domain's learning order.</p>
+          </div>
         )}
-        <li class="atl-wp atl-wp--here">
-          <span class="atl-wp__seg" aria-hidden="true"></span>
-          <span class="atl-wp__node" aria-hidden="true"></span>
-          <span aria-current="page">{domainData.title}</span>
-        </li>
-      </ol>
-    </nav>
+      </header>
 
-    {/* ---------------------------------------------------------------- */}
-    {/* 2. HEADER — eyebrow states the position, h1 states the place     */}
-    {/* ---------------------------------------------------------------- */}
-    <header class="dm-head">
-      {pos && (
-        <p class="atl-label dm-eyebrow">
-          <span class="dm-eyebrow__tick" aria-hidden="true"></span>
-          Domain {pad(pos.index)} of {pad(pos.total)} · {pos.label}
-        </p>
-      )}
-      <h1 class="atl-h1">{domainData.title}</h1>
-      <p class="atl-lead dm-lead">{blurb}</p>
-    </header>
+      {/* ---------------------------------------------------------------- */}
+      {/* 2. THE INDEX PANEL — title, blurb, filter, groups                 */}
+      {/* ---------------------------------------------------------------- */}
+      <aside class="dm-panel" aria-label="Domain index" data-zen-hide>
+        <div class="dm-panel__in">
+          <a class="dm-skip" href="#dm-topics">Skip to the topics</a>
+          <div class="dm-ph">
+            <div class="dm-ph__top">
+              <p class="dm-lbl">Index</p>
+              <span class="dm-ph__meta">{panelMeta}</span>
+            </div>
+            <p class="dm-ph__title">{domainData.title}</p>
+            <p class="dm-ph__blurb">{blurb}</p>
+          </div>
 
-    {/* ---------------------------------------------------------------- */}
-    {/* 3. THE TERRITORY PANEL — figures, cells, legend, routes          */}
-    {/* ---------------------------------------------------------------- */}
-    <section class="dm-territory" aria-labelledby="dm-terr-h">
-      <h2 class="sr-only" id="dm-terr-h">Your coverage of this domain</h2>
+          <div class="dm-find">
+            <label class="dm-filter">
+              <svg class="si" aria-hidden="true"><use href="#si-search"></use></svg>
+              <span class="sr-only">Filter topics by title</span>
+              <input
+                id="subtopic-filter"
+                type="search"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Filter topics"
+                aria-describedby="filter-status"
+              />
+            </label>
+            {/* Visible AND a live region; min-height reserves its line, so typing
+                cannot shift the list underneath it. */}
+            <p class="dm-status" id="filter-status" role="status" aria-live="polite"></p>
+          </div>
 
-      <dl class="dm-figs">
-        <div class="dm-fig">
-          <dt class="atl-micro dm-figlabel">Subtopics</dt>
-          <dd class="atl-fig">{domainData.subtopicCount}</dd>
+          <nav class:list={["dm-gnav", { "dm-gnav--single": !grouped }]} aria-label="Jump to a group">
+            <ol class="dm-groups">
+              {groups.map((g) => (
+                <li>
+                  <a class="dm-groups__link" href={grouped ? `#${g.anchor}` : "#dm-topics"} data-dm-gnav={g.key} data-total={g.rows.length}>
+                    <span class="dm-groups__n" aria-hidden="true">{g.n}</span>
+                    <span class="dm-groups__t">{g.label}</span>
+                    <span class="dm-groups__c">
+                      <span data-dm-gnav-n>{g.rows.length}</span>
+                      <span class="sr-only"> topics</span>
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ol>
+          </nav>
         </div>
-        <div class="dm-fig">
-          <dt class="atl-micro dm-figlabel">Questions</dt>
-          <dd class="atl-fig">{domainData.questionCount.toLocaleString()}</dd>
-        </div>
-        <div class="dm-fig">
-          <dt class="atl-micro dm-figlabel">Covered</dt>
-          {/*
-            An em dash until a store has been read — with no JS the app genuinely
-            does not know, and "0" would be a claim about the reader.
-          */}
-          <dd class="atl-fig">
-            <span data-dm-covered>—</span><span class="dm-fig__den">
-              {" "}/ {domainData.subtopicCount}</span>
-          </dd>
-        </div>
-        <div class="dm-fig">
-          <dt class="atl-micro dm-figlabel">Missed q</dt>
-          <dd class="atl-fig" data-dm-missed>—</dd>
-        </div>
-      </dl>
+      </aside>
 
-      <div class="dm-meterblock">
-        <p class="atl-micro dm-figlabel">Territory</p>
-        {/*
-          ONE CELL PER SUBTOPIC — a count of places, not a percentage. The cells
-          ship in the "no record" state and the aria-label says so; the hydration
-          pass rewrites both. On a domain with far more legs than Docker's 16
-          (system-design has 94) the foundation's meter scrolls its own overflow
-          rather than pushing the page sideways.
-        */}
-        <div
-          class="atl-meter dm-meter"
-          role="img"
-          data-dm-meter
-          aria-label={`Coverage meter: ${domainData.subtopicCount} subtopics. Coverage not loaded.`}
-        >
-          {legs.map((_, i) => (
-            <span class="atl-cell" data-dm-cell={i + 1}></span>
+      {/* ---------------------------------------------------------------- */}
+      {/* 3. THE ROWS, by group — then 4. the routes onward                 */}
+      {/* ---------------------------------------------------------------- */}
+      <div class="dm-body">
+        <section class="dm-topics" id="dm-topics" aria-labelledby="dm-topics-h" tabindex="-1">
+          <div class="dm-topics__head">
+            <h2 class="dm-h2" id="dm-topics-h">Topics</h2>
+            <ul class="dm-legend">
+              {LEGEND.map(([level, name, rule]) => (
+                <li data-level={level}>
+                  <svg class="dm-g" aria-hidden="true"><use href={`#dm-g-${level}`}></use></svg>
+                  {name}
+                  {rule && <span class="dm-legend__rule">{rule}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {groups.map((g) => (
+            <section
+              class="dm-group"
+              id={grouped ? g.anchor : undefined}
+              data-dm-group={g.key}
+              aria-labelledby={grouped ? `${g.anchor}-h` : undefined}
+            >
+              {grouped && (
+                <div class="dm-group__head">
+                  <span class="dm-group__n" aria-hidden="true">{g.n}</span>
+                  <h3 class="dm-group__t" id={`${g.anchor}-h`}>{g.label}</h3>
+                  <span class="dm-group__meta">
+                    {`${g.rows.length} ${g.rows.length === 1 ? "topic" : "topics"} · ${g.questions.toLocaleString()} Qs`}
+                  </span>
+                </div>
+              )}
+              <ol class="dm-rows d3-shelf">
+                {g.rows.map((s) => (
+                  <SubtopicCard
+                    domain={domainData.slug}
+                    subtopic={s}
+                    index={indexOf.get(s.slug) ?? 0}
+                    total={total}
+                    groupKey={g.key}
+                  />
+                ))}
+              </ol>
+            </section>
           ))}
-        </div>
-        <ul class="atl-legend">
-          <li><span class="atl-key atl-key--read" aria-hidden="true"></span>Covered</li>
-          <li><span class="atl-key atl-key--here" aria-hidden="true"></span>Last here</li>
-          <li><span class="atl-key" aria-hidden="true"></span>No record</li>
-        </ul>
-      </div>
+          <p class="dm-noresults" id="no-results" hidden>No topic matches that filter.</p>
+        </section>
 
-      {/*
-        The three routes off this page. These are ordinary links and nothing
-        more: no key accelerator is bound to them. The single-character `R`/`P`/`D`
-        accelerators that once lived here were WITHDRAWN — see CONTRACT.md §13.1
-        (WCAG 2.1.4 Character Key Shortcuts). The drill route stays `hidden`
-        until the itinerary hydrator finds a missed answer to drill.
-      */}
-      <div class="dm-actions">
-        {firstLeg && (
-          <a
-            class="atl-cta"
-            id="dm-route-resume"
-            href={`/topic/${domainData.slug}/${firstLeg.slug}`}
-            data-dm-resume
-          >
-            <span data-dm-resume-label>Start at leg 01</span>
-          </a>
-        )}
-        <a
-          class="atl-cta atl-cta--ghost"
-          id="dm-route-practice"
-          href={`/practice/${domainData.slug}`}
-        >
-          Practice this domain
-        </a>
-        <a
-          class="atl-cta atl-cta--mark"
-          id="dm-route-drill"
-          href={`/practice/${domainData.slug}?review=1`}
-          hidden
-        >
-          Review <span data-dm-missed-c>0</span> missed
-        </a>
-      </div>
-    </section>
-
-    {/* ---------------------------------------------------------------- */}
-    {/* 4. THE ITINERARY — legs on one rail, plus the live filter        */}
-    {/* ---------------------------------------------------------------- */}
-    <section class="dm-section" id="itinerary" aria-labelledby="dm-it-h">
-      {/*
-        A real `h2`, not a labelled `<p>` as the mock had it: these are the page's
-        section heads, so the document outline should say so and `aria-labelledby`
-        should point at a heading. `.atl-label` sets font-size, weight and margin
-        itself and is (0,2,0), so it out-specifies Tailwind's heading preflight
-        and the h2 renders pixel-identically to the paragraph it replaces.
-      */}
-      <div class="atl-sechead">
-        <h2 class="atl-label" id="dm-it-h">01 / Itinerary</h2>
-      </div>
-
-      <div class="dm-filter">
-        <svg
-          width="18"
-          height="18"
-          viewBox="0 0 20 20"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          aria-hidden="true"
-        >
-          <circle cx="9" cy="9" r="6"></circle>
-          <path d="m14 14 3.5 3.5" stroke-linecap="round"></path>
-        </svg>
-        <label class="sr-only" for="subtopic-filter">Filter subtopics by title</label>
-        <input
-          id="subtopic-filter"
-          type="search"
-          autocomplete="off"
-          placeholder="Find a leg…"
-          aria-describedby="filter-status"
-        />
-      </div>
-      {/* Visible AND a live region: the count is useful to everyone, not only
-          to a screen reader. The min-height reserves its line so typing cannot
-          shift the itinerary underneath it. */}
-      <p class="atl-micro dm-filterstatus" id="filter-status" role="status" aria-live="polite"></p>
-
-      <ol class="dm-legs d3-shelf">
-        {legs.map((entry, i) => (
-          <SubtopicCard
-            domain={domainData.slug}
-            subtopic={entry.subtopic}
-            leg={i + 1}
-            legTotal={legTotal}
-          />
-        ))}
-      </ol>
-      <p class="atl-micro dm-noresults" id="no-results" hidden>
-        No leg matches that filter.
-      </p>
-    </section>
-
-    {/* ---------------------------------------------------------------- */}
-    {/* 5. THE ROUTE ONWARD — named, never a bare "back to top"          */}
-    {/* ---------------------------------------------------------------- */}
-    {next && nextDomain && (
-      <section class="dm-section dm-foot" aria-labelledby="dm-on-h">
-        <div class="atl-sechead">
-          <h2 class="atl-label" id="dm-on-h">02 / Onward</h2>
-        </div>
-        <a class="atl-onward atl-in" href={`/domain/${nextDomain.slug}`}>
-          <div class="dm-onward__row">
-            <p class="atl-micro dm-figlabel">
-              {next.sameTrack
-                ? `Next in ${next.trackLabel}`
-                : `New track · ${next.trackLabel}`} · domain {pad(next.index)} of{" "}
-              {pad(next.total)}
-            </p>
-            <p class="atl-micro">
-              {nextDomain.subtopicCount} subtopics ·{" "}
-              {nextDomain.questionCount.toLocaleString()} questions
+        {/* The whole-domain practice route, and the drill once there is one to run.
+            Both are ordinary links; the drill ships `hidden`. */}
+        <section class="dm-practice" aria-labelledby="dm-practice-h">
+          <div class="dm-practice__text">
+            <h2 class="dm-practice__title" id="dm-practice-h">Test yourself on the whole domain</h2>
+            <p class="dm-practice__sub">
+              {`Randomised rounds drawn from all ${questionsLabel} across ${total} ${topicsWord}.`}
             </p>
           </div>
-          <h3 class="atl-h3 dm-onward__title">{nextDomain.title}</h3>
-          <p class="dm-onward__blurb">
-            {domainBlurb(nextDomain.slug, nextDomain.subtopicCount)}
-          </p>
-        </a>
-      </section>
-    )}
-  </div>{/* /.atl.atl-domain */}
+          <div class="dm-practice__acts">
+            <a class="dm-cta" id="dm-route-practice" href={practiceHref}>
+              <svg class="dm-cta__play" aria-hidden="true"><use href="#dm-i-play"></use></svg>
+              Practice the whole domain
+            </a>
+            <a class="dm-ghost" id="dm-route-drill" href={`${practiceHref}?review=1`} hidden>
+              <span>Review <span data-dm-missed-c>0</span> missed</span>
+            </a>
+          </div>
+        </section>
+
+        {/* The named route onward: the next domain, never a bare "back to top". */}
+        {next && nextDomain && (
+          <section class="dm-onward-sec" aria-labelledby="dm-onward-h">
+            <h2 class="dm-lbl dm-onward-sec__h" id="dm-onward-h">Onward</h2>
+            <a class="dm-onward" id="dm-route-next" href={`/domain/${nextDomain.slug}`}>
+              <span class="dm-onward__row">
+                <span class="dm-onward__lbl">
+                  {`${next.sameTrack ? `Next in ${next.trackLabel}` : `New track · ${next.trackLabel}`} · domain ${pad(next.index)} of ${pad(next.total)}`}
+                </span>
+                <span class="dm-onward__lbl">
+                  {`${nextDomain.subtopicCount} topics · ${nextDomain.questionCount.toLocaleString()} questions`}
+                </span>
+              </span>
+              <h3 class="dm-onward__title">{nextDomain.title}</h3>
+              <span class="dm-onward__blurb">{domainBlurb(nextDomain.slug, nextDomain.subtopicCount)}</span>
+              <span class="dm-onward__go">Open the domain <span aria-hidden="true">→</span></span>
+            </a>
+          </section>
+        )}
+      </div>
+    </div>
+  </div>
 </BaseLayout>
 
-{/* The shared atlas foundation. Renders nothing but a hoisted
-    `<style is:global>` block; see AtlasFoundation.astro for the six authoring
-    rules it inherits from CONTRACT.md §12. */}
-<AtlasFoundation />
-
 {/*
-  `is:global`, not scoped, for the same reason SubtopicCard's block is: every
-  selector is `.atl`-prefixed per §12 rule 1, which is what keeps a page rule
-  (0,2,0) above any Tailwind utility (0,1,0) and stops a lingering stylesheet
-  restyling another page after a ClientRouter navigation. Astro emits a page's
-  own style block AFTER the shared foundation chunk, so at equal specificity
-  these win — exactly the order §12 rule 4 describes.
+  `is:global`, not scoped: SubtopicCard's rows live in this wrapper, and every selector
+  names `.domain-page`, so a lingering stylesheet cannot restyle another page after a
+  ClientRouter navigation. Global tokens only (CONTRACT §8, §15.2).
 */}
 <style is:global>
-  /* ── the spine sits above the hero, in its own row ──────────────────── */
-  .atl.atl-domain .dm-route { margin-bottom: 1.5rem; }
-
-  /* ── header ─────────────────────────────────────────────────────────── */
-  .atl.atl-domain .dm-head { padding-top: 0.5rem; }
-  .atl.atl-domain .dm-eyebrow {
-    display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.9rem;
+  .domain-page {
+    --dm-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    position: relative;
   }
-  /* A 3px channel tick: the channel as a GRAPHIC on the page ground. */
-  .atl.atl-domain .dm-eyebrow__tick {
-    width: 3px; height: 1.05em; background: var(--atl-ch); flex: none;
-  }
-  .atl.atl-domain .dm-lead { margin-top: 1rem; }
-
-  /* ── the territory panel: figures + cells + legend, hairline top ───── */
-  .atl.atl-domain .dm-territory {
-    margin-top: 2rem; padding-top: 1.25rem;
-    border-top: 1px solid var(--atl-rule);
-    display: grid; gap: 1.5rem;
-  }
-  .atl.atl-domain .dm-figs {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1.25rem 1.5rem; margin: 0;
-  }
-  @media (min-width: 640px) {
-    .atl.atl-domain .dm-figs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  }
-  .atl.atl-domain .dm-fig dt { margin: 0 0 0.35rem; }
-  .atl.atl-domain .dm-fig dd { margin: 0; }
-  .atl.atl-domain .dm-figlabel { text-transform: uppercase; letter-spacing: 0.09em; }
-  /* The denominator is quieter than the figure: "3 / 16" reads as one fact. */
-  .atl.atl-domain .dm-fig__den { color: var(--atl-ink-3); font-size: 0.5em; }
-
-  /* `minmax(0, …)` on the track and the meter's own overflow scrolling are what
-     keep a 94-cell meter from widening the page at 360px. */
-  .atl.atl-domain .dm-meterblock {
-    display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.7rem;
-  }
-  .atl.atl-domain .dm-meter { min-width: 0; }
-
-  .atl.atl-domain .dm-actions {
-    display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.25rem;
+  .domain-page .dm-sprite {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
   }
 
-  /* ── section rhythm, matching the marketing pages' `.ins` cadence ───── */
-  .atl.atl-domain .dm-section { margin-top: clamp(2.5rem, 1.9rem + 3vw, 4rem); }
-  .atl.atl-domain .dm-foot { padding-bottom: 1rem; }
-
-  /* ── the filter: a hairline, not a box ──────────────────────────────── */
-  .atl.atl-domain .dm-filter {
-    display: flex; align-items: center; gap: 0.6rem;
-    border-bottom: 1px solid var(--atl-rule-strong);
-    padding-bottom: 0.35rem;
+  /* ---- the grid ------------------------------------------------------ */
+  /* DOM order is hero, panel, body. One column below 1024px. At >=1024px the
+     panel takes the left column across both rows; zen hides it (`data-zen-hide`)
+     and collapses the grid back to one column. */
+  .domain-page .dm-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    min-height: calc(100dvh - var(--hdr-h));
   }
-  .atl.atl-domain .dm-filter:focus-within { border-color: var(--atl-ch); }
-  .atl.atl-domain .dm-filter input {
-    flex: 1 1 auto; min-width: 0; min-height: 44px;
-    background: transparent; border: 0; outline: 0; color: var(--atl-ink);
-    font-family: var(--atl-mono); font-size: var(--atl-t-label);
+  .domain-page .dm-hero,
+  .domain-page .dm-body {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 60rem;
+    min-width: 0;
+    margin-inline: auto;
+    padding-inline: 1.5rem;
+  }
+  @media (min-width: 1024px) {
+    .domain-page .dm-grid {
+      grid-template-columns: var(--route-w) minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
+    }
+    .domain-page .dm-panel {
+      grid-column: 1;
+      grid-row: 1 / span 2;
+    }
+    .domain-page .dm-hero {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .domain-page .dm-body {
+      grid-column: 2;
+      grid-row: 2;
+    }
+  }
+  html[data-zen="on"] .domain-page .dm-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  html[data-zen="on"] .domain-page .dm-hero,
+  html[data-zen="on"] .domain-page .dm-body {
+    grid-column: 1;
+  }
+  @media (max-width: 639px) {
+    .domain-page .dm-hero,
+    .domain-page .dm-body {
+      padding-inline: 1rem;
+    }
+  }
+
+  /* ---- the hero ------------------------------------------------------ */
+  .domain-page .dm-hero {
+    padding-top: 2.5rem;
+    padding-bottom: 1.75rem;
+  }
+  @media (max-width: 639px) {
+    .domain-page .dm-hero {
+      padding-top: 1.5rem;
+      padding-bottom: 1.25rem;
+    }
+  }
+  .domain-page .dm-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 1rem;
+  }
+  .domain-page .dm-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    background: var(--color-surface);
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1 var(--dm-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .domain-page .dm-chip--acc {
+    border-color: color-mix(in srgb, var(--color-primary) 35%, transparent);
+    background: color-mix(in srgb, var(--color-primary) 9%, var(--color-surface));
+    color: var(--color-primary);
+  }
+  .domain-page .dm-chip__dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--color-primary);
+    box-shadow: 0 0 6px var(--color-primary);
+  }
+  .domain-page .dm-title {
+    margin: 0 0 0.75rem;
+    color: var(--color-text);
+    font-size: clamp(1.75rem, 1.2rem + 1.6vw, 2.375rem);
+    font-weight: 650;
+    line-height: 1.14;
+    letter-spacing: -0.026em;
+    text-wrap: balance;
+  }
+  .domain-page .dm-lead {
+    max-width: 68ch;
+    margin: 0 0 1.5rem;
+    color: var(--color-text-muted);
+    font-size: 1rem;
+    line-height: 1.6;
+  }
+  /* `minmax(0, 1fr)`: an `auto` track would grow to the CTA's nowrap min-content
+     (a long topic title) and push the page sideways at 390px; this lets the CTA's
+     `max-width: 100%` hold and its title ellipsize instead. */
+  .domain-page .dm-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 0.5rem;
+  }
+  .domain-page .dm-why {
+    margin: 0;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font-size: 0.75rem;
+  }
+
+  /* The gradient CTA: `--grad-primary` with its own label token (§15.2's two-token
+     rule), a top sheen, an orange halo. Lifts 1px on hover. */
+  .domain-page .dm-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    box-sizing: border-box;
+    border-radius: var(--radius-sm);
+    background:
+      linear-gradient(180deg, rgb(255 255 255 / 0.2), transparent 55%),
+      var(--grad-primary);
+    color: var(--color-on-grad);
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.2;
+    text-decoration: none;
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-primary) 40%, transparent),
+      0 8px 22px -8px color-mix(in srgb, var(--color-primary) 65%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 0.35);
+  }
+  .domain-page .dm-cta:hover {
+    color: var(--color-on-grad);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .domain-page .dm-cta {
+      transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+    }
+    .domain-page .dm-cta:hover {
+      transform: translateY(-1px);
+    }
+  }
+  .domain-page .dm-cta__play {
+    flex: none;
+    width: 0.875rem;
+    height: 0.875rem;
+    fill: currentColor;
+  }
+  .domain-page .dm-cta__verb {
+    flex: none;
+  }
+  .domain-page .dm-cta__sep {
+    flex: none;
+    opacity: 0.55;
+  }
+  .domain-page .dm-cta__t {
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 550;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .domain-page .dm-cta__n {
+    font: 600 0.75rem/1 var(--dm-mono);
+    opacity: 0.75;
+  }
+  .domain-page .dm-ghost {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-size: 0.875rem;
+    font-weight: 550;
+    text-decoration: none;
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .domain-page .dm-ghost:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
+    color: var(--color-text);
+  }
+  /* (0,2,0) beats the global `[hidden]` reset (0,1,0): the companion rule. */
+  .domain-page .dm-ghost[hidden] {
+    display: none;
+  }
+
+  /* ---- the index panel ----------------------------------------------- */
+  /* Below 1024px: inline under the hero — the filter and a horizontal row of group
+     chips. The title and blurb repeat the hero, so they go. */
+  .domain-page .dm-panel {
+    min-width: 0;
+  }
+  .domain-page .dm-panel__in {
+    position: relative;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 60rem;
+    margin-inline: auto;
+    padding: 0 1.5rem;
+  }
+  @media (max-width: 639px) {
+    .domain-page .dm-panel__in {
+      padding: 0 1rem;
+    }
+  }
+  .domain-page .dm-ph {
+    display: none;
+  }
+  .domain-page .dm-skip {
+    position: absolute;
+    left: 12px;
+    top: 8px;
+    z-index: 2;
+    padding: 6px 10px;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-size: 0.8125rem;
+    transform: translateY(-200%);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .domain-page .dm-skip:focus {
+    transform: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .domain-page .dm-find {
+    display: grid;
+    gap: 6px;
+  }
+  .domain-page .dm-filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text-faint, var(--color-text-muted));
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .domain-page .dm-filter:focus-within {
+    border-color: color-mix(in srgb, var(--color-primary) 60%, transparent);
+    box-shadow: 0 0 0 3px var(--color-accent-soft);
+  }
+  .domain-page .dm-filter .si {
+    flex: none;
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  .domain-page .dm-filter input {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--color-text);
+    font: inherit;
+    font-size: 0.875rem;
+  }
+  .domain-page .dm-filter input::placeholder {
+    color: var(--color-text-faint, var(--color-text-muted));
+  }
+  /* With no script the field could filter nothing, so it does not ship a promise. */
+  @media (scripting: none) {
+    .domain-page .dm-find {
+      display: none;
+    }
+  }
+  .domain-page .dm-status {
+    min-height: 1.2em;
+    margin: 0;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 0.6875rem/1.2 var(--dm-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The groups: a horizontal chip row below 1024px (it scrolls itself, never the
+     page), a list in the panel above. One group is not a choice, so on a phone a
+     single-group domain shows no chip row at all. */
+  .domain-page .dm-gnav {
+    min-width: 0;
+    margin-top: 6px;
+  }
+  .domain-page .dm-gnav--single {
+    display: none;
+  }
+  /* `position: relative` makes the row the containing block of the chips' `.sr-only`
+     spans (absolutely positioned). Without it they resolve against `.dm-panel__in`,
+     escape this scroll container's clip, and widen the page to ~1300px at 390. */
+  .domain-page .dm-groups {
+    position: relative;
+    display: flex;
+    gap: 6px;
+    margin: 0 -1rem;
+    padding: 2px 1rem 6px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    list-style: none;
+  }
+  .domain-page .dm-groups::-webkit-scrollbar {
+    display: none;
+  }
+  .domain-page .dm-groups li {
+    flex: none;
+  }
+  .domain-page .dm-groups__link {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: var(--color-surface);
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .domain-page .dm-groups__link:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
+    color: var(--color-text);
+  }
+  .domain-page .dm-groups__n {
+    display: none;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.6875rem/18px var(--dm-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .domain-page .dm-groups__c {
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.6875rem/18px var(--dm-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  /* A filter with no match in this group: dimmed, still a link. */
+  .domain-page .dm-groups__link.is-empty {
+    opacity: 0.45;
+  }
+
+  @media (min-width: 1024px) {
+    .domain-page .dm-panel {
+      position: sticky;
+      top: var(--hdr-h);
+      align-self: start;
+      height: calc(100dvh - var(--hdr-h));
+      overflow: hidden;
+      border-right: 1px solid var(--color-border);
+      background: var(--color-bg-2);
+    }
+    .domain-page .dm-panel__in {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      max-width: none;
+      padding: 0;
+    }
+    .domain-page .dm-ph {
+      display: grid;
+      gap: 8px;
+      padding: 14px 14px 12px;
+    }
+    .domain-page .dm-ph__top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 28px;
+    }
+    .domain-page .dm-ph__meta {
+      margin-left: auto;
+      color: var(--color-text-faint, var(--color-text-muted));
+      font: 0.6875rem/1 var(--dm-mono);
+      white-space: nowrap;
+    }
+    .domain-page .dm-ph__title {
+      margin: 0;
+      color: var(--color-text);
+      font-size: 0.9375rem;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    .domain-page .dm-ph__blurb {
+      display: -webkit-box;
+      margin: 0;
+      overflow: hidden;
+      color: var(--color-text-muted);
+      font-size: 0.78125rem;
+      line-height: 1.5;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 4;
+      line-clamp: 4;
+    }
+    .domain-page .dm-find {
+      padding: 0 14px 10px;
+      border-bottom: 1px solid var(--color-border);
+    }
+    .domain-page .dm-gnav,
+    .domain-page .dm-gnav--single {
+      display: block;
+      flex: 1;
+      min-height: 0;
+      margin: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    .domain-page .dm-groups {
+      display: grid;
+      gap: 0;
+      margin: 0;
+      padding: 6px 8px 12px;
+      overflow: visible;
+    }
+    .domain-page .dm-groups__link {
+      display: grid;
+      grid-template-columns: 20px minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 8px;
+      min-height: 36px;
+      padding: 8px 8px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: none;
+      font-size: 0.8125rem;
+      line-height: 1.35;
+      white-space: normal;
+    }
+    .domain-page .dm-groups__link:hover {
+      border-color: transparent;
+      background: var(--color-surface-2);
+    }
+    .domain-page .dm-groups__n {
+      display: block;
+    }
+    .domain-page .dm-groups__c {
+      text-align: right;
+    }
+  }
+  @media (min-width: 1024px) and (pointer: coarse) {
+    .domain-page .dm-groups__link {
+      min-height: 44px;
+    }
+  }
+  .domain-page .dm-lbl {
+    margin: 0;
+    color: var(--color-primary);
+    font: 600 0.6875rem/1 var(--dm-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  /* ---- the rows ------------------------------------------------------ */
+  .domain-page .dm-body {
+    padding-top: 1.5rem;
+    padding-bottom: 3rem;
+  }
+  @media (min-width: 1024px) {
+    .domain-page .dm-body {
+      padding-top: 0;
+    }
+  }
+  .domain-page .dm-topics {
+    scroll-margin-top: calc(var(--hdr-h) + 1rem);
+  }
+  .domain-page .dm-topics:focus {
+    outline: none;
+  }
+  .domain-page .dm-topics__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem 1.25rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--color-border);
+  }
+  .domain-page .dm-h2 {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .domain-page .dm-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+  .domain-page .dm-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .domain-page .dm-legend li[data-level="none"] {
+    color: var(--color-text-faint, var(--color-text-muted));
+  }
+  .domain-page .dm-legend__rule {
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 0.6875rem/1 var(--dm-mono);
+  }
+  .domain-page .dm-group {
+    margin-top: 1.5rem;
+    scroll-margin-top: calc(var(--hdr-h) + 1rem);
+  }
+  .domain-page .dm-group[hidden],
+  .domain-page .dm-noresults[hidden] {
+    display: none;
+  }
+  .domain-page .dm-group__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    margin-bottom: 8px;
+  }
+  .domain-page .dm-group__n {
+    color: var(--color-primary);
+    font: 600 0.6875rem/1 var(--dm-mono);
     letter-spacing: 0.04em;
   }
-  .atl.atl-domain .dm-filter input::placeholder {
-    color: var(--atl-ink-3); text-transform: uppercase;
+  .domain-page .dm-group__t {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 0.9375rem;
+    font-weight: 600;
   }
-  .atl.atl-domain .dm-filter svg { flex: none; color: var(--atl-ink-3); }
-  .atl.atl-domain .dm-filterstatus { margin-top: 0.6rem; min-height: 1.4em; }
-  .atl.atl-domain .dm-noresults { margin-top: 1rem; }
-  /* (0,2,0) beats Tailwind's `[hidden]` reset (0,1,0) — but only `.atl-micro`
-     sets `margin`, not `display`, so state the display rule explicitly. */
-  .atl.atl-domain .dm-noresults[hidden] { display: none; }
+  .domain-page .dm-group__meta {
+    margin-left: auto;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 0.6875rem/1 var(--dm-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  /* A panel per group: hairline, sheen. 4px of padding so a shelf row's depth
+     (it narrows a few px as it leans back) never meets the border. */
+  .domain-page .dm-rows {
+    margin: 0;
+    padding: 4px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+    list-style: none;
+  }
+  .domain-page .dm-noresults {
+    margin: 1.5rem 0 0;
+    padding: 1.25rem;
+    border: 1px dashed var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-lg);
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+    text-align: center;
+  }
 
-  /* ── the itinerary list ─────────────────────────────────────────────── */
-  .atl.atl-domain .dm-legs {
-    list-style: none; margin: 0.75rem 0 0; padding: 0;
+  /* ---- the routes onward -------------------------------------------- */
+  .domain-page .dm-practice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 2.5rem;
+    padding: 1.25rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background:
+      linear-gradient(180deg, var(--color-accent-soft), transparent 80%),
+      var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
   }
-
-  /* ── the route onward ───────────────────────────────────────────────── */
-  .atl.atl-domain .dm-onward__row {
-    display: flex; align-items: baseline; justify-content: space-between;
-    gap: 1rem; flex-wrap: wrap;
+  .domain-page .dm-practice__text {
+    min-width: 0;
   }
-  .atl.atl-domain .dm-onward__title { margin-top: 0.6rem; }
-  .atl.atl-domain .dm-onward__blurb {
-    margin: 0.5rem 0 0; max-width: 62ch;
-    font-size: var(--atl-t-label); line-height: 1.55; color: var(--atl-ink-2);
+  .domain-page .dm-practice__title {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .domain-page .dm-practice__sub {
+    margin: 0.25rem 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+  }
+  .domain-page .dm-practice__acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .domain-page .dm-onward-sec {
+    margin-top: 2rem;
+  }
+  .domain-page .dm-onward-sec__h {
+    margin-bottom: 0.75rem;
+  }
+  .domain-page .dm-onward {
+    display: grid;
+    gap: 0.4rem;
+    padding: 1rem 1.125rem;
+    border: 1px solid color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+    border-radius: var(--radius-lg);
+    background:
+      linear-gradient(180deg, var(--color-accent-soft), transparent 70%),
+      var(--color-surface);
+    color: var(--color-text);
+    text-decoration: none;
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .domain-page .dm-onward:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 60%, var(--color-border));
+    color: var(--color-text);
+  }
+  .domain-page .dm-onward__row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+  }
+  .domain-page .dm-onward__lbl {
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1.3 var(--dm-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .domain-page .dm-onward__title {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .domain-page .dm-onward__blurb {
+    display: block;
+    max-width: 68ch;
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+  .domain-page .dm-onward__go {
+    color: var(--color-primary);
+    font-size: 0.875rem;
+    font-weight: 600;
   }
 </style>
 
 <script>
   /**
-   * The live title filter over the itinerary. Progressive enhancement: the list
-   * ships complete and every leg is reachable with the script absent.
+   * The live title filter. Progressive enhancement: every row ships, and every row is
+   * reachable with the script absent. Bound once per input element (`dataset.bound`),
+   * so a repeat `astro:page-load` cannot stack listeners. It reads the build-time
+   * `data-title` / `data-dm-group-key` / `data-total` attributes only.
    */
-  function bindLegFilter() {
-    const input = document.getElementById("subtopic-filter") as HTMLInputElement | null;
-    if (!input || input.dataset.bound) return;
+  function bindTopicFilter() {
+    const root = document.querySelector<HTMLElement>(".domain-page[data-dm-domain]");
+    const input = root?.querySelector<HTMLInputElement>("#subtopic-filter");
+    if (!root || !input || input.dataset.bound) return;
     input.dataset.bound = "1";
 
-    const legs = Array.from(document.querySelectorAll<HTMLElement>(".dm-leg"));
-    const noResults = document.getElementById("no-results");
-    const status = document.getElementById("filter-status");
+    const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-dm-row]"));
+    const groups = Array.from(root.querySelectorAll<HTMLElement>("[data-dm-group]"));
+    const navLinks = Array.from(root.querySelectorAll<HTMLElement>("[data-dm-gnav]"));
+    const noResults = root.querySelector<HTMLElement>("#no-results");
+    const status = root.querySelector<HTMLElement>("#filter-status");
 
     function apply() {
       const q = input!.value.trim().toLowerCase();
+      const perGroup = new Map<string, number>();
       let visible = 0;
-      for (const leg of legs) {
-        const show = q === "" || (leg.dataset.title || "").includes(q);
-        leg.hidden = !show;
-        if (show) visible++;
+      for (const row of rows) {
+        const show = q === "" || (row.dataset.title || "").includes(q);
+        row.hidden = !show;
+        if (show) {
+          visible++;
+          const key = row.dataset.dmGroupKey || "";
+          perGroup.set(key, (perGroup.get(key) || 0) + 1);
+        }
+      }
+      for (const sec of groups) sec.hidden = !perGroup.get(sec.dataset.dmGroup || "");
+      for (const link of navLinks) {
+        const n = perGroup.get(link.dataset.dmGnav || "") || 0;
+        const count = link.querySelector<HTMLElement>("[data-dm-gnav-n]");
+        if (count) count.textContent = q === "" ? link.dataset.total || "" : String(n);
+        link.classList.toggle("is-empty", q !== "" && n === 0);
       }
       if (noResults) noResults.hidden = visible > 0;
       if (status) {
         status.textContent =
-          q === "" ? "" : `${visible} ${visible === 1 ? "leg" : "legs"} match`;
+          q === "" ? "" : `${visible} ${visible === 1 ? "topic matches" : "topics match"}`;
       }
     }
 
     input.addEventListener("input", apply);
-    // A restored value (back/forward, or a browser that repopulates the field)
-    // must not leave the list and the readout disagreeing.
+    // A restored value (back/forward, or a browser that repopulates the field) must
+    // not leave the list and the readout disagreeing.
     if (input.value) apply();
   }
-  document.addEventListener("astro:page-load", bindLegFilter);
-  bindLegFilter();
+  document.addEventListener("astro:page-load", bindTopicFilter);
+  bindTopicFilter();
 </script>
 
 <script>
   /**
-   * ONE hydration pass over the itinerary: one read of each progress store, then
-   * a single loop over the legs (<=94 rows). The version this replaced called
-   * `missedCount()` once per card, which re-read and re-parsed the whole answer
-   * map N times.
+   * ONE hydration pass: one `computeMastery()` call (one read and one parse of
+   * `ip:answers:v1`), then a single loop over the rows. Everything it writes comes from
+   * that store plus the rows' build-time `data-*` attributes; it never reads back what
+   * it wrote, so running it twice paints the same page.
    *
-   * Everything written here is derived from stored evidence, and the vocabulary
-   * is chosen so nothing overstates it — see the file header for why this page
-   * says COVERED / NO RECORD rather than READ / NOT VISITED.
+   * Vocabulary (§13.2): a level from the store, or `No record` when the store holds
+   * nothing for the topic. Never "not started" and never "not visited".
    */
-  import { readAnswers } from "@lib/progress";
-  import { READ_KEY, readStore } from "@lib/reading";
+  import { ANSWERS_KEY, computeMastery, type MasteryLevel } from "@lib/progress";
 
-  interface LegState {
-    seen: number;
-    correct: number;
-    missed: number;
-    /** Most recent evidence of any kind, epoch ms. 0 = no record. */
-    ts: number;
-    /** Sections the reading detector recorded (0 on un-instrumented topics). */
-    sections: number;
-  }
+  const LABEL: Record<MasteryLevel, string> = {
+    mastered: "Mastered",
+    familiar: "Familiar",
+    attempted: "Attempted",
+    none: "No record",
+  };
+  /** depth.css `.d3-shelf__row`: a mastered topic stands forward on the shelf. */
+  const DEPTH: Record<MasteryLevel, number> = {
+    mastered: 1,
+    familiar: 0.7,
+    attempted: 0.4,
+    none: 0,
+  };
 
-  function hydrateItinerary() {
-    const root = document.querySelector<HTMLElement>("[data-dm-root]");
+  function hydrateDomain() {
+    const root = document.querySelector<HTMLElement>(".domain-page[data-dm-domain]");
     if (!root) return;
     const domain = root.dataset.dmDomain || "";
-    const legs = Array.from(root.querySelectorAll<HTMLElement>(".dm-leg"));
-    if (!legs.length) return;
+    const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-dm-row]"));
+    if (!rows.length) return;
 
-    const answers = readAnswers();
-    const read = readStore(READ_KEY);
+    const mastery = computeMastery();
 
-    const per = new Map<string, LegState>();
-    const stateOf = (slug: string): LegState => {
-      let s = per.get(slug);
-      if (!s) {
-        s = { seen: 0, correct: 0, missed: 0, ts: 0, sections: 0 };
-        per.set(slug, s);
+    let mastered = 0;
+    let missed = 0;
+    let known = false;
+    let target = -1;
+
+    rows.forEach((li, i) => {
+      const m = mastery[`${domain}/${li.dataset.topicSlug || ""}`];
+      const level: MasteryLevel = m ? m.level : "none";
+      if (m && m.seen > 0) {
+        known = true;
+        missed += m.seen - m.correct;
       }
-      return s;
-    };
+      if (level === "mastered") mastered++;
+      else if (target < 0) target = i;
 
-    for (const id in answers) {
-      const r = answers[id];
-      if (r.domain !== domain) continue;
-      const s = stateOf(r.topic_slug);
-      s.seen++;
-      if (r.correct) s.correct++;
-      else s.missed++;
-      if (r.ts > s.ts) s.ts = r.ts;
-    }
-    // Keys are exactly "<domain>/<slug>" and a slug never contains "/".
-    const prefix = domain + "/";
-    for (const key in read.t) {
-      if (!key.startsWith(prefix)) continue;
-      const s = stateOf(key.slice(prefix.length));
-      s.sections = read.t[key].s.length;
-      if (read.t[key].ts > s.ts) s.ts = read.t[key].ts;
-    }
-
-    const cells = Array.from(root.querySelectorAll<HTMLElement>("[data-dm-cell]"));
-    let coveredTotal = 0;
-    let missedTotal = 0;
-    let hereIndex = -1;
-    let hereTs = 0;
-    const covered: boolean[] = [];
-
-    legs.forEach((li, i) => {
-      const slug = li.dataset.topicSlug || "";
-      const s = per.get(slug);
-      const isCovered = !!s && (s.seen > 0 || s.sections > 0);
-      covered[i] = isCovered;
-      if (isCovered) coveredTotal++;
-      if (s) missedTotal += s.missed;
-      if (s && s.ts > hereTs) {
-        hereTs = s.ts;
-        hereIndex = i;
+      const slot = li.querySelector<HTMLElement>("[data-dm-mastery]");
+      if (slot) {
+        slot.dataset.level = level;
+        const detail = m && m.seen > 0 ? `${LABEL[level]} · ${m.pct}% of ${m.seen} seen` : LABEL[level];
+        slot.title = detail;
+        const glyph = slot.querySelector("[data-dm-glyph]");
+        if (glyph) glyph.setAttribute("href", `#dm-g-${level}`);
+        const label = slot.querySelector<HTMLElement>("[data-dm-mastery-label]");
+        if (label) label.textContent = `, ${detail}`;
       }
-
-      // The meta line: build-time truth first, then only what a store proves.
-      const meta = li.querySelector<HTMLElement>("[data-leg-meta]");
-      if (meta) {
-        const base = (meta.dataset.base ||= (meta.textContent || "").trim());
-        const parts = [base];
-        if (s && s.seen > 0) {
-          const pct = Math.round((s.correct / s.seen) * 100);
-          parts.push(`practised ${s.seen}`, `${pct}%`);
-        } else if (s && s.sections > 0) {
-          parts.push(`${s.sections} sections read`);
-        } else {
-          parts.push("no record");
-        }
-        if (s && s.missed > 0) parts.push(`${s.missed} to review`);
-        meta.textContent = parts.join(" · ");
-      }
+      li.style.setProperty("--d3-depth", String(DEPTH[level]));
     });
 
-    // `NEXT UP` is a positional SUGGESTION, not stored state: the first leg with
-    // no record after the one you were last on, wrapping to the first overall.
-    let nextIndex = -1;
-    for (let step = 1; step <= legs.length; step++) {
-      const i = (Math.max(hereIndex, 0) + step) % legs.length;
-      if (!covered[i]) {
-        nextIndex = i;
-        break;
-      }
-    }
-    if (hereIndex < 0) nextIndex = covered[0] ? nextIndex : 0;
+    // CONTINUE: the first topic in order that is not mastered. Nothing known: the first
+    // topic, "Start". Everything mastered: the first topic, "Revisit".
+    const allMastered = target < 0;
+    const at = known && !allMastered ? target : 0;
+    const verb = !known ? "Start" : allMastered ? "Revisit" : "Continue";
+    const why = !known
+      ? "The first topic in this domain's learning order."
+      : allMastered
+        ? "Every topic here is mastered. Start a review pass from the top."
+        : "The first topic in learning order you have not mastered yet.";
 
-    legs.forEach((li, i) => {
-      const isHere = i === hereIndex;
-      li.classList.toggle("is-covered", covered[i]);
-      li.classList.toggle("is-here", isHere);
-      // Depth = ground covered (depth.css .d3-shelf__row): a practised leg
-      // stands fully forward, a read-only leg halfway, an unvisited leg sits
-      // back on the shelf. The current leg is always forward.
-      const st = per.get(li.dataset.topicSlug || "");
-      const depth = isHere || (st && st.seen > 0) ? 1 : st && st.sections > 0 ? 0.6 : 0;
-      li.style.setProperty("--d3-depth", String(depth));
-      const link = li.querySelector<HTMLElement>(".dm-leg__link");
-      if (link) {
-        if (isHere) link.setAttribute("aria-current", "step");
-        else link.removeAttribute("aria-current");
-      }
-      const tag = li.querySelector<HTMLElement>("[data-leg-tag]");
+    rows.forEach((li, i) => {
+      const isNext = i === at;
+      li.classList.toggle("is-next", isNext);
+      const tag = li.querySelector<HTMLElement>("[data-dm-tag]");
       if (tag) {
-        const text = isHere
-          ? "Resume here"
-          : i === nextIndex
-            ? hereIndex < 0
-              ? "Start here"
-              : "Next up"
-            : "";
-        tag.textContent = text;
-        tag.hidden = !text;
-      }
-      const cell = cells[i];
-      if (cell) {
-        cell.classList.toggle("is-read", covered[i] && !isHere);
-        cell.classList.toggle("is-here", isHere);
+        tag.textContent = isNext ? (known ? "Up next" : "Start here") : "";
+        tag.hidden = !isNext;
       }
     });
 
-    const coveredFig = root.querySelector<HTMLElement>("[data-dm-covered]");
-    if (coveredFig) coveredFig.textContent = String(coveredTotal);
-    const missedFig = root.querySelector<HTMLElement>("[data-dm-missed]");
-    if (missedFig) missedFig.textContent = String(missedTotal);
-
-    const meter = root.querySelector<HTMLElement>("[data-dm-meter]");
-    if (meter) {
-      const sentences = [
-        `${legs.length} subtopics.`,
-        `${coveredTotal} covered.`,
-        hereIndex >= 0 ? `You were last on subtopic ${hereIndex + 1}.` : "",
-        `${legs.length - coveredTotal} with no record.`,
-      ].filter(Boolean);
-      meter.setAttribute("aria-label", sentences.join(" "));
+    const row = rows[at];
+    const cta = root.querySelector<HTMLAnchorElement>("[data-dm-resume]");
+    if (cta && row) {
+      cta.href = `/topic/${domain}/${row.dataset.topicSlug || ""}`;
+      const set = (sel: string, text: string) => {
+        const el = root.querySelector<HTMLElement>(sel);
+        if (el) el.textContent = text;
+      };
+      set("[data-dm-resume-verb]", verb);
+      set("[data-dm-resume-n]", row.dataset.dmN || "");
+      set("[data-dm-resume-title]", row.dataset.dmName || "");
+      set("[data-dm-resume-why]", why);
     }
 
-    // The resume route: leg 01 until there is evidence of somewhere better.
-    const resume = root.querySelector<HTMLAnchorElement>("[data-dm-resume]");
-    const resumeLabel = root.querySelector<HTMLElement>("[data-dm-resume-label]");
-    const target = hereIndex >= 0 ? hereIndex : nextIndex;
-    if (resume && resumeLabel && target >= 0) {
-      const li = legs[target];
-      const slug = li.dataset.topicSlug || "";
-      const n = String(target + 1).padStart(2, "0");
-      resume.href = `/topic/${domain}/${slug}`;
-      resumeLabel.textContent = `${hereIndex >= 0 ? "Resume" : "Start"} at leg ${n}`;
-    }
+    const masteredChip = root.querySelector<HTMLElement>("[data-dm-mastered]");
+    if (masteredChip) masteredChip.textContent = String(mastered);
 
     const drill = root.querySelector<HTMLAnchorElement>("#dm-route-drill");
     if (drill) {
       const count = drill.querySelector<HTMLElement>("[data-dm-missed-c]");
-      if (count) count.textContent = String(missedTotal);
-      drill.hidden = missedTotal === 0;
+      if (count) count.textContent = String(missed);
+      drill.hidden = missed === 0;
     }
   }
 
-  document.addEventListener("astro:page-load", hydrateItinerary);
-  hydrateItinerary();
+  document.addEventListener("astro:page-load", hydrateDomain);
+  hydrateDomain();
+
+  // Once per window: a practice round in another tab, or a back/forward restore from
+  // the bfcache (which fires no `astro:page-load`), repaints from the store.
+  const w = window as Window & { __ipDomainPage?: boolean };
+  if (!w.__ipDomainPage) {
+    w.__ipDomainPage = true;
+    window.addEventListener("storage", (e) => {
+      if (e.key === null || e.key === ANSWERS_KEY) hydrateDomain();
+    });
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) hydrateDomain();
+    });
+  }
 </script>

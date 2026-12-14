@@ -1,64 +1,20 @@
 /**
- * The `.atl` foundation's build-time half: one channel colour per page.
+ * Track and route position for a domain: where it sits in its track, and the
+ * NAMED domain the reader goes to next.
  *
- * atlas states one channel per surface (CONTRACT.md §13). The colour reaches
- * every primitive as a single custom property, `--atl-ch`, exactly the way
- * `--ins-ch` reaches the marketing components — so every recipe stays
- * accent-agnostic and none of them names a hex.
- *
- * THE ONE TRANSLATION THIS FILE EXISTS FOR. `@lib/channels` gives the Design
- * track the token `var(--ins-brand)`, which resolves ONLY inside a `.ins`
- * wrapper. Used verbatim on a `.atl` page it resolves to nothing, and an empty
- * `--atl-ch` silently paints the channel marks transparent — a whole
- * orientation device gone, with no error anywhere. `atlasChannel()` maps that
- * one token onto `--atl-brand`, which the foundation declares in both themes.
+ * The module keeps the name it had when it was the build-time half of the `.atl`
+ * ("atlas") foundation (CONTRACT.md §13, superseded). Phase 2 of the Command
+ * redesign deleted that foundation and, with it, this file's channel-colour
+ * helpers (`atlasChannel*`, which resolved the `--atl-ch` property). What is left
+ * is pure track arithmetic over `@lib/channels` and the catalog, used by /domain
+ * (the hero's `domain nn of NN` chip and the route onward), /topic and /study (the
+ * next domain at the end of a domain). Renaming the file would churn three page
+ * imports for no gain.
  *
  * Import from "@lib/atlas". Build-time only: nothing here ships to the client.
  */
 import { TRACKS, trackFor } from "./channels";
 import { getAuthoredDomains } from "./catalog";
-
-/** The `--ins-*`-scoped tokens in `@lib/channels`, and their `.atl` equivalents. */
-const SCOPED: Record<string, string> = {
-  "var(--ins-brand)": "var(--atl-brand)",
-};
-
-/**
- * The fallback when a domain is in no track. `--topic-accent` is what the study
- * page already sets per group; `--color-primary` is global.css's own default.
- * Both are always resolvable, so `--atl-ch` can never end up empty.
- */
-export const ATLAS_CHANNEL_FALLBACK = "var(--topic-accent, var(--color-primary))";
-
-/**
- * A CSS value for `--atl-ch` that is guaranteed to resolve inside `.atl`.
- * Always a `var(--…)` reference, never a hex, so the light theme's deepened
- * accents apply automatically.
- */
-export function atlasChannel(domainSlug: string): string {
-  const token = trackFor(domainSlug)?.token;
-  if (!token) return ATLAS_CHANNEL_FALLBACK;
-  return SCOPED[token] ?? token;
-}
-
-/**
- * The inline `style` value for a `.atl` page wrapper. Kept here rather than
- * template-interpolated per page so all three surfaces set the channel the
- * same way and a future token addition lands in one place.
- */
-export function atlasChannelStyle(domainSlug: string): string {
-  return `--atl-ch: ${atlasChannel(domainSlug)};`;
-}
-
-/**
- * The track's plain-English name, or null. atlas never conveys a distinction by
- * colour alone — the channel always appears beside its name in words — so the
- * label is part of the same lookup rather than a second import at each call
- * site.
- */
-export function atlasChannelLabel(domainSlug: string): string | null {
-  return trackFor(domainSlug)?.label ?? null;
-}
 
 /**
  * WHERE THIS DOMAIN SITS, stated as a place rather than a percentage.
@@ -99,8 +55,9 @@ export function atlasTrackPosition(domainSlug: string): AtlasTrackPosition | nul
 }
 
 /**
- * The NAMED route out of a domain page — atlas's rule that every page ends in a
- * destination with a name, never a bare "back to top".
+ * The NAMED route out of a domain page — the rule (atlas's originally, kept by
+ * the Command pages, §15.10–§15.12) that every page ends in a destination with a
+ * name, never a bare "back to top".
  *
  * The next authored domain in the same track; at the end of a track, the first
  * authored domain of the NEXT track (wrapping at the last), which is why

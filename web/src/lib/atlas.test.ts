@@ -1,85 +1,18 @@
 /**
- * `@lib/atlas` — one channel colour per atlas page.
+ * `@lib/atlas` — a domain's place in its track, and the named route onward.
  *
- * The bug this file exists to prevent is silent: `@lib/channels` gives the
- * Design track `var(--ins-brand)`, which resolves to NOTHING outside a `.ins`
- * wrapper. Set as `--atl-ch` on a learning page it paints every channel mark
- * transparent — the eyebrow tick, the route segments, the meter fill, the folio
- * — with no error in the console and no failing build.
+ * Phase 2 (Task 2.3) deleted the module's channel-colour helpers with the `.atl`
+ * foundation they fed, and their tests with them (`atlasChannel`,
+ * `atlasChannelStyle`, `atlasChannelLabel`). `atlas-css.test.ts` asserts that the
+ * module now exports only the two route helpers below.
  */
 import { describe, it, expect } from "vitest";
 import { TRACKS } from "./channels";
 import { getAuthoredDomains } from "./catalog";
-import {
-  atlasChannel,
-  atlasChannelLabel,
-  atlasChannelStyle,
-  atlasNextDomain,
-  atlasTrackPosition,
-  ATLAS_CHANNEL_FALLBACK,
-} from "./atlas";
-
-describe("atlasChannel", () => {
-  it("never returns an `--ins-*` token, which resolves to nothing off `.ins`", () => {
-    for (const t of TRACKS) {
-      for (const d of t.domains) {
-        expect(atlasChannel(d), `${d} leaks a .ins-scoped token`).not.toContain("--ins-");
-      }
-    }
-  });
-
-  it("returns a var() reference for every authored domain — never a hex", () => {
-    for (const t of TRACKS) {
-      for (const d of t.domains) {
-        const v = atlasChannel(d);
-        expect(v).toMatch(/^var\(--[a-z0-9-]+\)$/);
-        expect(v, "a hex literal silently fails one theme").not.toMatch(/#[0-9a-f]{3,8}/i);
-      }
-    }
-  });
-
-  it("maps the Design track onto the foundation's own brand token", () => {
-    // system-design is the Design track's first domain and the only track whose
-    // token is `.ins`-scoped.
-    expect(atlasChannel("system-design")).toBe("var(--atl-brand)");
-  });
-
-  it("passes the six global accent tokens straight through", () => {
-    expect(atlasChannel("docker")).toBe("var(--accent-amber)");
-    expect(atlasChannel("spring-boot")).toBe("var(--accent-green)");
-    expect(atlasChannel("grpc")).toBe("var(--accent-teal)");
-    expect(atlasChannel("java-jvm")).toBe("var(--accent-blue)");
-    expect(atlasChannel("testing")).toBe("var(--accent-rose)");
-    expect(atlasChannel("interview-craft")).toBe("var(--accent-violet)");
-  });
-
-  it("falls back to something always resolvable for an untracked domain", () => {
-    expect(atlasChannel("not-a-domain")).toBe(ATLAS_CHANNEL_FALLBACK);
-    expect(ATLAS_CHANNEL_FALLBACK).toContain("--topic-accent");
-    // A nested fallback, so an unset --topic-accent still paints.
-    expect(ATLAS_CHANNEL_FALLBACK).toContain("--color-primary");
-  });
-});
-
-describe("atlasChannelStyle", () => {
-  it("emits exactly one custom property, ready for an inline style attribute", () => {
-    const s = atlasChannelStyle("docker");
-    expect(s).toBe("--atl-ch: var(--accent-amber);");
-    // Nothing that could break out of a style attribute.
-    expect(s).not.toMatch(/["'<>]/);
-  });
-});
-
-describe("atlasChannelLabel", () => {
-  it("names the channel in words, because colour is never the only carrier", () => {
-    expect(atlasChannelLabel("docker")).toBe("Platform & Ops");
-    expect(atlasChannelLabel("system-design")).toBe("Design");
-    expect(atlasChannelLabel("not-a-domain")).toBeNull();
-  });
-});
+import { atlasNextDomain, atlasTrackPosition } from "./atlas";
 
 /**
- * The /domain eyebrow prints "Domain 01 of 05 · Platform & Ops". Both numbers
+ * The /domain hero chip prints "Platform & Ops · domain 01 of 05". Both numbers
  * are read by a learner as a promise about a sequence, so both are asserted:
  * an off-by-one index or a denominator that counts an unauthored slug is a page
  * that lies quietly.

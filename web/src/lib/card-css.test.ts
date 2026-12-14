@@ -2,7 +2,8 @@
  * Guards A11Y-4: the catalog card may wear its channel colour, but never as TEXT.
  *
  * The rule is the marketing foundation's own (CONTRACT.md §13 rule 9, and the same
- * arithmetic `atlas-css.test.ts` runs for `.atl`): a channel colour is legal as TEXT
+ * arithmetic `atlas-css.test.ts` ran for `.atl` until Phase 2 deleted that
+ * foundation): a channel colour is legal as TEXT
  * on the PAGE GROUND only, and legal as a GRAPHIC (>=3:1) on the raised planes.
  * `DomainCard` sits on `--ins-row-bg`, which is plane-1 in BOTH themes, and it used
  * to paint two strings — the mastery `%` numeral and the `Browse` label — in

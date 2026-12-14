@@ -4,19 +4,22 @@
  *
  * `<pre>`  ->  `<figure class="atl-plate"><pre>…</pre><figcaption>Plate 01 · bash</figcaption></figure>`
  *
- * The CSS lives in AtlasFoundation.astro, which already carries the whole
- * `.atl .prose > figure.atl-plate` recipe; this pass only supplies the wrapper it
- * describes.
+ * The CSS lives on the study page (`.study-page .study-prose > figure.atl-plate`,
+ * CONTRACT.md §15.10) and in depth.css (the plate's lift, §14); this pass only
+ * supplies the wrapper they describe. The `atl-` prefix is historical: the plates
+ * were first styled by the `.atl` foundation, deleted in Phase 2 of the Command
+ * redesign. The class names are a pipeline contract, so they were kept.
  *
- * THE HAZARD THIS PLUGIN IS BUILT AROUND (§13.1, and `atlas-css.test.ts` asserts
- * both halves). global.css carries `.prose > pre, .prose > table { width: max(…) }`
- * and `study-css.test.ts` asserts that selector by EXACT STRING MATCH. Wrapping a
+ * THE HAZARD THIS PLUGIN IS BUILT AROUND (§13.1; `study-css.test.ts` and
+ * `study-surface.test.ts` assert the two halves). global.css carries
+ * `.prose > pre, .prose > table { width: max(…) }` and `study-css.test.ts`
+ * asserts that selector by EXACT STRING MATCH. Wrapping a
  * `pre` stops `.prose > pre` matching, so the right-hand bleed would die silently —
  * no error, no visual alarm, just narrower code. The fix is NOT to touch global.css
- * or that selector list: the foundation gives `figure.atl-plate` its own >=1024px
- * rule with the same `--measure-wide` floor and the same `calc(100% + var(--prose-bleed))`
- * cap. Anything here that changes the wrapper's class or nesting has to move that
- * rule with it.
+ * or that selector list: the study page gives `figure.atl-plate` its own >=1024px
+ * rule with the same `--measure-wide` floor and the same bleed cap. Anything here
+ * that changes the wrapper's class or nesting has to move that rule with it (and
+ * the allowlist in `atlas-css.test.ts`).
  *
  * FOUR THINGS IT DELIBERATELY DOES NOT TOUCH.
  *  1. ROOT LEVEL ONLY. It walks `tree.children`, never `visit()`, so a `pre` inside

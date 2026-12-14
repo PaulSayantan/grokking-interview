@@ -6,9 +6,10 @@
  * `tree.children`, `isMermaid`, `atl-plate__no`. What nothing proved until now is
  * what the plugin *does* to a tree, and every failure mode of this pass is silent:
  *
- *  1. A WRONG CLASS NAME. The bleed that survives the figure wrap is
- *     `.atl .prose > figure.atl-plate` in AtlasFoundation.astro. Rename the
- *     wrapper here and the frozen `.prose > pre, .prose > table` rule in
+ *  1. A WRONG CLASS NAME. The bleed that survives the figure wrap is the study
+ *     page's `.study-page .study-prose > figure.atl-plate` (CONTRACT.md §15.10; it
+ *     was `.atl .prose > figure.atl-plate` in the atlas foundation until Phase 2).
+ *     Rename the wrapper here and the frozen `.prose > pre, .prose > table` rule in
  *     global.css no longer matches either, so a wide code block silently narrows
  *     to the reading measure with no error and no failing test.
  *  2. A PLATED DIAGRAM. `pre.mermaid` has its own width rule keyed on a BARE
@@ -92,9 +93,10 @@ describe("a root-level fence becomes a numbered plate", () => {
   });
 
   it("uses the exact class the bleed rule keys on", () => {
-    // `.atl .prose > figure.atl-plate` in AtlasFoundation.astro. Any other class
-    // here and the code block silently loses the right-hand bleed, because the
-    // frozen `.prose > pre` rule has already stopped matching.
+    // `.study-page .study-prose > figure.atl-plate` on the study page, and the
+    // depth.css plate recipe. Any other class here and the code block silently
+    // loses the right-hand bleed, because the frozen `.prose > pre` rule has
+    // already stopped matching.
     expect(figure.properties.className).toEqual(["atl-plate"]);
   });
 

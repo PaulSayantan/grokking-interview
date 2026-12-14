@@ -10,10 +10,13 @@
  *     `rehypePlates` takes 4,868 plates off the corpus and leaves all 338 other
  *     tests green. Same for its POSITION: it must run last, after Shiki, or the
  *     caption loses its language word with no error.
- *  2. THE NUMBERS THIS DOCUMENT QUOTES. §13 quotes `--atl-locator-h`,
- *     `--st-header-h`, the `--prose-body` sizes, two type steps, two contrast
- *     tokens and the reading contract's own figures. A doc that quotes a stale
- *     number is worse than one that quotes none, because the next agent trusts it.
+ *  2. THE NUMBERS THIS DOCUMENT QUOTES. §13 quotes `--st-header-h` (as the alias
+ *     it superseded), the `--prose-body` sizes and the reading contract's own
+ *     figures. A doc that quotes a stale number is worse than one that quotes
+ *     none, because the next agent trusts it. (The foundation's own numbers, the
+ *     46px `--atl-locator-h`, the two `--atl-t-ph*` steps and `--atl-node-ring`'s
+ *     hexes, left with AtlasFoundation.astro in Phase 2, Task 2.3; §13 keeps them
+ *     as history, and `atlas-css.test.ts` proves no source declares them.)
  *  3. THE GRAFT 3 WITHDRAWAL. Each surface test checks its OWN page; only a
  *     cross-surface check can prove that §13.1 still records WHY the bare-letter
  *     accelerators were removed and that no surface has quietly re-added one.
@@ -41,7 +44,6 @@ const doc = contractRaw.replace(/\s+/g, " ");
 
 const config = read("../../astro.config.mjs");
 const pkg = JSON.parse(read("../../package.json"));
-const foundation = read("../components/AtlasFoundation.astro");
 const baseLayout = read("../layouts/BaseLayout.astro");
 
 /** The shell sources that may bind document-level keys (plan Tasks 0.2 and 1.6). */
@@ -160,21 +162,6 @@ describe("the values §13 quotes are the values the code ships", () => {
     if (!m) throw new Error(`no declaration for ${token}`);
     return m[1].trim().replace(/\s+/g, " ");
   }
-  /** The `A → B` range in the trailing comment of a token's declaration line. */
-  function range(source: string, token: string): string {
-    const line = source.split("\n").find((l) => l.includes(`${token}:`));
-    const m = line?.match(/([\d.]+)\s*→\s*([\d.]+)/);
-    if (!m) throw new Error(`no "A → B" comment beside ${token}`);
-    return `${m[1]} → ${m[2]}`;
-  }
-
-  it("the locator's 46px cost is one token, and the doc quotes that token", () => {
-    const h = decl(foundation, "--atl-locator-h");
-    expect(h).toBe("46px");
-    expect(doc, "§13.5 quotes the locator's height").toContain(`${h} sticky`);
-    expect(doc).toContain(`${h} is the permanent cost`);
-  });
-
   it("the study page's header offset is the number §13.5 prints", () => {
     // RE-BASELINED for the Command shell (plan Tasks 0.2 + 0.4). This used to
     // compare the doc against a literal `68px` (the old 69px header, minus a 1px
@@ -217,8 +204,8 @@ describe("the values §13 quotes are the values the code ships", () => {
   it("the prose body and its text-size contract are quoted verbatim", () => {
     // Re-baselined (Phase 1, Task 1.2). This used to quote GRAFT 1's raised
     // `--atl-prose-body` clamp (17.2 -> 19.8px). global.css now owns the body:
-    // 18px by default and 17 / 18 / 20px by `html[data-text-size]`, and the
-    // foundation declares no `--prose-body` at all.
+    // 18px by default and 17 / 18 / 20px by `html[data-text-size]`. (Phase 2,
+    // Task 2.3: the foundation it also checked is deleted.)
     const globalCss = read("../styles/global.css");
     const sizes = [...globalCss.matchAll(/--prose-body:\s*([\d.]+rem)/g)].map((m) => m[1]);
     expect(sizes, "one --prose-body per text size (m doubles as :root)").toEqual([
@@ -229,22 +216,6 @@ describe("the values §13 quotes are the values the code ships", () => {
     for (const v of sizes) {
       expect(doc, `§8 quotes the --prose-body value ${v}`).toContain(`--prose-body: ${v}`);
     }
-    expect(foundation).not.toMatch(/(^|[;{\s])--(atl-)?prose-body\s*:/);
-  });
-
-  it("the two prose type steps are quoted with their real px range", () => {
-    for (const token of ["--atl-t-ph2", "--atl-t-ph3"]) {
-      const r = range(foundation, token);
-      expect(doc, `${token} range drifted`).toContain(`${token}\` ${r}px`);
-    }
-  });
-
-  it("the 3:1 state token's two hexes are quoted, both themes", () => {
-    const hexes = [
-      ...foundation.matchAll(/--atl-node-ring:\s*(#[0-9a-f]{6})/gi),
-    ].map((m) => m[1]);
-    expect(hexes.length, "one value per theme").toBe(2);
-    for (const h of hexes) expect(doc, `${h} not in §13 rule 10`).toContain(h);
   });
 
   it("the frozen reading contract's figures appear in BOTH doc and source", () => {
@@ -282,8 +253,11 @@ describe("the values §13 quotes are the values the code ships", () => {
     );
     expect(list.split(",").length).toBe(2);
     // The figure wrapper is a SEPARATE rule; the doc names it as such.
-    expect(foundation).toContain(".atl .prose > figure.atl-plate");
-    expect(doc).toContain(".atl .prose > figure.atl-plate");
+    // Re-pointed (Phase 2, Task 2.3): the rule lived in AtlasFoundation.astro as
+    // `.atl .prose > figure.atl-plate`; it is the study page's own now (§15.10).
+    const plateRule = ".study-page .study-prose > figure.atl-plate";
+    expect(pages.study).toContain(plateRule);
+    expect(doc, "§15.10 names the plate's own bleed rule").toContain(plateRule);
   });
 });
 
