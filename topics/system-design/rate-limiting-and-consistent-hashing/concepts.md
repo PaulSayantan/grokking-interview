@@ -1,65 +1,63 @@
 # Rate Limiting and Consistent Hashing
 
-These two topics show up together in system-design interviews because they are the
-two canonical "distributed coordination under load" building blocks: **rate limiting**
-protects a system from too much traffic, and **consistent hashing** decides *which node*
-handles a given request/key so that traffic (and state) is spread evenly and survives
-membership changes. Both are fundamentally about trade-offs between accuracy,
-latency, cost, and operational complexity — which is exactly what interviewers probe.
+The previous topic ended with ten gateway instances, each enforcing `1000 req/s` per API key with its own in-memory counter, so one evenly balanced partner got through at about 10,000 requests per second. [Distributed rate limiting](#distributed-rate-limiting) settles how the fleet keeps one shared count and what every request pays for it.
 
-This document is layered: for each concept you get intuition → mechanics → real-world
-usage → **trade-offs and when to pick it**. The trade-off sections are the ones worth
-memorizing for interviews.
+A scraper starts calling the 200M-DAU timeline's read API with one stolen API key at 30,000 requests per second, on top of the normal peak of 80,000 reads per second. Nothing in the request path says no, so the extra load lands on the 63 app servers and the caches behind them. A **rate limiter** is the missing piece: a check on the request path that caps how many requests one client may make in a time window, such as 1,000 per second per API key. Its counters, like the cache entries behind them, live on many nodes, so something must also decide which node owns which key. With `hash(key) mod 4`, adding a fifth node sends 80% of keys to a different node. How does a fleet cap each client's rate cheaply and fairly, and how does it place keys so that one membership change moves only a small part of the keyspace?
+
+> [!TIP]
+> **Reading map.** About 50 minutes end to end. The two threads are independent: limiters run from [Why rate limiting exists](#why-rate-limiting-exists) to [Where to enforce rate limits](#where-to-enforce-rate-limits), and placement runs from [Consistent hashing](#consistent-hashing) to [Hot-spot and hot-key handling](#hot-spot-and-hot-key-handling). If you already know the five limiter algorithms, start at [Distributed rate limiting](#distributed-rate-limiting). If you already know the hash ring, start at [Virtual nodes](#virtual-nodes). [Modern patterns and where the field is heading](#modern-patterns-and-where-the-field-is-heading) is optional context.
 
 ---
 
 ## Why rate limiting exists
 
-**Intuition.** A rate limiter caps how many requests a client (user, IP, API key,
-tenant, service) may perform in a time window. It converts unbounded, bursty, or
-abusive demand into a predictable, bounded load the system was capacity-planned for.
+*Used to justify a cap on demand before expensive work, and to define what a rejected client sees, before any algorithm is chosen.*
 
-**What it buys you:**
+A rate limiter turns unbounded, bursty or abusive demand into the bounded load the system was capacity-planned for, and it does so before any expensive work runs.
 
-- **Protection from overload / cascading failure.** Without a limiter, a traffic spike
-  (organic or a retry storm) drives latency up, queues fill, threads block, and the
-  service tips over. A limiter sheds excess load *cheaply and early*, before expensive
-  downstream work happens.
-- **Fairness / anti-noisy-neighbor.** In multi-tenant systems one tenant's runaway
-  batch job should not starve everyone else. Per-tenant limits enforce isolation.
-- **Abuse / DoS / brute-force mitigation.** Login endpoints, OTP sends, password reset,
-  scraping — all are throttled per identity/IP.
-- **Cost control.** Metered downstreams (LLM tokens, SMS, third-party APIs, DB IOPS)
-  cost money; limits bound spend.
-- **Monetization / quotas.** API tiers ("100 req/s on the free tier, 10k on
-  enterprise") are literally sold as rate limits.
+Picture a dependency that slows down for ten seconds. Clients time out and retry, so the request rate climbs exactly when capacity falls, and the service tips over, as the figure shows.
 
-**Where it hurts (the cost of limiting):**
+```mermaid
+flowchart LR
+    S["dependency slows down"] --> T["clients time out and retry"] --> R["request rate climbs"] --> Q["latency rises, queues fill and threads block"] --> D["service tips over"]
+```
 
-- **False rejections** of legitimate traffic if limits are too tight or bursty
-  patterns are penalized.
-- **Added latency** on every request (a limiter check is on the hot path).
-- **Coordination cost** in distributed settings (see distributed rate limiting).
+A limiter in front of the service rejects the excess cheaply and early, before the database query or the downstream call that the request would have triggered. The cap applies per identity: a user, an IP address, an API key, a tenant or a calling service.
 
-**Response semantics.** The standard is HTTP `429 Too Many Requests`, usually with a
-`Retry-After` header and rate-limit hint headers (`RateLimit-Limit`,
-`RateLimit-Remaining`, `RateLimit-Reset` — the IETF `draft-ietf-httpapi-ratelimit-headers`
-standard, and the older de-facto `X-RateLimit-*`). Well-behaved clients back off
-(ideally exponential backoff **with jitter**) instead of hammering.
+Each benefit of the cap protects someone's interest, and grouping them by whose interest it is gives three groups.
 
-**Back-of-envelope.** If you allow 10 req/s per user and have 1M active users, the
-theoretical ceiling is 10M req/s — you never provision for that; limits are about the
-*tail* of abusers, not the average. Sizing the limiter store: a token-bucket state is
-~tens of bytes/key; 100M keys × ~100 B ≈ 10 GB → fits comfortably in a small Redis
-cluster. That "it's cheap to store" fact drives most design choices below.
+- The system's interest comes first. A limiter stops overload and cascading failure from a spike, whether the spike is organic or a retry storm. It also blunts abuse, denial-of-service and brute-force attempts: login endpoints, OTP sends, password resets and scraping are all throttled per identity or per IP.
+- Other tenants' interest is isolation. In a multi-tenant system, one tenant's runaway batch job should not starve everyone else. Per-tenant limits enforce that isolation against a noisy neighbor.
+- The business's interest is money. Metered downstreams such as LLM tokens, SMS, third-party APIs and database IOPS cost money, and limits bound the spend. API tiers are sold as rate limits too: "100 req/s on the free tier, 10k on enterprise."
+
+The limiter has three costs. Limits that are too tight, or that punish normal bursts, reject legitimate traffic. The check sits on the hot path, so it adds latency to every request. In a fleet, the instances must coordinate on one count, and [distributed rate limiting](#distributed-rate-limiting) prices that coordination.
+
+A rejected request gets HTTP `429 Too Many Requests`, the status RFC 6585 defines for this case, usually with a `Retry-After` header that says how long to wait. A client that cannot see its budget learns the limit only by being rejected, so the IETF draft `draft-ietf-httpapi-ratelimit-headers` adds fields that tell it the budget before it runs out. Its current revision is draft-12, from November 2026. `RateLimit-Policy` states the policy, with `q` as the quota and `w` as the window in seconds. `RateLimit` reports the current state, with `a` as the quota still available. A third field, `RateLimit-Partition`, names the dimensions, such as the user or the method, that a policy's quota is split by. These two examples show the first two fields:
+
+```http
+RateLimit-Policy: burst;q=100;w=60,"daily";q=1000;w=86400
+RateLimit: default;a=50;w=30
+```
+
+Earlier revisions of the draft used three separate fields, `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. Many APIs still send those, or the older de facto `X-RateLimit-*` set. Thousands of clients that retry in the same instant cause a second spike, so a well-behaved client that receives a 429 waits and retries with exponential backoff plus jitter.
+
+### What it costs: sizing the limiter store
+
+The limit's theoretical ceiling is much larger than anything you provision. At 10 req/s per user and 1M active users, the ceiling is 10M req/s. Nobody provisions for that, because limits target the tail of abusers, and the average user sends far less.
+
+The state is small. A token bucket, the next section, keeps tens of bytes per key. At about 100 B per key with overhead, 100M keys need about 10 GB, which fits in a small Redis cluster. That low storage cost drives most of the design choices below: memory is rarely the constraint, while accuracy, latency and coordination are.
+
+The next section starts with the token bucket, which keeps two numbers per key and still lets a client burst.
 
 ---
 
 ## Token bucket
 
-**Intuition.** A bucket holds up to `B` tokens. Tokens refill at a steady rate `r`
-tokens/sec. Each request removes one token (or `N` tokens for weighted requests). If
-the bucket has a token, the request is allowed; if empty, it's rejected (or queued).
+*Used as the default when a saved burst is acceptable, with constant per-key state and weighted request costs.*
+
+A token bucket enforces an average rate while letting an idle client spend a saved-up burst, and it needs only two numbers per key.
+
+A user opens the timeline app after an hour away. The client fires 15 requests in the first second (feed, notifications, profile, settings) and then settles at about 2 per second. A limit of "2 per second, at every instant" would reject 13 legitimate requests. The fix lets unused capacity accumulate. A bucket holds up to `B` tokens and refills at a steady `r` tokens per second. Each request takes one token, or `N` tokens for a weighted request. With a token available the request is allowed; with the bucket empty it is rejected with a 429, or queued. That scheme is the **token bucket**: a budget that refills at rate `r` up to a capacity `B`.
 
 ```mermaid
 flowchart TD
@@ -68,8 +66,7 @@ flowchart TD
     T -->|"empty"| E["429"]
 ```
 
-**Mechanics.** You don't run a background thread adding tokens. You store
-`(tokens, last_refill_ts)` and compute lazily on each request:
+A timer per key across millions of keys would be costly, so no background thread adds tokens. The limiter stores two values per key, `(tokens, last_refill_ts)`, and computes the refill lazily when a request arrives:
 
 ```
 now      = now()
@@ -80,36 +77,29 @@ if tokens >= 1: tokens -= 1; allow
 else: reject
 ```
 
-This is O(1) time and O(1) memory per key — two numbers. That efficiency is why it's
-the most widely deployed algorithm.
+Each check costs O(1) time and O(1) memory per key. That efficiency is a large part of why the token bucket is the most widely deployed limiting algorithm. A client that has been idle accumulates up to `B` tokens, can fire `B` requests at once, and is then held to the steady rate `r`. In the app-open case, `B = 15` and `r = 2` admits the opening burst and still caps the sustained rate. Real traffic is bursty, so absorbing short spikes without rejecting users is usually what you want.
 
-**Key property: it allows bursts up to `B`.** A client that's been idle accumulates up
-to `B` tokens and can fire `B` requests instantly, then is limited to the steady rate
-`r`. This is usually *desirable*: real traffic is bursty and you want to absorb short
-spikes without penalizing users.
+AWS API Gateway (a burst plus a steady rate), Stripe's API, Amazon and Google client SDKs, the classic Guava `RateLimiter` and most cloud API quota systems use a token bucket or a close variant. Stripe's request rate limiter keeps one bucket per user in Redis. NGINX `limit_req` behaves like a token bucket only with `burst=` plus `nodelay`, as the leaky bucket section explains.
 
-**Real-world usage.** AWS API Gateway (burst + steady rate), Stripe's API, NGINX
-`limit_req` with `burst=`, Amazon/Google client SDKs, the classic Guava `RateLimiter`,
-and most cloud API quota systems use token bucket or a close variant.
+### What it costs: the burst you promised downstream
 
-**Trade-offs:**
+You pay a burst of up to `B` requests arriving at once, and you buy O(1) memory and CPU, a smooth steady-state rate and two knobs that are easy to tune, `r` and `B`. The bucket does not cap requests in every short instant. A public REST API that wants occasional rapid clicks but a sustained 20 req/s per key would set `r = 20/s` and a modest `B` such as 40. A full bucket then admits 40 requests in one instant, and 20 per second after that.
 
-- **Gain:** O(1) memory/CPU, controllable burst allowance, smooth steady-state rate,
-  intuitive to tune (two knobs: `r` and `B`).
-- **Give up:** allows short bursts up to `B`, so it does *not* strictly cap requests in
-  every fixed instant; if your downstream truly cannot tolerate any burst, token
-  bucket's burst is a liability.
-- **When to pick:** default choice for API rate limiting where some burst is fine and
-  you value simplicity/efficiency. Pick **leaky bucket** instead when you need a strictly
-  smooth *output* rate (traffic shaping).
+Weighted requests reuse the same two numbers. A request of weight `N` deducts `N` tokens, so a heavy search query that costs 5 drains the budget five times faster than a cheap read, and an LLM call can cost its token count.
+
+Take the token bucket as the default for API limiting where some burst is fine and simplicity matters. Switch when the downstream cannot absorb `B` requests at once, because then the burst you allowed is the failure you cause.
+
+When the downstream cannot take a burst at all, the limiter must release requests at a fixed pace, which is the leaky bucket.
 
 ---
 
 ## Leaky bucket
 
-**Intuition.** Think of a bucket (a FIFO queue) with a hole that leaks at a constant
-rate. Requests pour in; they drain at a fixed rate `r`. If the bucket (queue) is full,
-new requests overflow and are dropped.
+*Used when a burst-intolerant downstream must see a constant rate, by queueing or metering requests.*
+
+A leaky bucket releases requests at a constant rate however bursty their arrival, so the downstream never sees a burst.
+
+A payment processor accepts at most 100 requests per second and starts failing when requests arrive in bursts. In one second, 300 requests arrive. The fix puts them in a FIFO queue of capacity `B` that drains at a fixed rate `r`, like water leaking from a hole in a bucket. Requests that arrive while the queue is full overflow and are dropped. That scheme is the **leaky bucket**: a queue that empties at a constant rate, so its output rate stays flat whatever the input does.
 
 ```mermaid
 flowchart TD
@@ -117,118 +107,86 @@ flowchart TD
     Q -->|"leaks at fixed rate r (smooth output)"| P["processed"]
 ```
 
-**Mechanics.** Two variants:
+The leaky bucket comes in two variants. The queue-based shaper keeps a real FIFO, and a scheduler dispenses requests at rate `r`. Its output is perfectly smooth, and every queued request waits, so it adds queueing latency.
 
-1. **Queue-based (meter/shaper):** an actual FIFO buffers requests and a scheduler
-   dispenses them at rate `r`. Output is perfectly smooth. This adds queueing latency.
-2. **"Leaky bucket as a meter"** (the GCRA — Generic Cell Rate Algorithm — used in
-   telecom/ATM and by `redis-cell`): no real queue; it tracks a "theoretical arrival
-   time" and rejects requests that arrive too early. Mathematically similar to token
-   bucket but framed around inter-arrival spacing.
+The meter variant keeps no queue at all. At 10 requests per second the allowed spacing is 100 ms, and the **GCRA** (Generic Cell Rate Algorithm), used in telecom and ATM networks and by `redis-cell`, stores a "theoretical arrival time" for the next allowed request. A request that arrives earlier than that time is rejected. The math is close to a token bucket's, framed as spacing between arrivals instead of a token count.
 
-**Key property: smooth, constant output rate; no bursts pass through.** Downstream sees
-a flat rate regardless of input shape.
+Network traffic shaping and policing in routers and ATM, Shopify's older API limiter (leaky-bucket flavored) and NGINX `limit_req` all use this model.
 
-**Real-world usage.** Network traffic shaping/policing (routers, ATM), Shopify's older
-API limiter (leaky-bucket flavored), NGINX `limit_req` without `burst` behaves like a
-leaky bucket (strict smoothing).
+### Where it breaks: what NGINX means by leaky bucket
 
-**Trade-offs:**
+NGINX documents `limit_req` as "the leaky bucket method", and the `burst` and `nodelay` parameters decide which bucket you get.
 
-- **Gain:** perfectly smooth output — ideal when the downstream (e.g., a fragile
-  legacy system, a payment processor, a metered API) needs constant pacing.
-- **Give up:** the queue adds latency; a full queue drops requests silently; idle
-  clients cannot "save up" burst capacity (unlike token bucket). Under bursty load it
-  can feel unfair (old requests processed before fresh ones = high latency).
-- **When to pick:** traffic shaping / smoothing where a constant downstream rate
-  matters more than latency. For user-facing APIs where burst tolerance and low latency
-  matter, token bucket usually wins.
+| Setting | What happens to a request above the configured rate | Bucket you get |
+|---|---|---|
+| default (maximum burst is zero) | Rejected at once | Strict smoothing |
+| `burst=5` | Delayed and released at the configured rate, and rejected only when more than 5 are waiting | Queue-based leaky bucket |
+| `burst=5 nodelay` | The 5 excess requests pass immediately, while the rate still holds over time | Token-bucket behavior |
 
-> Token bucket vs leaky bucket in one line: **token bucket limits the average and
-> allows bursts; leaky bucket enforces a smooth constant rate and removes bursts.**
+A rejected request gets `503` by default (`limit_req_status 503`), so set `limit_req_status 429` if clients should see the rate-limit status.
+
+The leaky bucket's price is latency and lost requests. Queued requests wait, a full queue drops new requests silently, and idle clients cannot save up burst capacity the way a token bucket allows. Under bursty load, old requests are served before fresh ones, which raises latency and can feel unfair. In return the downstream sees perfectly smooth output, which a fragile legacy system, a payment processor or a metered API needs. Take it when a constant downstream rate matters more than latency. For user-facing APIs, where burst tolerance and low latency matter, the token bucket usually wins.
+
+> [!KEY-TAKEAWAY]
+> A token bucket limits the average rate and allows bursts up to `B`. A leaky bucket enforces a smooth constant rate and removes bursts.
+
+A cheaper scheme keeps no clock or queue per key and only counts requests in calendar windows, which is the fixed window counter.
 
 ---
 
 ## Fixed window counter
 
-**Intuition.** Divide time into fixed windows (e.g., each calendar minute). Keep a
-counter per key per window. Increment on each request; reject when the counter exceeds
-the limit `L`. At the window boundary the counter resets to zero.
+*Used for cheap coarse hourly or daily quotas where a boundary burst of up to 2x is acceptable, and as the boundary-burst baseline.*
 
+A fixed window counter is the cheapest limiter, one integer per key per window, and it can admit twice the limit across a window boundary.
+
+Set a limit `L` of 100 requests per minute. The limiter divides time into fixed windows, such as each calendar minute, and keeps one counter per key per window. Each request increments the counter, and a request that pushes it past `L` is rejected. At the window boundary the counter resets to zero. That scheme is the **fixed window counter**. In Redis it is `INCR key:window` plus an `EXPIRE`, which is extremely cheap and simple.
+
+The abrupt reset creates the flaw. A client sends `L` requests at 12:00:59 and another `L` at 12:01:00. Each window's count stays within `L`, yet `2L` requests arrived in about one second, straddling the boundary.
+
+```mermaid
+flowchart LR
+    W1["window 12:00:00-12:00:59: count reaches L at 12:00:59"] --> W2["window 12:01:00-12:01:59: count resets to 0, L more at 12:01:00"]
 ```
-|---- 12:00:00–12:00:59 ----|---- 12:01:00–12:01:59 ----|
-        count=L (full)              count resets to 0
-```
 
-**Mechanics.** One integer per key per window. In Redis: `INCR key:window` +
-`EXPIRE`. Extremely cheap and simple.
+So the effective short-term rate can be double the intended limit. A second effect follows from the same reset: every client's quota refills at the same instant, so traffic bunches up at each boundary, a small thundering herd.
 
-**The fatal flaw: boundary bursts (2× spike).** Because the window resets abruptly, a
-client can send `L` requests at 12:00:59 and another `L` at 12:01:00 — `2L` requests in
-a ~1-second span, straddling the boundary, while never violating either window's count.
-So the *effective* short-term rate can be double the intended limit.
+Simple internal quotas, GitHub's older hourly API limit (which was effectively window-based) and many "X requests per hour" billing counters use this counter. You pay up to a 2× burst at window edges, and you buy minimal memory, a trivial implementation, a limit that is easy to explain ("1000/hour") and a cheap reset through TTL expiry. Take it for coarse quotas where the window is long relative to the burst you can accept, such as hourly or daily billing counters, or where precision does not matter. For precise enforcement over short windows, use a sliding window.
 
-**Real-world usage.** Simple internal quotas, GitHub's older hourly API limit was
-effectively window-based, many "X requests per hour" billing counters. Good when the
-window is long and occasional 2× boundary bursts are harmless.
-
-**Trade-offs:**
-
-- **Gain:** minimal memory (one counter), trivial to implement, easy to reason about
-  ("1000/hour"), cheap reset (TTL expiry).
-- **Give up:** up to **2× burst** at window edges; also "bursty fairness" — everyone's
-  quota resets at the same instant causing a thundering-herd at each boundary.
-- **When to pick:** coarse quotas where the window is long relative to acceptable burst
-  (hourly/daily billing counters), or where absolute precision doesn't matter. For
-  precise short-window enforcement, use sliding window.
+Removing the boundary artifact entirely means remembering each request's timestamp, which is the sliding window log.
 
 ---
 
 ## Sliding window log
 
-**Intuition.** Store a timestamp for every request in a sorted structure. To check a
-request, drop all timestamps older than `now - window`, then count what remains. Allow
-if `count < L`. This is the *exact* rate over any rolling window — no boundary artifact.
+*Used for exact rolling-window limits on low-volume security, fraud, and billing keys, and as the exact reference the cheaper counters approximate.*
+
+A sliding window log is exact over every rolling window, and it pays for that with memory that grows with every request it admits.
+
+A login endpoint allows 5 attempts per 15 minutes, and a false allow is unacceptable. The limiter stores a timestamp for every request in a sorted structure. To check a new request, it drops all timestamps older than `now - window` and counts the rest. The request is allowed if `count < L`. That scheme is the **sliding window log**, and it measures the exact rate over any rolling window, with no boundary artifact.
 
 ```
 window = 60s.  Keep timestamps in last 60s.
 On request:  purge < now-60s;  if size < L: add now, allow; else reject.
 ```
 
-**Mechanics.** In Redis: a sorted set (`ZSET`) per key. `ZREMRANGEBYSCORE` to purge old
-entries, `ZCARD` to count, `ZADD` to record. Operations are done atomically (MULTI/EXEC
-or Lua).
+In Redis the log is a sorted set (`ZSET`) per key: `ZREMRANGEBYSCORE` purges old entries, `ZCARD` counts and `ZADD` records. The three run atomically inside a Lua script, a small program Redis runs as one step, because the `ZADD` depends on the `ZCARD` result and a plain `MULTI`/`EXEC` transaction cannot branch on it. The limit holds for every rolling window, so the 2× boundary problem disappears, and per-request weights fit naturally.
 
-**Key property: perfectly accurate.** No 2× boundary problem; the limit is honored for
-*every* rolling window.
+The cost grows with traffic. The log keeps one entry per request inside the window, so a key doing 10k req/min holds 10k timestamps. Across many keys the memory adds up, and the purge and count steps get heavier as load rises, which is the moment you least want extra work.
 
-**The cost: memory and CPU scale with request volume.** You store one entry *per
-request* within the window. A key doing 10k req/min holds 10k timestamps. Across many
-keys this is expensive, and purge/count operations get heavier under load — the exact
-moment you least want extra work.
+Security-sensitive endpoints (login attempts, OTP), precise billing enforcement and small-scale precise limits use the log, where correctness comes first and volumes are modest. Teams often start from the log as the reference implementation and simplify away from it at scale. You pay O(requests in window) memory and CPU per key, the most of any algorithm here, and you buy exact rolling-window accuracy. Take it for low-to-moderate volume where precision matters: auth, fraud and metered billing. At high scale, the sliding window counter keeps nearly that accuracy (Cloudflare measured 0.003% of decisions wrong) at a fraction of the cost.
 
-**Real-world usage.** Where correctness is paramount and volumes are modest: security-
-sensitive endpoints (login attempts, OTP), precise billing enforcement, small-scale
-precise limits. Often the reference implementation people simplify away from at scale.
-
-**Trade-offs:**
-
-- **Gain:** exact rolling-window accuracy, no boundary bursts, naturally supports
-  per-request weights.
-- **Give up:** O(requests-in-window) memory and CPU per key; costliest algorithm;
-  scales poorly for high-QPS keys.
-- **When to pick:** low-to-moderate volume where precision matters (auth, fraud,
-  metered billing). At high scale, downgrade to **sliding window counter** for ~99%
-  of the accuracy at a fraction of the cost.
+Keeping nearly that accuracy at fixed-window cost needs an estimate built from two counters, which is the sliding window counter.
 
 ---
 
 ## Sliding window counter
 
-**Intuition.** A hybrid that gets most of the sliding-window accuracy with fixed-window
-cheapness. Keep counters for the current and previous fixed windows, then estimate the
-rolling count by **weighting the previous window by how much of it still overlaps** the
-sliding window.
+*Used as the high-scale default that smooths the window boundary at O(1) cost when small decision errors are acceptable.*
+
+A sliding window counter estimates the rolling count from two fixed-window counters, so it costs O(1) per key and still smooths the boundary burst.
+
+Cloudflare's write-up gives a worked case. The limit is 50 requests per minute. The current minute started 15 seconds ago and has seen 18 requests; the previous minute saw 42. The previous window still overlaps the last 60 seconds by 45 of its 60 seconds, so the limiter counts 75% of it: `42 × 0.75 + 18 = 49.5`. One more request in the next second and the limiter starts rejecting. That scheme is the **sliding window counter**: the current window's count plus the previous window's count weighted by how much of it still overlaps the rolling window.
 
 ```
 estimate = current_window_count
@@ -238,65 +196,79 @@ e.g. 30% into the current minute:
 estimate = curr + prev * 0.70
 ```
 
-**Mechanics.** Two integers per key (current, previous window counts) plus arithmetic —
-O(1) memory and CPU, like fixed window, but it smooths the boundary. Cloudflare
-published a well-known analysis showing this approximation is accurate to within ~0.003%
-of exact for real traffic, while using vastly less memory than a log.
+Here is why this stops the boundary burst. A client sends `L` requests at 12:00:59 and `L` more at 12:01:00. At 12:01:00 the previous minute still counts at about 100%, so the estimate already stands near `L` and almost every request in the second batch is rejected.
 
-**Assumption / caveat.** It assumes requests are roughly uniformly distributed within
-the previous window. If traffic was extremely spiky inside the previous window (all at
-the very end), the linear-overlap estimate can be slightly off (it can under- or
-over-count), but for real-world traffic the error is tiny.
+The state is two integers per key, the current and previous window counts, plus arithmetic. That keeps O(1) memory and CPU, like the fixed window, while smoothing the boundary. Cloudflare analyzed 400 million requests from 270,000 distinct sources. The approximation wrongly allowed or rate-limited 0.003% of requests, and the approximate rate differed from the real rate by 6% on average. Three sources were allowed while slightly over the threshold, each less than 15% above it, and no source below the threshold was mitigated. All of that used far less memory than a log.
 
-**Real-world usage.** Cloudflare's rate limiter, Kong, and many API gateways use this
-as the default because it's the sweet spot of accuracy vs cost. This is the answer to
-"what would you actually use in production at scale?" most of the time.
+Cloudflare's rate limiter uses this counter, and Kong's Rate Limiting Advanced plugin uses a sliding window by default; many API gateways make it their default because it balances accuracy against cost.
 
-**Trade-offs:**
+### Where it breaks: a previous window that was not uniform
 
-- **Gain:** O(1) memory/CPU (two counters), smooths the fixed-window 2× boundary burst,
-  extremely accurate for real traffic, cheap in Redis.
-- **Give up:** it's an *approximation* (assumes uniform distribution in prior window);
-  not exact like the log; slightly more logic than fixed window.
-- **When to pick:** the pragmatic default for high-scale API rate limiting. Choose the
-  **log** only when you need provable exactness; choose **fixed window** only for coarse
-  long-window quotas.
+The estimate assumes the previous window's requests were spread evenly across it. Take a limit of 100 per minute, measured 30% into the current minute, at 12:01:18, so the estimate counts 70% of the previous window. If the previous window's 100 requests all arrived at 12:00:59, all of them fall inside the true rolling window from 12:00:18 to 12:01:18. The estimate counts 70 of them, so it under-counts by 30 and lets 30 extra requests through. If they all arrived at 12:00:00, none of them falls inside the rolling window, yet the estimate still counts 70, so it over-counts and rejects legitimate requests. Extreme spikiness inside the previous window can skew the estimate either way, and on real traffic the skew is small, as Cloudflare's numbers show.
+
+> [!WARNING]
+> "0.003% accurate" is easy to misread as "the estimated rate is within 0.003% of the true rate." In Cloudflare's sample, 0.003% of *decisions* were wrong, while the estimated rate itself was off by 6% on average. Both numbers are true because only a source whose real rate sits near the threshold can have its decision flipped by an estimate that is a few percent off. Sources far below or far above the threshold get the right decision despite the error.
+
+You pay an approximation, slightly more logic than a fixed window and the uniformity assumption. You buy O(1) memory and CPU with the boundary burst smoothed, which is cheap in Redis. The sliding window counter is therefore the practical default for high-scale API limiting. Choose the log only when you need provable exactness, and choose the fixed window only for coarse quotas over long windows.
+
+Picking among the five means weighing memory, burst behavior and accuracy, and the next section compares them side by side.
 
 ---
 
 ## Comparing the algorithms
 
+*Used to pick one limiter from state cost, burst handling, smoothing, and required accuracy.*
+
+The five algorithms differ on two axes that decide most choices: how much state each key costs, and what each one does to a burst.
+
 | Algorithm | Memory/key | Burst behavior | Accuracy | Smoothing | Typical use |
 |---|---|---|---|---|---|
-| Token bucket | O(1) (2 numbers) | Allows burst up to B | Good | No (bursty by design) | Default API limiting (AWS, Stripe, NGINX) |
+| Token bucket | O(1) (2 numbers) | Allows burst up to B | Good | No (bursty by design) | Default API limiting (AWS, Stripe, NGINX with `nodelay`) |
 | Leaky bucket | O(1) or O(queue) | No burst passes | Good | Yes (constant output) | Traffic shaping, fragile downstreams |
 | Fixed window | O(1) (1 counter) | Up to 2× at boundary | Poor near edges | No | Coarse hourly/daily quotas |
 | Sliding window log | O(requests in window) | None | Exact | No | Auth/security, precise billing (low volume) |
-| Sliding window counter | O(1) (2 counters) | Minimal | ~99.9% | Partial | High-scale production default (Cloudflare, Kong) |
+| Sliding window counter | O(1) (2 counters) | Minimal | 0.003% of decisions wrong in Cloudflare's sample | Partial | High-scale production default (Cloudflare, Kong) |
 
-**Mental model for interviews:**
-- Need burst tolerance + simplicity → **token bucket**.
-- Need constant downstream pacing → **leaky bucket**.
-- Need dead-simple coarse quota → **fixed window**.
-- Need exactness, low volume → **sliding window log**.
-- Need accuracy at scale, cheap → **sliding window counter**.
+Read the table from the requirement that decides the choice:
+
+- Burst tolerance plus simplicity points to the token bucket.
+- Constant downstream pacing points to the leaky bucket.
+- A dead-simple coarse quota points to the fixed window.
+- Exactness at low volume points to the sliding window log.
+- Accuracy at scale, cheaply, points to the sliding window counter.
+
+Every algorithm above assumes one process holds the counter, and a fleet of gateways breaks that assumption.
 
 ---
 
 ## Distributed rate limiting
 
-**The problem.** A single limiter node with in-memory counters is trivial. But real
-systems run N stateless app/gateway instances behind a load balancer. If each instance
-keeps its *own* local counter, a global "1000 req/s" limit becomes "1000 × N req/s" —
-badly over-permissive. You need the *fleet* to agree on the count. That's a distributed
-state / coordination problem, and it trades accuracy against latency and availability.
+*Used to keep one shared count across a fleet, trading accuracy against latency and availability.*
+
+A per-instance counter multiplies the limit by the number of instances, so a fleet needs a shared count, and every way of sharing it trades accuracy against latency and availability.
+
+The previous topic's gateway shows the failure. Ten stateless instances sit behind a load balancer, and each enforces `1000 req/s` per API key in its own memory. The balancer spreads one partner's traffic evenly, so each instance sees about 1,000 per second and allows all of it. The partner gets about 10,000 requests per second. In general, a global limit of "1000 req/s" enforced by N independent instances becomes 1000 × N req/s, which is badly over-permissive. The fleet has to agree on one count, and the three options below place that count in different spots.
 
 ### Option A: Centralized store (Redis / Memcached)
 
-All instances read/increment a shared counter in a central store (usually Redis).
-Atomicity via `INCR`, or a **Lua script** that reads-computes-writes the whole
-token-bucket/sliding-window logic in one atomic server-side round trip (avoids race
-conditions between GET and SET).
+Every instance reads and updates one shared counter in a central store, usually Redis. A fixed window needs only an atomic `INCR`. A token bucket or sliding window needs a read, a computation and a write, and those three steps race when two gateways run them at once.
+
+Here is the race, shown in the figure. The partner's bucket holds 1 token. Gateways A and B each `GET` it before either writes, and both read 1. Each computes 1 minus 1 = 0, allows its request and `SET`s the bucket to 0. Two requests were admitted on one token, because B's write overwrote A's without seeing it.
+
+```mermaid
+sequenceDiagram
+    participant A as Gateway A
+    participant R as Redis
+    participant B as Gateway B
+    A->>R: GET bucket
+    R-->>A: 1 token
+    B->>R: GET bucket
+    R-->>B: 1 token
+    A->>R: SET bucket 0 (allow)
+    B->>R: SET bucket 0 (allow)
+```
+
+The standard fix is a **Lua script**: a small program that Redis runs server-side as one atomic step, so the read, the computation and the write happen in one round trip with nothing in between. Redis documents that while a script runs, "all server activities are blocked during its entire runtime". Stripe's published limiter works this way: a `request_rate_limiter.lua` script makes the `redis.call` reads and writes, and the Ruby side runs it with `EVAL`. Redis requires every key a script touches to be passed in its `KEYS` argument, for correct execution in both standalone and clustered deployments.
 
 ```mermaid
 flowchart TD
@@ -306,27 +278,24 @@ flowchart TD
     IN["instN"] --> R
 ```
 
-- **Accuracy:** high/global — one source of truth.
-- **Latency:** adds a network round trip (~0.2–1 ms same-AZ, more cross-AZ) to every
-  request on the hot path.
-- **Availability / failure mode:** Redis is now a dependency of *every* request. If it's
-  slow or down you must decide **fail-open** (allow all — protects availability, drops
-  protection) or **fail-closed** (reject all — protects downstream, causes an outage).
-  Most user-facing systems **fail open** with local fallback.
-- **Hot-key problem:** a single very hot limiter key (e.g., a giant tenant) funnels all
-  its traffic to one Redis shard/key → that shard becomes a bottleneck.
+> [!WARNING]
+> "Pipelining the GET and SET makes them one step." A pipeline only batches commands to save round trips. Another gateway's commands can still run between this gateway's `GET` and `SET`, so the lost update remains. Only a server-side script, or a `WATCH`-guarded transaction that aborts on a concurrent change, makes the check-and-update atomic.
+
+The central count is accurate, because there is one source of truth for the whole fleet. Every request pays a network round trip on the hot path, roughly 0.2 to 1 ms within one availability zone and more across zones.
+
+Redis is now a dependency of every request, so its outage forces a choice. The common choice for user-facing APIs is to **fail open**: allow every request while the store is unreachable, which keeps the API available and drops limit protection until the store returns. Stripe states that if Redis goes down, its limiters must fail open so the API stays functional. Most user-facing systems fail open with a local fallback limit.
+
+The opposite choice is to **fail closed**: reject every request while the store is unreachable, which protects the downstream and turns a limiter outage into an API outage. Fail closed fits where exceeding the limit is worse than downtime, such as a fintech API that must never allow more than N withdrawals per account per minute.
+
+One more failure is specific to the central store. A single very hot limiter key, such as a giant tenant's, funnels all its traffic to one Redis shard and one key, so that shard becomes the bottleneck. The fix is the [write sharding](/study/system-design/databases-sql-nosql-sharding-replication#hot-shards-and-hot-keys-detection-and-mitigation) the databases topic introduced: split the key into sub-buckets `key#0` to `key#K-1` on different shards, each enforcing `L/K` of the limit. The result is approximate, because one client's requests do not land evenly across the sub-buckets.
 
 ### Option B: Local counters only (no coordination)
 
-Each node limits independently to `L/N`. Zero coordination latency, perfectly available,
-but inaccurate: uneven load-balancing means some nodes reject while others have spare
-quota, and adding/removing nodes changes the effective per-node limit.
+Each of N nodes limits independently to `L/N`. The check adds no coordination latency and never depends on another node, so it is perfectly available. The split is inaccurate in two ways. First, load balancing is never perfectly even. With `L = 1000` across 10 nodes, each node allows 100 per second. If sticky sessions pin one client to 2 of the 10 nodes, that client gets at most 200 of its 1,000 per second, while the other nodes hold unused quota. Some nodes reject while others have spare capacity, so the fleet under-uses the true global limit and treats clients unfairly. Second, adding or removing nodes changes the effective per-node limit.
 
 ### Option C: Local + async sync (the common production pattern)
 
-Each node maintains a local counter for speed and periodically (every few hundred ms)
-syncs deltas to a central store or gossips to peers, then adjusts. This is what large
-gateways do.
+Each node keeps a local counter for speed and decides in memory. Every few hundred milliseconds it pushes its deltas to a central store, or gossips them to peers, and adjusts its local budget from the shared total. Large gateways work this way.
 
 ```mermaid
 flowchart TD
@@ -334,16 +303,13 @@ flowchart TD
     S -->|"corrects local budgets"| N
 ```
 
-- **Accuracy:** eventually consistent — can overshoot the global limit within a sync
-  interval, but converges. Tunable via sync frequency.
-- **Latency:** local decision is in-memory (microseconds); no per-request network hop.
-- **Availability:** degrades gracefully — if sync fails, nodes fall back to local limits.
+The count is eventually consistent. Between two syncs, each node decides from a stale shared total, so the fleet can overshoot the global limit within one sync interval.
 
-**Stripe** (their engineering blog on rate limiters) uses Redis + token buckets with
-Lua. **Cloudflare** does edge-local counting with sliding-window-counter and
-aggregation. **Envoy / Lyft's `ratelimit`** service uses a central Redis with a gRPC
-rate-limit service called by the proxy. **Kong**, **Amazon API Gateway**, and
-**Google's** systems offer both local and distributed (synchronized) modes explicitly.
+In the worst case, every node decides from the same stale total and spends the whole remaining budget. Suppose the last sync told all 10 nodes that 100 requests of budget remain. Before the next sync, each node can admit all 100, so the fleet admits up to 1,000. That is N times the remaining budget, not N times the whole limit. The count converges at the next sync.
+
+Shortening the interval, for example from 1 s to 100 ms, shrinks the window for overshoot but costs more sync traffic and more load on the aggregator. The local decision is an in-memory operation measured in microseconds, with no per-request network hop. If sync fails, nodes fall back to local limits, so the limiter degrades gradually.
+
+Production systems sit at different points on this spectrum. Stripe runs token buckets in Redis through Lua scripts, which is Option A. Cloudflare's 2017 design counts inside each point of presence (PoP), the edge data center that receives a user's traffic, and shares no counts between PoPs. Anycast routing normally sends one IP address's traffic to the same PoP, so a per-PoP count is close to a global count for IP-keyed limits. Envoy, through Lyft's `ratelimit` service, has the proxy call a central gRPC rate-limit service backed by Redis. Kong, Amazon API Gateway and Google's systems offer both local and distributed (synchronized) modes.
 
 ### Comparison
 
@@ -353,17 +319,21 @@ rate-limit service called by the proxy. **Kong**, **Amazon API Gateway**, and
 | Local only | Low (N× drift) | ~0 | Highest | Lowest | Rough limits, huge scale, per-node OK |
 | Local + async sync | Medium-high (converges) | ~0 hot path | Graceful degradation | Higher | High scale + reasonably accurate global limit |
 
-**The core trade-off:** *accuracy vs latency vs availability*. You cannot have a
-perfectly accurate global limit, zero added latency, and full availability during a
-store outage simultaneously — this is a CAP-flavored tension. Interview answer: pick
-**local decision + async aggregation with fail-open** for high scale, or **central
-Redis+Lua** when limits must be tight and QPS is moderate.
+### What it costs: accuracy, latency and availability at once
+
+No design gets a perfectly accurate global limit, zero added latency and full availability during a store outage at the same time. Perfect accuracy needs coordination, which adds a round trip, and a consistent store, which can be unavailable. The tension has the same shape as the [CAP theorem](/study/system-design/cap-theorem-and-consistency#cap-theorem-fundamentals): relaxing one goal is the price of the other two.
+
+Two defaults follow. At high scale, use local decisions plus asynchronous aggregation, failing open. When limits must be tight and QPS is moderate, use a central Redis store with a Lua script. Take a design for 1M req/s across 50 gateways, with about 99% global accuracy and a 1 ms p99 budget for the added latency. It lands on the first default. Each gateway runs a local sliding window counter and aggregates every few hundred milliseconds, failing open if sync fails. The same design cannot promise that the global limit is never exceeded even momentarily. A requirement like that forces the central store.
+
+Where in the request path the check runs changes both what it costs and what it knows.
 
 ---
 
 ## Where to enforce rate limits
 
-**Options along the request path:**
+*Used to place each limit on the path, from edge to service, where rejection cost and available business context match.*
+
+An earlier check is cheaper because it drops a request before expensive work runs, and a later check is more precise because it knows the request's business cost.
 
 ```mermaid
 flowchart LR
@@ -374,313 +344,247 @@ flowchart LR
     S --> D["datastore"]
 ```
 
-1. **Client-side (SDK):** best UX (avoids wasted round trips) but *untrusted* — never
-   your only line of defense; attackers bypass it.
-2. **Edge / CDN (Cloudflare, CloudFront + WAF):** cheapest place to drop abusive/DoS
-   traffic — closest to the source, protects everything behind it. Coarse-grained
-   (IP-based, path-based). Great first layer.
-3. **API gateway / load balancer:** the most common enforcement point. Centralized
-   policy, applied uniformly, keeps limiter logic out of every service, sheds load
-   *before* it hits business logic. This is the default recommended answer.
-4. **Service mesh sidecar (Envoy + a rate-limit service):** enforce per-service or
-   per-route limits close to the service without embedding logic in app code; good for
-   internal service-to-service limits.
-5. **In-service (application code):** most precise (has full business context — user
-   tier, per-endpoint cost, feature flags) but couples limiter logic to each service and
-   spends resources before rejecting.
+Each numbered point in the figure answers the same two questions differently: how early does it drop a request, and how much does it know about that request?
 
-**Trade-offs:**
+1. A client-side limit in the SDK gives the best user experience, because it avoids wasted round trips. The client is untrusted, so attackers bypass it.
+2. An edge or CDN limit (Cloudflare, CloudFront + WAF) is the cheapest place to drop abusive and DoS traffic, closest to the source, and it protects everything behind it. Its limits are coarse, keyed on IP or path, so the edge makes a strong first layer and a poor only layer.
+3. The API gateway or load balancer is the most common enforcement point. One central policy applies uniformly there, limiter logic stays out of every service and load is shed before business logic runs, so the gateway is the default place for per-API-key limits.
+4. A service mesh sidecar (Envoy + a rate-limit service) enforces per-service or per-route limits next to the service without limiter code in the application. Internal service-to-service calls never pass the edge or the gateway, so this layer is the one that limits them.
+5. An in-service check in application code is the most precise, because it has the full business context: the user's tier, the endpoint's cost and feature flags. It couples limiter logic to each service and spends resources on a request before rejecting it.
 
-- **Earlier (edge/gateway):** cheaper (drops load before expensive work), centralized,
-  but coarser (less business context — may not know user tier or the true cost of a
-  request).
-- **Later (in-service):** richer context and per-endpoint precision, but wastes
-  resources handling requests that get rejected, and scatters/duplicates logic.
+Moving the check earlier, to the edge or gateway, buys a cheaper, central rejection and costs business context: the gateway may not know the user's tier or what the request costs to serve. Moving it later, into the service, buys per-endpoint precision and costs the resources spent handling requests that are then rejected, plus limiter logic scattered and duplicated across services.
 
-**Best practice: defense in depth / layered.** Coarse IP/DoS limits at the edge,
-per-API-key/tenant limits at the gateway, and fine-grained business limits (e.g.,
-"5 password resets/day", weighted cost limits) in the service. Don't rely on a single
-layer.
+> [!WARNING]
+> "The SDK already rate-limits, so the server does not need to." The client is code that the caller controls. An attacker modifies or skips it, so a client-side limit improves behavior for honest clients and protects nothing.
+
+A scripted client skips the SDK limit, the edge drops its flood by IP, and the gateway still caps each API key. That practice is **defense in depth**, enforcing limits in several layers so that each catches what the others cannot. Put coarse IP and DoS limits at the edge, per-API-key and per-tenant limits at the gateway, and fine-grained business limits in the service, such as "5 password resets/day" or a weighted cost per endpoint. No single layer carries the whole job.
+
+The rest of the topic turns to the opener's second problem, deciding which node owns a key, starting with consistent hashing.
 
 ---
 
 ## Consistent hashing
 
-**Intuition.** You have K keys (cache entries, user sessions, shard rows) to distribute
-across N nodes. The naive scheme is **`hash(key) mod N`**. It's perfectly balanced —
-until N changes. Add or remove one node and `mod N` becomes `mod (N±1)`, remapping
-*almost every key*. For a cache, that means a near-total cache miss storm (and possible
-thundering herd on the origin); for a shard map, it means moving almost all data.
+*Used so one cache or shard membership change moves about K/N keys instead of nearly all of them.*
 
-**Consistent hashing** fixes this: map both nodes and keys onto the same fixed circular
-hash space (the "ring", e.g., 0 … 2³²−1). A key is owned by the first node encountered
-going clockwise from the key's position. Adding/removing a node only remaps the keys in
-*one arc* — on average **K/N keys move**, not K.
+Consistent hashing moves about K/N of K keys when an N-node cluster gains a node, where `hash(key) mod N` moves nearly all of them.
 
-```
-        0/2^32
-          |
-    nodeC * . . . . . . *  nodeA
-        .                   .
-      . k3                 k1 .
-      .        (ring)         .
-        .                   .
-    nodeB * . . . . . . *  (key k2 -> next node clockwise)
+A cache spreads K keys across N nodes with `hash(key) mod N`, and the layout is perfectly balanced until N changes. Going from 10 to 11 nodes turns `mod N` into `mod (N±1)`, here `mod 10` into `mod 11`, and about 10/11 of keys, roughly 91%, map to a different node. For a cache, that is a near-total miss storm and a likely [cache stampede](/study/system-design/caching-and-cdn#cache-stampede-thundering-herd-and-mitigations) on the origin. For a shard map, it means moving almost all the data. *Designing Data-Intensive Applications* warns against mod-N partitioning for exactly this reason.
+
+[Consistent hashing](/study/system-design/scalability-and-load-balancing#consistent-hashing-move-only-a-small-part-of-the-keyspace), introduced in the load-balancing topic, places both nodes and keys on one fixed circular hash space, for example 0 to 2³²−1. A key belongs to the first node met going clockwise from the key's position. In the figure, key k1 goes next clockwise to node A, key k2 to node B and key k3 to node C.
+
+```mermaid
+flowchart LR
+    k1["key k1"] -->|"next clockwise"| A["node A"]
+    k2["key k2"] -->|"next clockwise"| B["node B"]
+    k3["key k3"] -->|"next clockwise"| C["node C"]
+    A --> |"clockwise"| B
+    B --> |"clockwise"| C
+    C --> |"clockwise"| A
 ```
 
-**Why it beats mod-N on resize (the headline result):**
+Adding or removing a node remaps only the keys in one arc. Adding a node to N nodes moves about K/(N+1) keys, the share the new node claims, which is roughly K/N for large N. Adding 10 nodes to 100 that hold 1 billion keys moves about 10/110 of them, roughly 90 million.
 
 | Scheme | Keys remapped when N → N+1 |
 |---|---|
-| `hash(key) mod N` | ~all K keys (≈ (N−1)/N fraction move) |
+| `hash(key) mod N` | ~all K keys (≈ N/(N+1) fraction move) |
 | Consistent hashing | ~K/N keys (only one node's arc) |
 
-**Mechanics.** Nodes are hashed onto the ring by ID. To find a key's owner, hash the key
-and walk clockwise to the next node (implemented as a binary search over a sorted array
-of ring positions → O(log N) lookup). On membership change, only neighbors are affected.
+To find a key's owner, a client hashes the key and binary-searches a sorted array of ring positions for the first position at or after the key's hash, wrapping to the start at the end. That lookup is O(log N). On a membership change, only the changed node's neighbors are affected.
 
-**The naive-ring problem: uneven load.** With only N points on the ring, arcs are
-uneven → some nodes own much larger arcs (more keys) than others. Removing a node dumps
-*all* its keys onto its single clockwise neighbor (not spread out). This is solved by
-virtual nodes.
+Amazon Dynamo (and DynamoDB internals), Cassandra, Riak and ScyllaDB partition data this way. Memcached clients use it through ketama. Redis Cluster uses 16384 hash slots, a fixed-slot variant of the same idea. Discord routes with it. Load balancers offer it as consistent-hash modes: Envoy's `ring_hash`, NGINX's `hash` and HAProxy. Consistent hashing is the backbone of horizontally partitioned data stores.
 
-**Real-world usage.** Amazon **Dynamo** (and DynamoDB internals), **Cassandra**,
-**Riak**, **ScyllaDB** for partitioning; **memcached** clients (ketama), **Redis
-Cluster** (uses 16384 hash slots — a fixed-slot variant of the same idea);
-**Discord** for routing; CDNs and consistent-hash load balancing in **Envoy/NGINX**
-(`hash`/`ring_hash`), **HAProxy**. It's the backbone of horizontally-partitioned data
-stores.
+### Where it breaks: one point per node
 
-**Trade-offs:**
+With only N points on the ring, the arcs come out uneven. For N points placed at random, the longest arc is the one that matters. A standard result on random spacings says it averages `(1/N) × (1 + 1/2 + … + 1/N)` of the ring, about `(ln N)/N`. With 10 nodes that is about 0.29 of the ring against an average share of 0.1, so the busiest node owns about 2.9 times its fair share. Removal is worse. When a node dies, all its keys move to its single clockwise neighbor, which can overload that one node while the rest of the cluster is unaffected. The damage is greatest when the cluster runs near per-node capacity. At 80% utilization everywhere, the neighbor that inherits a whole node's keys reaches 160% and has no headroom.
 
-- **Gain:** minimal reshuffling on scale up/down (K/N vs K), enabling elastic clusters
-  and cache warmth preservation; decentralized (each client can compute ownership).
-- **Give up:** more complex than mod-N; naive ring has load-imbalance and hotspot-on-
-  removal problems (needs virtual nodes); lookups are O(log N) not O(1); rebalancing
-  still moves *some* data.
-- **When to pick:** any time nodes join/leave dynamically and you want to minimize data
-  movement / cache invalidation — caches, sharded stores, stateful routing. If N is
-  truly fixed forever and load is uniform, plain mod-N is simpler.
+Consistent hashing costs more than mod-N in several ways. The scheme is more complex, the naive ring is unbalanced and dumps a removed node's load on one neighbor, lookups are O(log N) instead of O(1), and rebalancing still moves some data. It buys minimal reshuffling on every resize, K/N keys instead of K, which makes elastic clusters practical and keeps caches warm. The scheme is also decentralized, because each client can compute ownership itself. Use it whenever nodes join and leave dynamically and data movement or cache invalidation must stay small: caches, sharded stores and stateful routing. If N is fixed forever and load is uniform, plain mod-N is simpler.
+
+Evening out the arcs, and spreading a dead node's keys, takes many points per node, which is what virtual nodes add.
 
 ---
 
 ## Virtual nodes
 
-**Intuition.** Instead of placing each physical node once on the ring, place it at
-`V` positions (e.g., 100–500 "vnodes" per physical node), each a differently-hashed
-point. Now each physical node owns *many small arcs* scattered around the ring.
+*Used to even out ring ownership, spread a dead node's keys, and weight nodes by capacity.*
 
-**Why:**
+Virtual nodes shrink the spread of each node's share in proportion to one over the square root of the points per node, and they spread a dead node's keys across many survivors.
 
-1. **Balance.** More points → arcs are statistically more uniform → keys spread evenly.
-   Standard deviation of load falls roughly as 1/√V. With ~100–200 vnodes, imbalance
-   drops to a few percent.
-2. **Smooth failure/removal.** When a physical node dies, its many small arcs each hand
-   off to *different* neighbors → its load is redistributed across the whole cluster,
-   not dumped on one successor. Likewise, a new node steals small slices from many nodes.
-3. **Heterogeneous capacity.** Give a beefier machine more vnodes → it gets
-   proportionally more keys. Weighting by capacity is trivial.
+The load-balancing topic introduced [virtual nodes](/study/system-design/scalability-and-load-balancing#consistent-hashing-move-only-a-small-part-of-the-keyspace) as many ring positions per backend. Each physical node is placed at `V` differently hashed positions, for example 100 to 500 vnodes per node, so it owns many small arcs scattered around the ring. That change buys three things.
 
+The first benefit is balance. A node with V points owns V arcs of random length, and its share of the ring is their sum. The relative standard deviation of that share is about 100% at V = 1, 10% at V = 100, 6.3% at V = 256 and 3.2% at V = 1,000.
+
+The spread falls as 1/√V. The V lengths are independent, so their variances add. The spread of their sum therefore grows as √V while its average grows as V, and the ratio of the two shrinks as 1/√V. Imbalance falls quickly at first and slowly after a few hundred points. With 100 to 200 vnodes the spread is about 7% to 10%, and it reaches a few percent only near 1,000 points.
+
+The second is smooth failure. When a physical node dies, each of its small arcs passes to a different neighbor, so its load spreads across the whole cluster instead of landing on one successor. A new node likewise takes small slices from many nodes.
+
+The third is capacity weighting. With equal arcs, a machine with half the capacity of its peers would take the same share of keys and overload first. A bigger machine instead gets more vnodes and so a proportionally larger total arc. Envoy's ring hash places a host on the ring a number of times proportional to its weight. For host A at weight 1 and host B at weight 2, it might insert 100 entries for A and 200 for B.
+
+```mermaid
+flowchart TD
+    A["physical node A"] --> A1["vnode A-1"]
+    A --> A2["vnode A-2"]
+    A --> A3["vnode A-3"]
+    A1 -->|"node dies: arc absorbed"| B["neighbor B"]
+    A2 -->|"node dies: arc absorbed"| C["neighbor C"]
+    A3 -->|"node dies: arc absorbed"| D["neighbor D"]
 ```
-Physical node A -> vnodes A#1, A#2, ... A#V scattered on ring
-Node dies -> each A#i arc absorbed by a different neighbor -> even spread
-```
 
-**Trade-offs:**
+### What it costs: more points, more metadata
 
-- **Gain:** far better load balance, graceful redistribution on membership change,
-  easy capacity weighting.
-- **Give up:** more ring metadata (V×N points → more memory and slightly slower
-  lookups / more to gossip), and more, smaller data ranges to track. Very high V has
-  diminishing returns and management overhead.
-- **When to pick:** essentially always with consistent hashing at scale — Cassandra,
-  Dynamo, ketama all use vnodes. Tune V for the balance-vs-overhead sweet spot
-  (commonly 128–256).
+The ring now holds V × N points, so it needs more memory, lookups get slightly slower and there is more ring state to gossip. The cluster also tracks more, smaller data ranges. Because balance improves only as 1/√V, very high V has diminishing returns and adds management overhead. Tuning V for the balance-versus-overhead point has historically landed between about 100 and 256 in systems such as Cassandra and ketama.
+
+Cassandra, which calls its vnodes tokens, shows that a smarter placement needs far fewer points. Its current `cassandra.yaml` defaults `num_tokens` to 16 and documents a token allocation algorithm, `allocate_tokens_for_keyspace` or `allocate_tokens_for_local_replication_factor` (default 3), that chooses tokens to balance replicated load across the datacenter instead of placing them at random. Cassandra, Dynamo and ketama all use vnodes. Use vnodes whenever you run consistent hashing at scale, and tune V against the overhead.
+
+Even a perfectly balanced ring overloads the node that owns a popular key, which is what bounded loads cap.
 
 ---
 
 ## Consistent hashing with bounded loads
 
-**Intuition.** Even with vnodes, load is only *statistically* balanced, and *key
-popularity* is not uniform — a viral key or a big tenant can overload whichever node
-owns it (a hotspot). **Consistent Hashing with Bounded Loads (CHWBL)**, from a 2016
-Google paper (used in Vimeo's HAProxy setup and Google's load balancing), adds a hard
-cap: no node may exceed `(1 + ε) × average_load`.
+*Used to cap any one node's load when balanced placement still leaves a hot owner.*
 
-**Mechanics.** Assign a key to its consistent-hash owner *unless* that node is already at
-its capacity cap; if so, walk clockwise to the next node with spare capacity. This bounds
-the max load any node sees while still keeping most keys on their natural owner
-(preserving cache locality and minimizing movement).
+Bounded loads cap every node at (1 + ε) times the average load, so with ε = 0.25 and an average of 100 load units no node carries more than 125. The price is that some keys go to a node that is not their natural owner.
 
-**Trade-offs:**
+Vnodes balance load only statistically, and key popularity is not uniform: a viral key or a large tenant can still overload whichever node owns it. The load-balancing topic introduced [bounded-load consistent hashing](/study/system-design/scalability-and-load-balancing#keeping-a-hash-ring-within-capacity) as a capacity cap on the ring. Google researchers, working with Mikkel Thorup, published the algorithm in August 2016 as "Consistent Hashing with Bounded Loads" (CHWBL). Google Cloud Pub/Sub adopted it, and Vimeo's engineers implemented it in HAProxy, where it cut cache bandwidth by a factor of almost 8.
 
-- **Gain:** guarantees an upper bound on per-node load (no single node gets crushed by a
-  hot arc), while retaining consistent hashing's low churn.
-- **Give up:** overflow means some keys land on a non-owner node → slightly worse cache
-  locality and the need to track live per-node load; the cap `ε` is a tuning knob
-  (small ε = tighter balance but more overflow/movement).
-- **When to pick:** load-balancing requests to stateful backends where a hot key/backend
-  would otherwise overload one node (Google's Maglev-adjacent LB, Vimeo). For pure
-  data-at-rest partitioning where you don't track live load, vnodes usually suffice.
+Each node gets a capacity of `(1 + ε) × average_load`. A key goes to its consistent-hash owner unless that node is already at capacity; otherwise it walks clockwise to the next node with spare capacity. With an average of 100 load units and `ε = 0.25`, the cap is 125, so the 126th unit aimed at a full node moves on to its neighbor. The maximum load on any node is bounded, and most keys still sit on their natural owner, which preserves cache locality and limits movement. As the load-balancing topic warned, check whether the implementation places keys, requests or connections, because a whole hot key placed as one unit still lands on one node.
+
+### What it costs: the epsilon knob
+
+The paper shows that each insertion or removal of a key or node moves O(1/ε²) other keys, in expectation and for ε ≤ 1, and that count does not depend on the total number of keys or nodes. The bound makes `ε` the trade-off dial. A small ε gives tighter balance and more overflow, so more keys sit on non-owner nodes and move on updates, and cache locality suffers. A larger ε gives more stability and looser balance. The system must also track live per-node load to know which nodes are full.
+
+Use bounded loads when you load-balance requests to stateful backends and a hot key or backend would otherwise overload one node, as at Vimeo and in Cloud Pub/Sub. For partitioning data at rest, where nothing tracks live load, vnodes usually suffice.
+
+A different scheme drops the ring altogether and scores every node per key, which is rendezvous hashing.
 
 ---
 
 ## Rendezvous hashing
 
-**Intuition.** Also called **Highest Random Weight (HRW)** hashing. Instead of a ring,
-for a given key you compute `hash(key, node_i)` for *every* node and pick the node with
-the highest score. That node owns the key. To find the top-2 (for replicas), take the
-two highest scores, and so on.
+*Used when N is modest and balanced ownership with a ranked replica list matters more than ring metadata.*
+
+Rendezvous hashing balances keys without a ring or virtual nodes by scoring every node for each key, and it pays O(N) per lookup for that.
+
+A client library talks to 30 backend nodes and needs, for every key, a ranked list of the top 3 replicas, with no ring or vnode table to maintain. For a given key it computes `hash(key, node_i)` for every node and picks the node with the highest score as the owner. The top two scores give two replicas, and so on. That scheme is **rendezvous hashing**, also called Highest Random Weight (HRW) hashing: each key goes to the node whose combined hash with that key scores highest.
 
 ```
 owner(key) = argmax over nodes n of  hash(key, n)
 ```
 
-**Why it's elegant.** When a node is removed, only the keys that had *that* node as their
-max move — and they move to their *next-highest* node, which is stable for all other
-keys. It gives minimal disruption like consistent hashing, but:
+Removing a node moves only the keys that had that node as their top score, and each of those moves to its next-highest node. Say one key scores 91 on node A, 77 on node B and 40 on node C. Removing A moves the key to B. Removing C moves nothing, because C was never this key's top score. Every other key's ranking is unchanged, so the disruption is as small as with consistent hashing. Three differences from the ring follow:
 
-- **No ring, no vnodes needed** for good balance — the hashing itself is uniform.
-- **Trivial to get an ordered preference list** (ranked replicas) — just sort scores.
-- **Simpler to reason about** and no ring metadata to maintain.
+- The hashing itself is uniform, so each node is equally likely to hold the top score for a given key, and balance needs no ring and no vnodes.
+- Sorting a key's scores gives an ordered preference list of ranked replicas.
+- There is no ring metadata to maintain, so the scheme is simpler to reason about.
 
-**The cost:** lookup is **O(N)** per key (hash against every node) vs consistent
-hashing's O(log N). For small/medium N (dozens to low hundreds of nodes) this is fine
-and often faster in practice; for very large N it's expensive unless combined with
-hierarchy/sharding of the node set.
+Ceph's CRUSH uses the idea conceptually, and so do some CDN cache selection, Microsoft's caching and client-side shard selection where N is modest and a ranked replica list matters more than ring bookkeeping.
 
-**Real-world usage.** Used in **Ceph's CRUSH** (conceptually), some CDN cache selection,
-Microsoft's caching, and client-side shard selection where N is modest and you want a
-ranked replica list without ring bookkeeping.
+### Where it breaks: thousands of nodes
 
-**Trade-offs:**
+Each lookup hashes the key against every node, so it costs O(N), against O(log N) for a ring. At 30 nodes that is 30 hashes, which is cheap and often faster in practice than ring bookkeeping. For dozens to low hundreds of nodes the cost is usually fine. At 3,000 nodes it is 3,000 hashes per lookup, while a ring with 100 vnodes per node, 300,000 points, finds the owner in about 18 binary-search steps. A hot path that selects a shard per request among thousands of nodes therefore favors the ring. The usual way to keep rendezvous hashing viable at large N is hierarchy: score a small set of groups first, then score only the nodes inside the winning group.
 
-- **Gain:** great uniform balance with no vnode tuning, minimal-disruption remapping,
-  natural ordered replica lists, simple to implement.
-- **Give up:** O(N) per-lookup cost (vs O(log N) ring); doesn't scale as gracefully to
-  huge node counts without extra structure.
-- **When to pick:** modest N, need ranked replicas / weighted selection, want to avoid
-  ring/vnode complexity. Prefer the **ring + vnodes** when N is very large and lookup
-  cost dominates.
+You pay O(N) per lookup and poorer scaling to huge node counts without that extra structure. You buy uniform balance with no vnode tuning, minimal-disruption remapping, natural ordered replica lists and simple weighted selection. Take rendezvous hashing for modest N, ranked replicas or weighted selection, and freedom from ring and vnode complexity. Prefer the ring with vnodes when N is very large and lookup cost dominates.
+
+Knowing the schemes does not say where each one runs, so the next section follows them into caches, sharded databases and load balancers.
 
 ---
 
 ## Consistent hashing in caches, sharding, and load balancing
 
-**Distributed caches (memcached/Redis clients).** Consistent hashing lets clients pick
-which cache node holds a key without a central coordinator, and preserves warmth when
-nodes are added/removed (only K/N of the cache is invalidated instead of everything).
-Ketama (libketama) is the classic memcached implementation. Redis Cluster uses 16384
-fixed hash slots (`CRC16(key) mod 16384`) mapped to nodes — moving slots (not rehashing
-keys) on resize, a pragmatic variant.
+*Used to apply stable placement to caches, replicated shards, and stateful load balancing, and to show what each setting adds on top of the bare ring.*
 
-**Sharded databases / partitioning.** Dynamo/Cassandra/Riak place data on a
-consistent-hash ring with vnodes; replication writes a key to the next R nodes clockwise
-(the "preference list"). Adding capacity streams only the arcs the new node claims.
+The same placement idea runs in memcached clients, Redis Cluster's 16384 slots, Dynamo-style stores and Envoy's `ring_hash`, and each place adds one mechanism the bare ring lacks.
 
-**Load balancing to stateful backends.** `ring_hash`/`maglev` (Envoy), NGINX `hash`,
-HAProxy consistent hashing route a client/session consistently to the same backend
-(session affinity, cache-friendly) while tolerating backend churn. Add CHWBL to avoid
-hotspots.
+In distributed caches, a memcached or Redis client picks which cache node holds a key without asking a coordinator. When a node joins or leaves, only about K/N of the cache is invalidated instead of everything. Ketama (libketama) is the classic memcached implementation. Redis Cluster takes a pragmatic variant: 16384 fixed hash slots, `CRC16(key) mod 16384`, mapped to nodes. The slot count never changes, so a key's slot never changes either. Resizing moves whole slots between nodes and rehashes no keys, which keeps most keys in place.
 
-**Trade-off summary for placement:** consistent hashing gives **stable, decentralized,
-churn-tolerant** routing at the cost of **statistical (not perfect) balance** and the
-**hotspot risk** from skewed key popularity — which vnodes (balance) and bounded loads
-(hotspot cap) address.
+In sharded databases, Dynamo, Cassandra and Riak place data on a consistent-hash ring with vnodes. Replication writes each key to R nodes, because a single copy is lost when its node dies. With R = 3, a key owned by node C goes to C and the next two distinct physical nodes clockwise, say D and E. Those nodes form the key's **preference list**: the ordered set of nodes responsible for a key. In general the list is the owner plus the next R−1 distinct physical nodes, and the walk skips vnodes that belong to a physical node already on the list. Adding capacity streams only the arcs the new node claims.
+
+For load balancing to stateful backends, Envoy's `ring_hash` and `maglev`, NGINX's `hash` and HAProxy's consistent hashing route a client or session to the same backend every time. That routing keeps sticky sessions and warm per-backend caches while tolerating backend churn. Adding bounded loads keeps hotspots off any one backend.
+
+### What it costs: Maglev versus ring hash
+
+Envoy's documentation compares its two consistent-hash balancers. [Maglev](/study/system-design/scalability-and-load-balancing#maglev-make-independent-l4-balancers-agree), from the load-balancing topic, uses a fixed lookup table of 65537 entries by default. Against a ring hash with a large ring of 256K entries, Maglev builds its table about 10 times faster and selects a host about 5 times faster. Maglev is less stable when hosts change, and simulations show about double the keys move when hosts are removed, and a larger `table_size`, the number of entries in the lookup table, reduces the disruption. With a well-partitioned ring hash, adding or removing one host from N affects only 1/N of requests, and Envoy advises setting `minimum_ring_size` and `maximum_ring_size` explicitly. Take Maglev when lookup and rebuild speed matter most, and ring hash when keeping keys in place matters most.
+
+Across all three places, consistent hashing gives stable, decentralized routing that tolerates churn. Its costs are balance that is statistical instead of perfect and hotspot risk from skewed key popularity. Vnodes address the balance and bounded loads cap the hotspots.
+
+Neither fix splits one popular key, so skewed access needs its own techniques.
 
 ---
 
 ## Hot-spot and hot-key handling
 
-Even perfect hashing can't fix **skewed access** (one key or tenant is disproportionately
-popular — a celebrity user, a viral video, a Black-Friday product). All that traffic
-maps to one node. Techniques:
+*Used when one key draws more than its node can serve, so no hash can split it, through splitting, replication, coalescing, or load-aware routing.*
 
-- **Key splitting / sharding a hot key.** Append a suffix bucket (`key#0..key#K`) so one
-  logical key spreads across K physical keys/nodes; fan-out reads and merge. Common for
-  hot counters and hot cache entries.
-- **Replication of hot keys.** Store popular keys on multiple nodes and read from any
-  (read fan-out). Trades storage/consistency for spread.
-- **Local caching / request coalescing.** Cache hot keys in the app tier (near cache) and
-  use **single-flight / request coalescing** so a cache miss triggers only one origin
-  fetch (prevents the thundering-herd / cache stampede).
-- **Consistent hashing with bounded loads (CHWBL).** Caps per-node load so overflow
-  spills to neighbors.
-- **Two-tier / power-of-two-choices.** For LB, hashing to *two* candidate nodes and
-  picking the less loaded reduces max load dramatically.
-- **Adaptive/dynamic vnode reassignment.** Detect hot ranges and split/move them.
+No hash function splits one popular key, so a key drawing 24,000 reads per second against a 20,000-read node needs a technique that copies it, splits it, absorbs its repeats or caps its owner's load.
 
-**Trade-offs:** splitting/replication improve spread but add read fan-out cost and
-consistency complexity (merging, staleness); coalescing adds a tiny latency for the
-coalesced waiters but massively protects the origin. Pick based on read/write ratio and
-consistency needs.
+A celebrity user, a viral video or a Black-Friday product sends a disproportionate share of traffic to one key, and all of it maps to one node. That key is a [hot key](/study/system-design/caching-and-cdn#hot-keys-and-sharding): in the caching topic's running case, one key drew 24,000 of the timeline's 80,000 peak reads per second against a node that serves 20,000. The techniques below differ in what they change about the key:
+
+- Spreading the key across nodes. Key splitting appends a suffix bucket, `key#0..key#K`, so one logical key becomes K physical keys on different nodes. For a write-hot counter, each sub-key holds a share of the count, writes go to one sub-key, and reads fan out and sum. This differs from the caching topic's key splitting, which stores K full copies for a read-hot, write-rare key. Replicating a hot key stores it on several nodes and reads from any of them, spending storage and consistency for spread.
+- Absorbing repeat requests before they reach the owner. A local cache in the app tier (a near cache) serves repeats. When a hot entry expires, hundreds of concurrent misses would each fetch it from the origin, so single-flight request coalescing makes one cache miss trigger only one origin fetch, which prevents a cache stampede.
+- Capping or steering the owner's load. Bounded loads cap per-node load so overflow spills to neighbors. Adaptive vnode reassignment detects a hot range, such as one that draws far more traffic than its neighbors, and splits it or moves it to a lighter node. Load balancers can also hash each request to two candidate nodes and send it to the less loaded one.
+
+That last technique is the **power of two choices**: sample two candidates, pick the lighter. For n requests placed on n servers, Azar, Broder, Karlin and Upfal showed why it works so well. With one random choice, the busiest server's load grows like `ln n / ln ln n`; with two choices it grows like `ln ln n / ln 2`, an exponential improvement from one extra sample. Mitzenmacher later showed the same gain for queueing systems, where each arriving request joins the shorter of two random queues.
+
+Each technique has a price. Splitting a counter into K sub-keys spreads its write load and makes every read fan out to all K sub-keys and sum them. Replication spreads reads and adds the work of keeping copies fresh, or tolerating staleness. Coalescing adds a small wait for the requests that join an in-flight fetch and protects the origin a great deal. Choose by the key's read/write ratio and consistency needs: a write-hot counter calls for splitting into shares, and a read-hot entry calls for replication or a local cache.
+
+The same limiters and placement schemes reappear in newer systems, from edge networks to LLM gateways, and the next section follows them there.
 
 ---
 
 ## Modern patterns and where the field is heading
 
-- **Edge rate limiting (Cloudflare Workers, Lambda@Edge, Fastly Compute).** Enforce
-  limits at hundreds of PoPs near users; each PoP counts locally and aggregates
-  asynchronously — the local+sync pattern at global scale, trading exactness for latency.
-- **Cell-based architecture.** Traffic is partitioned into isolated "cells" (each a full
-  stack); consistent hashing (often on tenant/customer ID) routes a tenant to a cell,
-  bounding blast radius. Rate limits are enforced per cell. AWS promotes this for
-  fault isolation.
-- **LLM / GenAI cost control.** Rate limiting by **tokens per minute (TPM)** and
-  **requests per minute (RPM)**, weighted token buckets where a request "costs" its token
-  count. OpenAI/Anthropic/Bedrock all expose TPM+RPM limits; internal gateways enforce
-  per-team token budgets. Consistent hashing routes sessions/prompt-cache affinity to the
-  same GPU node to reuse KV-cache.
-- **Sidecar/mesh + external rate-limit service (Envoy global rate limiting).** Decouples
-  policy from app; central gRPC RL service backed by Redis.
-- **CDC / event-driven quota reconciliation.** Emit usage events to a stream (Kafka),
-  aggregate for billing/quota truth asynchronously while the hot path uses fast local
-  approximations.
-- **Adaptive / concurrency limits.** Instead of a fixed rate, adaptive limiters (Netflix
-  `concurrency-limits`, à la TCP Vegas/AIMD) infer the safe limit from observed latency —
-  they lower the limit when latency rises. This targets *goodput* rather than a static
-  number and self-tunes to real capacity.
+*Used to reuse local counting and stable placement at the edge, in billing, in LLM serving, and in cell-based systems.*
+
+Newer systems reuse this topic's two building blocks, a count kept close to the request and a deterministic key-to-node mapping. What changes is where the count lives, what one request costs, what the limit is, or where a key lands.
+
+Where the count lives keeps moving toward the request. Edge platforms such as Cloudflare Workers, Lambda@Edge and Fastly Compute enforce limits at hundreds of PoPs near users. The usual pattern at that scale is local counting per PoP with asynchronous aggregation, which is the local-plus-sync pattern at global scale, trading exactness for latency. A service mesh with an external rate-limit service, such as Envoy's global rate limiting, keeps policy out of application code with a central gRPC service backed by Redis, so every proxy applies one policy. **CDC** (change data capture, streaming each database change as an event) and event-driven quota reconciliation split the two jobs. The hot path makes fast local approximations, because billing totals must be exact and a per-request database write is too slow. Meanwhile usage events flow to a stream such as Kafka and are aggregated asynchronously into the accurate billing and quota totals.
+
+What one request costs is no longer always 1. LLM and GenAI APIs limit by **tokens per minute (TPM)**, the model tokens a client may consume per minute, alongside requests per minute (RPM). A weighted token bucket charges each request its token count. OpenAI and Bedrock expose TPM and RPM limits, Anthropic splits tokens into input and output tokens per minute, and internal gateways enforce per-team token budgets the same way.
+
+What the limit is can also be learned. An **adaptive concurrency limit** infers the safe number of in-flight requests from observed latency, and lowers that number when latency rises. It takes its signal from TCP Vegas, a congestion controller that backs off when delay grows. It takes the shape of each change from AIMD, additive increase and multiplicative decrease: grow the limit slowly, and cut it sharply on trouble. Netflix's `concurrency-limits` library works this way. It targets goodput, the useful work completed, and tunes itself to real capacity instead of holding a fixed number. Stripe runs a concurrent-requests limiter of the same kind, and its blog illustrates the idea with a cap of 20 API requests in progress at once.
+
+Where a key lands is decided by consistent hashing in two newer settings. In a [cell-based architecture](/study/system-design/scalability-and-load-balancing#cell-based-architecture), consistent hashing on the tenant or customer ID routes each tenant to one isolated cell, a full stack of its own. That isolation bounds the blast radius of a failure or a noisy tenant. Rate limits are enforced per cell, and AWS promotes the pattern for fault isolation. In LLM serving, consistent hashing on the session or prompt prefix routes repeat requests to the same GPU node so they reuse its **KV cache**, the attention keys and values the model already computed for that prefix, which saves recomputing them.
+
+The trade-offs across all of these reduce to the same few axes, which the next section sets out with a rule for choosing on each.
 
 ---
 
 ## Trade-offs and when to use what
 
-**Rate-limit algorithm selection:**
+*Used to choose a design from explicit accuracy, latency, availability, and complexity requirements, and to name which axis it gives up.*
 
-- Bursty API traffic, want simple + efficient + burst tolerance → **token bucket**.
-- Must feed a fragile/metered downstream at constant pace → **leaky bucket**.
-- Coarse hourly/daily quota, precision unimportant → **fixed window**.
-- Security/auth/billing, exactness required, low volume → **sliding window log**.
-- High scale, want accuracy without cost → **sliding window counter** (production
-  default).
+Every choice in this topic gives up something on a shared set of axes, and a defensible pick names what it gives up. A central Redis store gives up about 1 ms per request, local counters give up exactness, and fail-open gives up protection during an outage. The axes are accuracy or consistency, latency, availability, and cost or complexity.
 
-**Distribution strategy:**
+To choose a rate-limit algorithm:
 
-- Tight global limit, moderate QPS, can tolerate a Redis dependency → **central Redis +
-  Lua** (atomic).
-- Massive scale, approximate global limit acceptable, latency-critical → **local counters
-  + async sync**, fail-open.
-- Rough per-node capping only → **local only**.
+- Bursty API traffic, where you want simple, efficient burst tolerance, calls for the token bucket.
+- A fragile or metered downstream that must be fed at a constant pace calls for the leaky bucket.
+- A coarse hourly or daily quota, where precision is unimportant, calls for the fixed window.
+- Security, auth or billing limits that need exactness at low volume call for the sliding window log.
+- High scale with accuracy but without the log's cost calls for the sliding window counter, the production default.
 
-**Enforcement point:**
+To distribute the count:
 
-- DoS/abuse volume → **edge/CDN** (drop early, cheap).
-- Uniform per-tenant/API-key policy → **API gateway** (default).
-- Business-context-rich, per-endpoint cost → **in-service** (plus the above; defense in
-  depth).
+- A tight global limit at moderate QPS, where a Redis dependency is acceptable, calls for a central Redis store with an atomic Lua script.
+- Massive scale, where an approximate global limit is acceptable and latency is critical, calls for local counters with async sync, failing open.
+- Rough per-node capping alone calls for local counters only.
 
-**Hashing scheme:**
+To place the check:
 
-- Dynamic membership, minimize data movement, large N → **consistent hashing + virtual
-  nodes**.
-- Need per-node load cap / avoid hotspots in LB → **consistent hashing with bounded
-  loads**.
-- Modest N, want ranked replicas / no ring bookkeeping → **rendezvous (HRW) hashing**.
-- N fixed forever, uniform load → plain **mod-N** (simplest).
+- DoS and abuse volume belongs at the edge or CDN, which drops it early and cheaply.
+- Uniform per-tenant or per-API-key policy belongs at the API gateway, the default.
+- Business-context-rich, per-endpoint cost belongs in the service, on top of the other layers.
 
-**The recurring tension:** accuracy/consistency ⇄ latency ⇄ availability ⇄ cost/
-complexity. Every choice above trades along those axes. Interviewers reward candidates
-who *name the axis being traded* and justify the pick against the stated constraints.
+To choose a hashing scheme:
+
+- Dynamic membership, minimal data movement and large N call for consistent hashing with virtual nodes.
+- A per-node load cap that keeps hotspots off load-balanced backends calls for consistent hashing with bounded loads.
+- Modest N with ranked replicas and no ring bookkeeping calls for rendezvous (HRW) hashing.
+- N fixed forever with uniform load calls for plain mod-N, the simplest option.
+
+> [!INTERVIEW]
+> For any design in this topic: which axis does it give up (accuracy, latency, availability or cost), and which stated requirement makes that the right axis to give up?
 
 ---
 
@@ -690,19 +594,19 @@ who *name the axis being traded* and justify the pick against the stated constra
    move with consistent hashing? (≈K/N vs ≈K.)
 2. What problem do virtual nodes solve, and what's the downside of using thousands of
    them?
-3. Token bucket vs leaky bucket — when would you choose each? What does each do to bursts?
+3. Token bucket vs leaky bucket: when would you choose each? What does each do to bursts?
 4. How does the fixed-window counter allow 2× the intended rate, and how does the sliding
    window counter fix it while staying O(1)?
 5. In distributed rate limiting, how do you keep a global limit accurate across N
    gateways? Walk through central-Redis vs local+sync and the accuracy/latency/
    availability trade-offs.
-6. Your Redis limiter store goes down — fail open or fail closed? How do you decide?
+6. Your Redis limiter store goes down: fail open or fail closed? How do you decide?
 7. Where do you enforce limits: edge, gateway, or service? Why layer them?
 8. How do you use a Redis Lua script to make a token-bucket check atomic, and why is
    plain GET-then-SET wrong?
-9. A single tenant/key is a hotspot overloading one shard — what are your options
+9. A single tenant/key is a hotspot overloading one shard. What are your options
    (splitting, replication, bounded loads, coalescing)?
-10. Rendezvous vs consistent hashing — when is O(N) lookup acceptable and what do you gain?
+10. Rendezvous vs consistent hashing: when is O(N) lookup acceptable and what do you gain?
 11. How would you rate-limit an LLM API by tokens (TPM) rather than requests, and route
     for KV-cache affinity?
 12. Explain consistent hashing with bounded loads and the role of the ε parameter.
@@ -717,26 +621,45 @@ who *name the axis being traded* and justify the pick against the stated constra
 
 ## References
 
+*Foundational only. Sources for numbers already used above; no later claim depends on reading them.*
+
 - Alex Xu, *System Design Interview, Vol. 1* — "Design a Rate Limiter" and "Design a
   Consistent Hashing" chapters (ByteByteGo).
 - ByteByteGo blog & YouTube: "Rate Limiting Fundamentals", "Consistent Hashing"
   (bytebytego.com, YouTube channel ByteByteGo).
 - Cloudflare Engineering blog: "How we built rate limiting capable of scaling to millions
-  of domains" and the sliding-window-counter accuracy analysis.
+  of domains" and the sliding-window-counter accuracy analysis (400 million requests, 0.003%
+  of decisions wrong, 6% average rate difference).
+  https://blog.cloudflare.com/counting-things-a-lot-of-different-things/
 - Stripe Engineering blog: "Scaling your API with rate limiters" (token bucket + Redis +
-  Lua).
+  Lua; four limiter types; fail open on Redis errors). https://stripe.com/blog/rate-limiters
+  and the implementation gist https://gist.github.com/ptarjan/e38f45f2dfe601419ca3af937fff574d
+- Redis documentation, "Scripting with Lua" (atomic script execution; keys passed as `KEYS`
+  arguments). https://redis.io/docs/latest/develop/programmability/eval-intro/
+- NGINX `ngx_http_limit_req_module` documentation (leaky bucket method, `burst`, `nodelay`,
+  `limit_req_status` default 503). https://nginx.org/en/docs/http/ngx_http_limit_req_module.html
+- Kong, "Rate limiting window types" (sliding window as the default).
+  https://developer.konghq.com/gateway/rate-limiting/window-types
 - Kleppmann, *Designing Data-Intensive Applications* (DDIA) — Ch. 6 Partitioning
   (consistent hashing, rebalancing) and replication.
 - Amazon Dynamo paper (DeCandia et al., 2007) — consistent hashing, virtual nodes,
   preference lists.
 - Google Research: "Consistent Hashing with Bounded Loads" (2016) and the Vimeo/HAProxy
-  writeup on applying it.
+  writeup on applying it. https://research.google/blog/consistent-hashing-with-bounded-loads/
+  and https://arxiv.org/abs/1608.01350
 - Thaler & Ravishankar, "Using Name-Based Mappings to Increase Hit Rates" — rendezvous
   (HRW) hashing.
+- Mitzenmacher, "The Power of Two Choices in Randomized Load Balancing" (IEEE TPDS, 2001).
+- Azar, Broder, Karlin and Upfal, "Balanced Allocations" (SIAM J. Comput. 29(1), 1999) — the n-balls-into-n-bins result for one choice and two choices.
+- Apache Cassandra `cassandra.yaml` reference (`num_tokens` default 16, token allocation).
+  https://cassandra.apache.org/doc/latest/cassandra/managing/configuration/cass_yaml_file.html
 - Lyft/Envoy `ratelimit` service docs; Envoy global rate limiting and `ring_hash`/
-  `maglev` load balancer docs.
+  `maglev` load balancer docs (Maglev table size 65537, build and lookup speed, key movement).
+  https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/load_balancers
 - Netflix `concurrency-limits` (adaptive limiting) GitHub and tech blog.
-- IETF `draft-ietf-httpapi-ratelimit-headers` (RateLimit-* header standard).
+- IETF `draft-ietf-httpapi-ratelimit-headers` (RateLimit-Policy and RateLimit fields,
+  draft-12, November 2026). https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/
+- RFC 6585, "Additional HTTP Status Codes" (429 Too Many Requests).
 - system-design-primer (GitHub, donnemartin).
 - YouTube: Gaurav Sen "Consistent Hashing"; Hussein Nasser on rate limiting/Redis;
   "Jordan has no life" system-design series.

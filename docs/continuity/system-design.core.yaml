@@ -3,7 +3,7 @@ group: core
 schema: 1
 pass: clarity-v1
 reading_order_source: topics/system-design/README.md
-position: 8
+position: 9
 wave_start_position: 1
 plan:
 - slug: fundamentals-and-framework
@@ -438,6 +438,37 @@ canonical_terms:
     gloss: add the new field, migrate every consumer, remove the old field in a later deploy
     banned_variants:
     - parallel change (as the primary term)
+  token bucket:
+    canonical: token bucket
+    defined_in: rate-limiting-and-consistent-hashing
+    gloss: a per-key budget refilled at rate r up to capacity B; each request spends one token or its weight
+    banned_variants: []
+  leaky bucket:
+    canonical: leaky bucket
+    defined_in: rate-limiting-and-consistent-hashing
+    gloss: a queue drained at a constant rate, so output stays flat whatever the input burst
+    banned_variants: []
+  sliding window counter:
+    canonical: sliding window counter
+    defined_in: rate-limiting-and-consistent-hashing
+    gloss: current window count plus the previous window's count weighted by its overlap with the rolling window
+    banned_variants: []
+  fail open:
+    canonical: fail open
+    defined_in: rate-limiting-and-consistent-hashing
+    gloss: allow every request while the limiter store is unreachable; fail closed rejects them instead
+    banned_variants: []
+  rendezvous hashing:
+    canonical: rendezvous hashing
+    defined_in: rate-limiting-and-consistent-hashing
+    gloss: each key goes to the node with the highest hash(key, node) score; also called HRW
+    banned_variants:
+    - HRW hashing (as the primary term)
+  preference list:
+    canonical: preference list
+    defined_in: rate-limiting-and-consistent-hashing
+    gloss: a key's owner plus the next R-1 distinct physical nodes clockwise on the ring
+    banned_variants: []
 assumed_prior_knowledge:
 - HTTP request/response, URLs, status codes (2xx/4xx/5xx) and headers at usage level
 - what a server process, a thread, a socket and a TCP connection are
@@ -476,7 +507,9 @@ running_example:
     would overload the leader. Message queues opened on the timeline's 8,000 peak posts per second fanning out
     to search, notifications and analytics through a broker instead of three synchronous calls. Microservices
     opened on the timeline shipped as one deployable unit (posting, the 80,000-per-second peak of reads, search
-    and notifications) and asked what splitting it into services costs.
+    and notifications) and asked what splitting it into services costs. Rate limiting opened on a scraper sending
+    30,000 requests per second with one stolen key on top of the 80,000 peak reads, against the 63 app servers,
+    and settled the ten-gateway 1000 req/s per-key overshoot.
 claims_established:
 - >-
   Functional requirements state system actions; non-functional requirements set measurable quality, scale, correctness,
@@ -580,6 +613,16 @@ claims_established:
 - >-
   A serial synchronous chain multiplies availability down (0.999^5 about 99.5%); sagas with compensations replace
   2PC, and timeouts, jittered backoff, circuit breakers and bulkheads contain a slow dependency.
+- >-
+  Token bucket allows bursts up to B at O(1) per key; leaky bucket removes bursts; fixed window admits up
+  to 2L across a boundary; the log is exact at O(requests); the two-counter sliding estimate is the
+  scale default.
+- >-
+  N independent limiters admit N times the limit; a central Redis store needs an atomic Lua check-and-update
+  and a fail-open or fail-closed choice; local counters with async sync overshoot by up to one sync interval.
+- >-
+  Consistent hashing moves about K/N keys per resize; vnodes shrink ownership spread as 1/sqrt(V); bounded
+  loads cap nodes at (1+eps) times average; rendezvous hashing pays O(N) per lookup for no ring state.
 approximations_open:
 - id: APPROX-SD-1
   from: fundamentals-and-framework
@@ -723,6 +766,22 @@ owed:
   reason: >-
     Deprecation is RFC 9745 (March 2025, @timestamp syntax; 'true' appeared only in earlier drafts); Sunset is
     RFC 8594. The concepts prose was corrected; the MCQ needs a separate questions.yaml pass.
+- file: topics/system-design/rate-limiting-and-consistent-hashing/concepts.md
+  rule: C9
+  terms:
+  - Redis round trip of roughly 0.2 to 1 ms same-AZ
+  - vnode counts of 100 to 500 per node and the 128 to 256 tuning range
+  - GitHub's older hourly limit as window-based; Shopify's leaky-bucket-flavored limiter
+  reason: >-
+    Carried from the base as hedged figures; no primary source was opened for them in this pass.
+- file: topics/system-design/rate-limiting-and-consistent-hashing/questions.yaml
+  rule: fact-safety
+  terms:
+  - q076 names RateLimit-Limit, RateLimit-Remaining and RateLimit-Reset as the standardized headers
+  reason: >-
+    draft-ietf-httpapi-ratelimit-headers-12 (November 2026) defines RateLimit-Policy and RateLimit with q, w
+    and a parameters; the three-field set came from earlier revisions. Concepts prose corrected; the MCQ needs
+    a separate questions.yaml pass.
 exemptions:
 - file: topics/system-design/*/concepts.md
   rule: C9
@@ -765,6 +824,13 @@ exemptions:
     Follows the owner's instruction recorded for this clarity wave (no reading map even above 3,500 raw words);
     confirm with the owner.
 - file: topics/system-design/microservices-monolith-api-design/concepts.md
+  rule: S6
+  terms:
+  - reading map
+  reason: >-
+    Follows the owner's instruction recorded for this clarity wave (no reading map even above 3,500 raw words);
+    confirm with the owner.
+- file: topics/system-design/rate-limiting-and-consistent-hashing/concepts.md
   rule: S6
   terms:
   - reading map
@@ -865,13 +931,26 @@ topics:
     emitted: 14
     verified: 9
   adversarial_signoff: pending-orchestrator
+- position: 8
+  slug: rate-limiting-and-consistent-hashing
+  commit: TBD-orchestrator
+  one_liner: >-
+    Prices each limiter algorithm and fleet-wide count, places the check, and places keys with rings, vnodes,
+    bounded loads and rendezvous hashing.
+  reading_minutes:
+    before: 24
+    after: 42
+  factlines:
+    emitted: 14
+    verified: 12
+  adversarial_signoff: pending-orchestrator
 open_cliffhanger:
-  from: microservices-monolith-api-design
-  to_position: 8
-  pattern: C
-  key_noun_for_K1_grep: 1000 req/s
+  from: rate-limiting-and-consistent-hashing
+  to_position: 9
+  pattern: B
+  key_noun_for_K1_grep: 'Retry-After: 2'
   gap: >-
-    Ten horizontally scaled gateway instances each enforce 1000 req/s per API key with an in-memory counter, so
-    an evenly balanced key gets about 10,000 req/s; the fleet needs one shared count and every request pays for it.
-  payoff_anchor: system-design/rate-limiting-and-consistent-hashing#distributed-rate-limiting
+    A 429 with Retry-After: 2 makes 5,000 failed workers retry in the same instant every 2 seconds; the limiter
+    holds, but the load arrives in synchronized waves until clients add jitter and cap retries.
+  payoff_anchor: system-design/networking-and-protocols#timeouts-retries-with-backoff-and-jitter-and-circuit-breaking
   verified_present: true
