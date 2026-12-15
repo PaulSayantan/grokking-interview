@@ -14,7 +14,10 @@ stated otherwise.
 
 - **Astro 5** (latest), `output: "static"` — no SSR adapter. Prerender everything.
 - **Tailwind CSS 3** via `@astrojs/tailwind` (with `applyBaseStyles: false`; base styles
-  live in `src/styles/global.css`). Dark mode = `darkMode: ["selector", '[data-theme="dark"]']`.
+  live in `src/styles/global.css`). Dark mode = `darkMode: ["selector", '[data-scheme="dark"]']`,
+  so `dark:` utilities cover dark **and** midnight (§16.2). *(Superseded: until the reader
+  settings it was `'[data-theme="dark"]'`.)* `fontFamily.sans` / `mono` are
+  `var(--font-ui)` / `var(--font-mono)`, the active font pack's faces (§16.3).
 - **Preact** via `@astrojs/preact` — use islands **only** for the interactive practice quiz
   (`client:load` / `client:visible`). Everything else is static Astro/HTML.
 - **TypeScript** (strict). Path aliases: `@/*` -> `src/*`, `@lib/*` -> `src/lib/*`.
@@ -70,6 +73,7 @@ web/
   CONTRACT.md              this file
   scripts/
     sync-content.mjs       reads ../topics -> generates all data (§3)
+    build-font-packs.mjs   self-hosts the reader font packs into public/fonts/ (§16.7)
   plugins/                 markdown pipeline plugins, registered in astro.config.mjs (§1)
     rehype-mermaid.mjs  rehype-callouts.mjs  rehype-lede.mjs  rehype-prompts.mjs
     rehype-section-checks.mjs   the quick-check placeholders (§15.6)
@@ -99,6 +103,7 @@ web/
       DomainCard.astro         one /catalog domain panel (§15.14)
       CatalogDrawer.astro      the /catalog syllabus slide-over <dialog> (§15.14)
       CatalogIcons.astro       inline SVG sprite: one icon per catalog domain (§15.14)
+      ReaderPanel.astro        the Aa Reader panel, static markup (§16.6)
     scripts/
       palette-loader.ts        Cmd/Ctrl+K + `[data-palette-open]`; loads the palette (§15)
       tools.ts                 the learner tools' shell script (§15.7)
@@ -106,6 +111,7 @@ web/
       code-copy.ts             the `.prose` code language bar + Copy button (§15.8)
       study-shell.ts           the study page's scroll-spy, panels, notes, sheets (§15.10)
       quickcheck-loader.ts     the quick check's loader (§15.6)
+      reader-panel.ts          the Aa Reader panel's controller (§16.6)
     lib/                   shared TS types + helpers, one entry each in §5; `*.test.ts`
                            beside them (vitest). The legacy-residue guards are
                            `atlas-css.test.ts` (§13) and `marketing-residue.test.ts` (§12)
@@ -121,6 +127,8 @@ web/
     data/
       catalog.json         GENERATED manifest (§4)
       question-refs.json   GENERATED per-section question tally (§4.2.1)
+      reader-packs.json    the 12 font packs, display order (§16.3); committed source
+      font-faces.json      family -> fontsource package + latin woff2 files (§16.7); committed
     content/
       concepts/<domain>/<slug>.md   GENERATED collection entries (§6)
   public/
@@ -133,7 +141,9 @@ web/
     og-default.svg         editable source for the social card
     og-default.png         og:image — social platforms do not render SVG
     robots.txt
-    fonts/                 self-hosted Inter + mono woff2 (fontsource)
+    fonts/                 GENERATED reader font packs: <pack>.css + latin woff2 (§16.7),
+                           plus the committed Symbols Nerd Font subset and its README.
+                           (Was "self-hosted Inter + mono woff2" before the reader settings.)
     questions/             GENERATED question pools (§4)
       <domain>/<slug>.slim.json         per-subtopic pool (slim: no explanation/tags/difficulty)
       <domain>/_all.slim.json           domain-level pool (slim)
@@ -374,7 +384,9 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
   ClientRouter swaps.
 - **`stores.ts`** — the six learner-tool stores of spec §5 (wired in Phase 1: the study
   page, the tools, `/topic`; read by `/progress` in Phase 3): `readPrefs` / `writePrefs` (`ip:prefs:v1`:
-  `textSize` `s|m|l`, `zen`, `routeCollapsed`); `readConfidence` / `setConfidence` /
+  `textSize` `s|m|l`, `zen`, `routeCollapsed`; **`textSize` is legacy since the reader settings**:
+  the size lives in `ip:reader:v1`, which migrates it once, and nothing writes it here any more,
+  §16.1); `readConfidence` / `setConfidence` /
   `readyCount` (`ip:confidence:v1`, per section `ready|shaky|review`, `null` clears);
   `readSaved` / `toggleSaved` (`ip:saved:v1`); `readNote` / `writeNote` (`ip:notes:v1`, capped at
   `NOTES_MAX` = 20,000 characters, `""` deletes); `recordFlash` / `readFlash` (`ip:flash:v1`);
@@ -399,7 +411,8 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
   `ip:prefs:v1.textSize`, `htmlState` / `applyToRoot` (the `<html>` attributes and
   `--reader-cpl`), and `buildPrePaintScript`, the inline `<head>` script BaseLayout runs before
   first paint. It ships in every page's bundle (via `src/scripts/tools.ts`), so it imports only
-  `reader-pack-ids.ts`, never the pack table (`reader.test.ts` asserts that).
+  `reader-pack-ids.ts`, never the pack table (`reader.test.ts` asserts that). The full contract
+  is §16.
 - **`reader-packs.ts`** — the font pack table, typed over `src/data/reader-packs.json` +
   `font-faces.json`: `PACKS`, `getPack`, `packPreloadHrefs`, `fontStack`, and a re-export of
   `reader-pack-ids.ts`. Build-time and server-side only (BaseLayout's frontmatter,
@@ -613,8 +626,10 @@ the search trigger and before the progress pill. Phase 1 puts the study/practice
   `header-actions` slot, the **interview-timer pill** (`<div id="timer-pill" data-zen-hide
   transition:persist="timer-pill">`, ≥1024px only, driven by `tools.ts`, §15.7), the progress pill
   (`#progress-link`, with the streak and mastery stats
-  hydrated from `@lib/progress` as before; hidden on home), and the theme toggle
-  (`#theme-toggle`, id and logic unchanged). The fill is `--color-glass` under
+  hydrated from `@lib/progress` as before; hidden on home), and the **Aa Reader button**
+  (`button#reader-btn`, §16.6). *(Superseded 2026-12-15: the last item was the light/dark theme
+  toggle, `#theme-toggle`. The Aa button replaced it, and the theme is now one of the reader
+  settings.)* The fill is `--color-glass` under
   `backdrop-filter: blur(12px) saturate(1.4)`, with a 1px `--color-border` bottom hairline.
 - **`--hdr-h: 3.5rem` (56px), declared once**, in BaseLayout's own `<style is:global>` on
   `:root`. The value is the same at every width and includes the hairline (border-box).
@@ -625,7 +640,9 @@ the search trigger and before the progress pill. Phase 1 puts the study/practice
   `header-css.test.ts` asserts that it is declared once, that the fallback is `3.5rem`, that
   any sticky rule on `/` or `/catalog` reads it, and that no page keeps a literal copy. Spec §3
   proposed a 52px row at ≥1024px. It was not adopted, because one value is what keeps every
-  consumer correct.
+  consumer correct. **The one exception is a reader setting:** under the Compact layout
+  (`html[data-density="compact"]`, §16.4) the same property drops to `3.125rem` (50px), declared
+  on the line after it, so every consumer follows with no copy of its own.
 - **The progress line**, `<div class="hdr-progress" aria-hidden="true">`, a 2px
   `--grad-primary` line on the header's bottom edge. Its fill is
   `transform: scaleX(var(--hdr-progress, 0))`. A page drives it by setting the **unitless 0–1**
@@ -661,8 +678,9 @@ the search trigger and before the progress pill. Phase 1 puts the study/practice
   the disabled row and its hint. Phase 1's `tools.ts` registers the real tools (§15.7); only
   Flashcards can still be disabled (outside a page with `[data-pool]`).
 - **The learner tools (Task 1.6, §15.7).** `<script src="../scripts/tools.ts">` in `<head>`; a
-  second pre-paint inline script that applies `ip:prefs:v1` (`html[data-text-size="s|m|l"]`,
-  `html[data-zen="on"]`); the zen rules (`--rail-w: 0px`, and `.app-rail`, `[data-zen-hide]` and
+  second pre-paint inline script that applies `ip:prefs:v1.zen` (`html[data-zen="on"]`; *superseded
+  in part: it also set `html[data-text-size="s|m|l"]` until the reader settings, whose pre-paint
+  script now owns `data-text-size`, §16.2*); the zen rules (`--rail-w: 0px`, and `.app-rail`, `[data-zen-hide]` and
   `#progress-link` hidden); and, after `#palette-host`: `<div id="tools-host"
   transition:persist="tools-host">` (Flashcards and Calculator mount in child hosts there), the
   timer popover `<dialog id="timer-dialog" class="tool-dlg">`, the zen exit button
@@ -678,10 +696,18 @@ the search trigger and before the progress pill. Phase 1 puts the study/practice
 - Unchanged: `<ClientRouter />` view transitions, the skip link,
   `<main id="main" class="mx-auto w-full flex-1 px-4 py-8 max-w-5xl|max-w-6xl">` with
   `layout="page"` (the default; see the `layout` prop for `"app"`), the footer
-  (hidden on home), font preloads, SEO/OG/JSON-LD, and `depth.ts`. The theme toggle persists to
-  `localStorage["ip:theme"]`, respects `prefers-color-scheme`, and applies the theme in a
-  pre-paint inline script that `astro:after-swap` re-applies (**no flash of wrong theme**). The
-  `theme-color` meta follows `--color-bg` (`#08090a` / `#f6f7f9`).
+  (hidden on home), SEO/OG/JSON-LD, and `depth.ts`.
+- **The reader settings (2026-12-15, §16).** The default font pack's stylesheet
+  (`<link rel="stylesheet" href="/fonts/redhat.css" data-pack="redhat">`) and preloads of its body
+  and heading faces come first, then the generated pre-paint script (`<script is:inline
+  set:html={prePaint}>`, §16.2) that sets every reader attribute on `<html>` before first paint and
+  re-applies them across ClientRouter swaps (**no flash of wrong theme or font**). The `theme-color`
+  meta follows each theme's `--color-bg` (`#08090a` / `#f6f7f9` / `#f4ecdc` / `#000000`).
+  `<script src="../scripts/reader-panel.ts">` is in `<head>`, `<ReaderPanel />` is mounted once
+  after the tools, and the dock CSS (`--reader-panel-w`, `--reader-dock`) lives in the global style.
+  *(Superseded: the theme toggle persisted to `localStorage["ip:theme"]`, respected
+  `prefers-color-scheme`, and applied the theme in its own pre-paint script; the Inter and
+  JetBrains Mono preloads went with it. `ip:theme` is now read once, by the migration, §16.1.)*
 
 Every shell script is idempotent across `astro:page-load`: per-element binds use
 `dataset.bound`, and document-level listeners are bound once per window (`__ipShell`,
@@ -778,6 +804,33 @@ hand-rolled `.prose` ruleset. Do not rename tokens/classes below.
 > frozen-figures list drops `--measure: 79ch` for global.css's `--measure: 66ch`. The new prose
 > rules are §15.8.
 
+> **Reader settings re-baseline (2026-12-15, plan `2026-12-15-reader-settings-typography`, Task
+> A2; the contract is §16).** The prose numbers above stopped being constants and became the
+> active font pack's. Old → new:
+>
+> | What | Was | Now |
+> | --- | --- | --- |
+> | body size | `--prose-body` 1.0625 / 1.125 / 1.25rem by `html[data-text-size]` `s` / `m` / `l` | one declaration on `:root`, the pack's M size times a step: `--prose-body: calc(var(--pack-px) * var(--size-k) / 16 * 1rem)`; `data-text-size` now picks `--size-k` (s / m / l / xl, §16.4) |
+> | body leading | `1.7` | `calc(var(--pack-lh) + var(--lh-offset))`; the `:root` fallback is still 1.7 (Inter's), Red Hat's is 1.65 |
+> | measure | `--measure: 66ch` (the measured 77-character line at Inter's 18px) | `--measure: calc(var(--reader-cpl) * var(--pack-cw) * var(--prose-body))`, a plain length: `--reader-cpl` characters (default 77) of the pack's measured em-width per character, so the `ch` trap above no longer applies to it |
+> | text faces | `@import` of `@fontsource-variable/inter` and `jetbrains-mono` at the top of the file | **no font import**: each pack's generated sheet defines `--font-ui/-body/-head/-mono`, and `:root` keeps system fallbacks (§16.3) |
+> | themes | dark (`:root, [data-theme="dark"]`) and light | plus full `[data-theme="sepia"]` and `[data-theme="midnight"]` blocks, and 15 accent blocks (§16.5) |
+> | scheme selectors | `[data-theme="light"] …` wherever a rule depended on light vs dark | **`[data-scheme="light"]` / `[data-scheme="dark"]`**. `[data-theme="light"]` survives only as the light token block's own selector (`theme-css.test.ts` asserts it for global.css, depth.css and quickcheck.css) |
+>
+> The ratios between the numbers did not move: the paragraph gap is still 1.15em, h2 still opens
+> 2.75em above and closes 0.75em below, `li` still sits 0.2 under the paragraph leading, `td`/`th`
+> 1.45, `pre` 1.55, and the `--measure-wide` (80ch) floor and right-only `--prose-bleed` (4rem) are
+> unchanged. The prose gaps now scale by `--gap-k` (1, or 0.75 under Compact). **Re-baselined
+> assertions:** `study-css.test.ts` "1. body leading…", "2. the paragraph gap…", "3. h2 opens…",
+> "4. per-block leading…", "5. --measure-wide reaches pre and table; --measure is --reader-cpl
+> characters" and "the body is the pack's px x --size-k…"; `study-surface.test.ts` "declares no
+> measure of its own…" and "keeps the desktop leading and block gap at the reader's 1.68 /
+> 1.35em"; `atlas-css.test.ts` "the study recipes are keyed on `.study-page`…" and
+> `marketing-residue.test.ts`' two `.d3-flip` gate tests (the gated selectors now open with the
+> `data-motion` guard, §16.4); `header-css.test.ts` "publishes --hdr-h once, plus the reader's
+> compact-density override beside it"; and `contract.test.ts`' prose-body, measure and leading
+> checks, whose doc halves were suspended in Phase 1 and are restored against §16.4.
+
 **Phase 0 replaced these values** (dark block `:root, [data-theme="dark"]`, light block
 `[data-theme="light"]`, old value in parentheses):
 
@@ -841,7 +894,9 @@ sit on both kinds of orange fill in the light theme:
 ≥4.5:1 on bg, surface and surface-2 in both themes; faint at ≥4.5:1 on bg; `--color-on-grad` on
 both stops of each gradient; `--color-primary-contrast` on the four solid fills in both themes;
 every themed colour token declared in both blocks; and the layout tokens on `:root` only.
-`theme-css.test.ts` keeps its dark-theme label assertions.
+`theme-css.test.ts` keeps its dark-theme label assertions. **Since the reader settings both files
+cover four themes and six accents**: the same text checks on sepia and midnight, and the theme ×
+accent matrix (§16.5).
 
 **Phase 0 also changed three rules.** `body::before` carries a `--color-glow` radial over the
 (fainter) grid, and it is still `position: fixed; z-index: -1; pointer-events: none`. The skip
@@ -849,35 +904,46 @@ link is `--grad-primary` with `--color-on-grad`. `.prose a` gets `overflow-wrap:
 because long bare URLs pushed `/study` 270–339px past a 320–390px viewport.
 
 - **Design tokens** (CSS custom properties on `:root, [data-theme="dark"]`, with colour and
-  elevation overrides on `[data-theme="light"]`):
+  elevation overrides on `[data-theme="light"]`, `[data-theme="sepia"]` and
+  `[data-theme="midnight"]`, and the nine accent tokens re-coloured by the accent blocks, §16.5):
   `--color-bg`, `--color-surface`, `--color-surface-2`, `--color-border`, `--color-text`,
   `--color-text-muted`, `--color-primary`, `--color-primary-hover`, `--color-primary-contrast`,
   `--color-accent`, `--color-focus`, `--color-code-bg`, `--color-correct`, `--color-incorrect`,
   plus the Command additions in the table above; spacing `--space-1..8`; radius
-  `--radius-sm|md|lg|xl`; reading measure `--measure` (66ch) and reading size `--prose-body`
-  (18px; 17 / 18 / 20px by `html[data-text-size]`). Use them in inline `style` or
-  arbitrary Tailwind values so light/dark just work.
+  `--radius-sm|md|lg|xl` (rescaled by `data-corners`, §16.4); reading measure `--measure` and
+  reading size `--prose-body`, both formulas over the active pack since the reader settings (§16.4;
+  *superseded: 66ch, and 17 / 18 / 20px by `html[data-text-size]`*). Use them in inline `style` or
+  arbitrary Tailwind values so every theme just works. **Scheme rule:** a rule that depends on
+  light vs dark (Shiki's light colours, a backdrop tint, a keycap ground) keys on
+  `[data-scheme="light"]` or `[data-scheme="dark"]`, never on `[data-theme]`, so sepia follows
+  light and midnight follows dark with no extra selector. Only the four token blocks and the sepia
+  accent rows name `data-theme`.
 - **Component classes:** `.card` (surface + border + radius), `.skip-link`.
 - **`.prose`** — wrap rendered concept HTML in `<div class="prose">…</div>`. Styles headings
   (with `scroll-margin-top` for sticky-header anchor offset), lists, inline code, Shiki code
   blocks (with a language bar and Copy, §15.8), **GFM tables** (their own scroll box with a
   sticky header row, zebra rows, tabular numerals), blockquotes, `hr`, mermaid diagrams (a
   dot-grid panel), numbered h2/h3 badges (CSS counters), and the `.heading-anchor` affordance
-  (hover shows a `#`). Max width is the 66ch reading measure.
+  (hover shows a `#`). Max width is the `--measure` reading measure (`--reader-cpl` characters,
+  77 by default, §16.4; *was the measured 66ch*). Its faces are `--font-body` and, for headings,
+  `--font-head` (§16.3).
 - Accessibility: global `:focus-visible` outline uses `--color-focus`. Keep semantic HTML.
 
 ## 9. Build / deploy
 
 - `npm run sync` — regenerate data only.
-- `npm run dev` — sync then `astro dev`.
-- `npm run build` — sync then `astro build` -> static `dist/`. **Verified green.**
+- `npm run fonts` — regenerate the reader font packs only (`scripts/build-font-packs.mjs`, §16.7).
+- `npm run dev` — sync, fonts, then `astro dev`.
+- `npm run build` — sync, fonts, then `astro build` -> static `dist/`. **Verified green.**
+  (`npm run check` runs sync and fonts before `astro check` too.)
 - `npm run preview` — serve `dist/`.
 - **Deploy:** `netlify.toml` sets `base = "web"`, build `npm run build`, publish `web/dist`.
   Vercel: Root Directory `web`, Build `npm run build`, Output `dist`. Set `SITE_URL` env for a
   correct canonical `site` (defaults to a placeholder).
 - **Gitignored (generated, never commit):** `src/content/concepts/`, `public/questions/`,
-  `src/data/catalog.json`, plus `node_modules/`, `dist/`, `.astro/`. CI/deploy regenerates them
-  via the `build` script.
+  `src/data/catalog.json`, `src/data/question-refs.json`, `public/fonts/*` (except the committed
+  `README.md` and `SymbolsNerdFont-subset.woff2`, re-included with `!`), plus `node_modules/`,
+  `dist/`, `.astro/`. CI/deploy regenerates them via the `build` script.
 - **`patches/astro+5.18.2.patch` is load-bearing, never delete it.** It fixes a confirmed
   upstream race condition (withastro/astro#15453, fixed upstream by #15454 but not yet in any
   published 5.x release as of 5.18.2) in `MutableDataStore.writeToDisk()`: concurrent
@@ -1805,6 +1871,13 @@ state declared OUTSIDE the gate, pointer tilt is additionally gated behind `(hov
 (pointer: fine)` so a touch device can never hold a stuck tilt, and prose paragraphs never
 transform.
 
+> **Reader settings amendment (2026-12-15, §16.4).** The motion gate has two keys now, OR-ed:
+> every selector inside a `prefers-reduced-motion: no-preference` block in `depth.css` opens with
+> `:where(:root:not([data-motion="reduced"]))` (`:where()`, so no rule's weight changed), and
+> `depth.ts`'s tilt gate also requires `data-motion` not to be `reduced`. So the reader's **Reduce
+> motion & 3D** setting drops every primitive to the same resting state the OS preference does. **A
+> new gated rule must carry the same prefix.**
+
 **One file, one script.** All 3D CSS lives in `depth.css` (imported once by `BaseLayout`); pages and
 components only *apply* classes. `depth.ts` is the only 3D script: two `document`-level delegated
 listeners (pointer tilt, flip toggles) plus `hydrateDepth()`, so nothing rebinds per element and
@@ -1887,6 +1960,11 @@ kept as superseded history (§12's Guard paragraph is still live).
   52px at ≥1024px, §7); light `--color-primary-contrast` is white, with `--color-on-grad` added
   for gradient fills (§8); and `stores.ts` keeps topic payloads under `d` and the flash map under
   `q` (§5).
+- **Amended by the reader settings (2026-12-15, §16).** The header's light/dark toggle is now the
+  Aa Reader button, Red Hat replaced Inter and JetBrains Mono as the default faces, two more
+  themes and five more accents exist, and the prose size, leading and measure follow the reader.
+  The subsections below are edited in place where they described the old behaviour, with the
+  superseded wording kept in italics.
 
 ### 15.1 Shell anatomy
 
@@ -1894,11 +1972,11 @@ Every page gets the shell from `BaseLayout` (§7). Nothing in it is page-specifi
 
 | Part | Where | Width rule | Notes |
 | --- | --- | --- | --- |
-| Glass header `header.app-hdr` | BaseLayout | every width; one row, `--hdr-h: 3.5rem` | menu (<1024) · brand · breadcrumb (≥1024) · ⌘K trigger · `header-actions` slot · progress pill · theme toggle · 2px `.hdr-progress` line |
+| Glass header `header.app-hdr` | BaseLayout | every width; one row, `--hdr-h: 3.5rem` | menu (<1024) · brand · breadcrumb (≥1024) · ⌘K trigger · `header-actions` slot · progress pill · Aa Reader button (§16.6; *was the theme toggle*) · 2px `.hdr-progress` line |
 | Icon rail `nav.app-rail` | `AppRail.astro` `variant="rail"` | ≥1024px, fixed left, `--rail-w` | Home, Catalog, Progress; Study and Practice with `topic`; Search; Tools. `body` gets `padding-left: var(--rail-w)` |
 | Drawer `dialog#app-drawer` | BaseLayout + `AppRail` `variant="drawer"` | <1024px | the same items with labels; native modal dialog |
 | Palette host `#palette-host` | BaseLayout, `transition:persist` | — | `CommandPalette.tsx` mounts here on first open |
-| Icon sprite `svg.si-sprite` | `ShellIcons.astro`, first child of `<body>` | — | `<svg class="si"><use href="#si-…"/></svg>`. Ids: `si-menu si-x si-search si-home si-grid si-chart si-book si-target si-cards si-timer si-calc si-sun si-moon si-flame si-trend` |
+| Icon sprite `svg.si-sprite` | `ShellIcons.astro`, first child of `<body>` | — | `<svg class="si"><use href="#si-…"/></svg>`. Ids: `si-menu si-x si-search si-home si-grid si-chart si-book si-target si-cards si-timer si-calc si-flame si-trend si-type` (`si-type` is the rail's Reader settings item; *`si-sun` / `si-moon` were the theme toggle's and were deleted with it*) |
 
 Breakpoints the shell uses: **400px** (the wordmark is visually hidden below it), **768px** (the
 search trigger becomes input-styled and the pill gets a border), **1024px** (rail, breadcrumb and
@@ -1929,8 +2007,15 @@ under a backdrop blur. A soft `--color-glow` radial sits behind the top of the p
 (`--color-accent`). Gradient fills use `--grad-primary`, and labels follow the two-token rule:
 `--color-primary-contrast` on solid fills, `--color-on-grad` on gradient fills (§8 says why).
 `--color-text-faint` is for micro labels on the canvas only. Radii are 8 / 10 / 14 / 18px, and
-`--shadow-lg` is for floating panels. The type faces are unchanged: Inter for UI and prose,
-JetBrains Mono for numbers, keycaps and micro labels. **The depth layer (§14) keeps every
+`--shadow-lg` is for floating panels. **The type faces are the reader's font pack** (§16.3): four
+role variables, `--font-ui` (chrome), `--font-body` (prose), `--font-head` (headings) and
+`--font-mono` (numbers, keycaps and micro labels). The default pack is **Red Hat** (Text for UI and
+prose, Display for headings, Mono for mono). *(Superseded 2026-12-15: "the type faces are
+unchanged: Inter for UI and prose, JetBrains Mono for numbers, keycaps and micro labels". Those two
+are now the `inter` pack, and Inter or JetBrains Mono also fill roles in `inter-tuned`,
+`editorial`, `literata`, `grotesk`, `fraunces` and `terminal`.)* "One orange" above now reads
+"one accent at a time": orange is the default, and the reader can swap the nine accent tokens for
+one of five other accents (§16.5). **The depth layer (§14) keeps every
 primitive and every placement (spec D5).** Phase 0 changed only its skin: `--d3-shadow-rest` /
 `--d3-shadow-lift` lead with the inset sheen, `--d3-glare` is `--color-sheen`, and the practice
 option backs take `--color-border-2` and `--radius-md`. Its location rule (3D transforms live in
@@ -1953,7 +2038,7 @@ the palette on `astro:before-preparation`, and binds everything once per window
 
 | Group | Source | Ranking / limit | Notes |
 | --- | --- | --- | --- |
-| **Actions** | `@lib/actions` registry (§5) | `rankItems`, 20 | Built-ins: Toggle theme (clicks `#theme-toggle`), Go to Catalog, Go to Progress, Practice this topic (enabled on `/study` and `/topic` pages). Flashcards, Interview timer and Back-of-envelope calculator are disabled placeholders ("Available on topic pages") until Phase 1 registers them. |
+| **Actions** | `@lib/actions` registry (§5) | `rankItems`, 20 | Built-ins: Go to Catalog, Go to Progress, Practice this topic (enabled on `/study` and `/topic` pages). Flashcards, Interview timer and Back-of-envelope calculator are disabled placeholders ("Available on topic pages") until Phase 1 registers them. `tools.ts` adds the reader actions (§16.6). *(Superseded: the first built-in was Toggle theme, which clicked `#theme-toggle`; it went with the toggle, and "Theme: …" × 5 replace it.)* |
 | **Go to** | `/palette-index.json` (`src/pages/palette-index.json.ts`, `prerender = true`) | `rankItems`, 8 (empty query) / 12 | Built from `@lib/catalog`: every authored domain (→ `/domain/<d>`, hint `N topics`), then every topic in group order (→ `/topic/<d>/<s>`, hint `<Domain> · <Group>`). Fetched on the first open and cached for the page's lifetime. A failure shows "Couldn’t load the topic list." and the next open retries. |
 | **This page** | `main h2[id], main h3[id]` read from the DOM on open, skipping anything inside `[hidden]`, `[aria-hidden="true"]` or a `dialog` | `rankItems`, 10 / 12 | Hints `§NN` for an H2 and `NN.n` for an H3, numbered like the study badges. |
 | **Full text** | Pagefind's JS API, `import("/pagefind/pagefind.js")` (path built at runtime, `@vite-ignore`) | Pagefind's own ranking, first 6 | Only at 2+ characters, through `debouncedSearch`. **Only on built sites:** the index exists only after `npm run build`'s `pagefind --site dist` step. In dev the loader rejects without a request, and any load failure shows "Full-text search runs on the built site." The index scope is unchanged (§11.8). |
@@ -1983,9 +2068,10 @@ inside the open palette are `aria-hidden`.
 The gate is `contract.test.ts`, "BaseLayout binds no single-character key (only Cmd/Ctrl+K)".
 After comments are stripped, BaseLayout must not compare `.key` with `"/"` or with any other
 single character, and every `keydown` handler in `shellKeySources` (BaseLayout,
-`palette-loader.ts` and, since Task 1.6, `tools.ts`) must either require `metaKey || ctrlKey` or
-compare `.key` with `"Escape"` and nothing else (no `switch (e.key)`, `e.code` or `keyCode`).
-Escape is not a character key, so it is outside 2.1.4; `tools.ts` uses it to leave zen.
+`palette-loader.ts`, since Task 1.6 `tools.ts`, and since the reader settings `reader-panel.ts`)
+must either require `metaKey || ctrlKey` or compare `.key` with `"Escape"` and nothing else (no
+`switch (e.key)`, `e.code` or `keyCode`). Escape is not a character key, so it is outside 2.1.4;
+`tools.ts` uses it to leave zen, and `reader-panel.ts` to close the Aa Reader panel (§16.6).
 **A new shell script that binds `keydown` must be added to that test's `shellKeySources`.**
 
 ### 15.5 Phases, and what each one supersedes
@@ -1998,7 +2084,10 @@ Escape is not a character key, so it is outside 2.1.4; `tools.ts` uses it to lea
 | **3** (implemented) | Landing, `/catalog` and `/progress` on C (§15.13, §15.14, §15.15); then the instrument cleanup (Task 3.4) | **All of §12** (marked fully superseded; its Guard paragraph stays live). Deleted: the `.ins` wrapper, every `.ins-*` class and every `--ins-*` token (the pages stopped using them in 3.1 and 3.2; 3.4 removed the last references), `@lib/channels`' per-track `token` field (Design's was `var(--ins-brand)`; nothing read it), depth.css's `.d3-tilt.card-interactive:hover, a.card.d3-tilt:hover` rule (it only kept the old `DomainCard`'s `.card` hover lift off its tilt) and `/progress`'s page-local raw-store parser (`storedTopics()`, replaced by `@lib/stores`' new `listTopics()`). `check:marketing` is unchanged: no path moved, and both halves stay (the `global.css` freeze, the location rule over `index.astro` and `catalog.astro`). The marketing tests became **`marketing-residue.test.ts`** (11 tests), the no-instrument-residue guard: no `--ins-*` token, `.ins` selector, `ins` / `ins-*` class or `ins-` name in live `src/` or `plugins/`, `@lib/channels` names no CSS value, plus the surviving invariants (the `check:marketing` grep run inside `npm test`, the landing's §14 placements, and the `.d3-flip` reduced-motion fix). Moved or converted: `card-css.test.ts`'s two per-file "reads no --ins-* token and wears no .ins class" tests (into the guard) and `channels.test.ts`' "uses only CSS custom-property tokens, never a hex literal" (now "carries no colour"). Re-baselined: one `progress-surface.test.ts` assertion (§15.15). §14's placement table records the Phase 3 placements and the flip fix |
 
 **Through every phase:** §13.2's honesty rule (never display state the app cannot compute, an
-em dash and never a fake 0), the WCAG 2.1.4 keyboard rule above, no serif, §11's reveal-UI
+em dash and never a fake 0), the WCAG 2.1.4 keyboard rule above, no serif *(amended by the
+reader settings, §16.3: no serif by default. A reader may choose a pack with a serif face,
+`editorial` for prose and headings, `literata` for prose or `fraunces` for headings; the default
+is sans plus mono, and the UI face of every pack is sans or mono)*, §11's reveal-UI
 behaviour, every §14 depth primitive (D5), and the performance architecture: slim pools, lazy
 explanations, `PracticeSession` on `client:idle`, the pool preload, and on-demand tools. Each
 phase updates this table and the sections it supersedes, runs `npm test`, `npm run check`,
@@ -2088,12 +2177,18 @@ page; they replace Phase 0's placeholders in place, after palette-loader's built
 | `flashcards` | Flashcards | only when `document.querySelector("[data-pool]")` has a `data-pool` (hint "Available on study pages" otherwise) | the deck modal |
 | `timer` | Interview timer | always | focuses the header pill where it shows (≥1024px, not zen), else opens `#timer-dialog` |
 | `calculator` | Back-of-envelope calculator | always | the calculator modal |
-| `text-size-s` / `-m` / `-l` | Text size: small / medium / large | always | `writePrefs({ textSize })` → `html[data-text-size]` (task 1.2's CSS maps it to 17 / 18 / 20px) |
+| `text-size-s` / `-m` / `-l` / `-xl` | Text size: Small / Medium / Large / Extra large | always | `writeReader({ size })` → `html[data-text-size]` → `--size-k`, the 16 / 18 / 20 / 22px equivalents scaled per pack (§16.4). *Superseded: three sizes, `writePrefs({ textSize })`, and 17 / 18 / 20px.* The three old ids are unchanged |
 | `zen` | Zen mode / Exit zen mode | always | toggles `writePrefs({ zen })` → `html[data-zen="on"]` |
 
-**Prefs.** An inline head script applies `ip:prefs:v1` before first paint; `tools.ts` re-applies
-it on `astro:after-swap` (a ClientRouter swap replaces `<html>`'s attributes) and on a cross-tab
-`storage` event. `data-text-size` is always set (`m` by default). Zen hides the rail, every
+The reader actions (`reader-open`, `theme-*`, `width-*`) are registered here too, after `zen`;
+§16.6 lists them.
+
+**Prefs.** An inline head script applies `ip:prefs:v1.zen` before first paint; `tools.ts`
+re-applies it on `astro:after-swap` (a ClientRouter swap replaces `<html>`'s attributes) and on a
+cross-tab `storage` event, and re-applies the reader's attributes on a cross-tab `ip:reader:v1`
+write. `data-text-size` is always set (`m` by default), but by the reader's pre-paint script, not
+by this one (§16.2). *(Superseded: this script set `data-text-size` from `ip:prefs:v1.textSize`
+until the reader settings.)* Zen hides the rail, every
 `[data-zen-hide]` element (the timer pill; the study page's panels) and `#progress-link`, and sets
 `--rail-w: 0px` so the body padding, the header's pull-back and any grid that reads the token
 close up. **Esc leaves zen** when no `dialog[open]` exists (a dialog's own Esc wins), and the
@@ -2140,12 +2235,18 @@ zen Escape above, and every document listener is bound once per window (`__ipToo
 ### 15.8 Prose (Phase 1, Task 1.2)
 
 The `.prose` rules and the reveal UI block in `global.css`, restyled to mock C. The re-baselined
-numbers (18px, leading 1.7, the measured 66ch) and every re-baselined test are in §8.
+numbers (18px, leading 1.7, the measured 66ch) and every re-baselined test are in §8. *Since the
+reader settings, 18px and 1.7 are the `inter` pack's Medium size and Normal leading, and the
+measure is a reader setting (77 characters by default); the live formulas are §16.4.*
 
-- **Text size.** `--prose-body` is declared only in global.css: `1.125rem` on `:root,
-  html[data-text-size="m"]`, `1.0625rem` on `s`, `1.25rem` on `l`. `.prose`, `.pd-panel` and
-  `.pd-cliff` read it, so the article and its end-of-topic blocks change size together. Task 1.6's
-  control sets the attribute (§15.7). A `--prose-body` declared on any wrapper would beat the
+- **Text size.** `--prose-body` is declared only in global.css, once, on `:root`: the active
+  pack's M size times the step `data-text-size` picks, S / M / L / XL = the 16 / 18 / 20 / 22px
+  equivalents scaled per pack (Red Hat's M is 18.5px, Lexend's 17px; §16.4 has the formula and the
+  four `--size-k` steps). *(Superseded: `1.125rem` on `:root, html[data-text-size="m"]`,
+  `1.0625rem` on `s`, `1.25rem` on `l`.)* `.prose`, `.pd-panel` and
+  `.pd-cliff` read it, so the article and its end-of-topic blocks change size together. The
+  reader's Text size control (the panel and the `text-size-*` actions) sets the attribute (§15.7,
+  §16.6). A `--prose-body` declared on any wrapper would beat the
   inherited value and silently disable the control, so `atlas-css.test.ts` bans it (with the
   `--measure*` and `--prose-bleed` tokens) in every learning surface's CSS; it banned it on
   `.atl` until Phase 2 deleted the foundation.
@@ -2320,8 +2421,14 @@ text-size control moves all of them. **Measured at 1440px** on the scalability t
 §8's method (every visible `.prose p`, a `Range` per character, lines grouped by vertical centre,
 the ragged last lines included): the prose is still 749px, and the median line is still
 **77** characters over 1,236 lines (p90 87). Dropping each paragraph's last line gives 83. At
-1024px the column is 680px and the prose 632px. **The reading rhythm** is unchanged: at ≥1024px
-`.study-prose` leading 1.68 and a 1.35em block gap. The gap rule is now
+1024px the column is 680px and the prose 632px. *(Those figures were measured on Inter at the old
+66ch. Since the reader settings the measure is `--reader-cpl` characters of the active pack,
+77 by default, and Phase 1 re-measured every pack's `cw` to land within ±2 characters of the
+target; §16.4.)* **The reading rhythm**: at ≥1024px `.study-prose` leading 1.68 and a 1.35em block
+gap, **now following the reader** (§16.4): the leading is `line-height: calc(var(--pack-lh) +
+var(--lh-offset) - 0.02)`, 0.02 under `.prose`'s own, which gives the shipped 1.68 on the `:root`
+fallbacks (Inter's 1.7) and 1.63 for Red Hat; the gap is `margin-top: calc(1.35em *
+var(--gap-k))`, 1.35em, or ×0.75 under Compact. The gap rule is
 `:where(.study-page) .study-prose > * + *`, because the atlas rule's (0,3,0) weight had pulled
 every H2's 2.75em opening down to 1.35em. **The right-only bleed** stays (global.css's
 `--measure-wide` floor and 4rem `--prose-bleed`). With no right-pinned TOC to stop it, the cap is
@@ -3118,3 +3225,456 @@ store is read twice (`dueSummary` replaces `dueIds`); `localStorage` appears exa
 the `Storage` passed to `collectBackup` and `applyBackup`; `.pg-doms` became `.pg-grid`; the
 facts come from `cell.dataset.*` / `domEl.dataset.*`. New: `progress-view.test.ts` (29 tests:
 filter, sort, numbers, levels and the `ip:ui:v1` round trip).
+
+---
+
+## 16. Reader settings + typography (`ip:reader:v1`, the Aa Reader panel)
+
+**Decision (2026-12-15, the user).** Readers choose how the site reads: font style, text size,
+line spacing, reading width, theme, accent colour and a few style options, in one panel behind the
+header's **Aa** button, which replaced the light/dark toggle (spec D11). The default face moves
+from Inter to the **Red Hat** superfamily (D1). Four refinements ship for everyone (D3): a per-pack
+line length, dark-scheme weight compensation, tabular slashed-zero numerals, and balanced headings
+with pretty paragraphs. It shipped in three phases: **1** the foundation (store, pre-paint script,
+font packs, themes and accents, the CSS wiring; the site switched to Red Hat with no new UI),
+**2** the panel and its entry points, **3** this section and the cleanup.
+
+- Spec (decisions D1–D12, authoritative on intent):
+  `docs/superpowers/specs/2026-12-15-reader-settings-typography-design.md`.
+- Plan (shared contracts C1–C4, tasks, gates):
+  `docs/superpowers/plans/2026-12-15-reader-settings-typography.md`.
+- Prototypes, real content in the Command theme, in `docs/superpowers/specs/assets/`:
+  `2026-12-15-typography-gallery.html` (the 12 packs side by side), `2026-12-15-type-specimen.html`
+  (one pack on a full article), `2026-12-15-reader-settings.html` (the approved panel) and
+  `2026-12-15-type-packs.js` (the pack definitions all three use). They load Google Fonts **for
+  preview only**; production self-hosts (§16.7).
+- Where the code and the spec disagree, **the code is authoritative**. Known differences: the
+  controller is `src/scripts/reader-panel.ts` (spec §7 says `src/scripts/reader.ts`); spec §5's
+  `--prose-leading` and `--prose-weight` do not exist, because `.prose` reads `--pack-lh` +
+  `--lh-offset` and `--pack-bw` / `--pack-bw-dark` directly; a pack linked before first paint
+  preloads its body **and** heading faces (spec §6: the body face); the font build is its own
+  step after sync (spec §6: "run by sync / build"); the `cw` values are the re-measured ones in
+  §16.3, not spec §5's prototype figures; and the pack ids live in the import-free
+  `reader-pack-ids.ts`, so the shared client bundle never carries the pack table.
+
+### 16.1 The store
+
+`src/lib/reader.ts` (§5) keeps one JSON value under **`ip:reader:v1`**, with `stores.ts`'
+conventions: SSR-safe, never throws, and every field coerced on read (`coerceReader`), so a
+corrupt or hand-edited value falls back field by field instead of wedging the page.
+
+| Field | Values | Default | On `<html>` (§16.2) |
+| --- | --- | --- | --- |
+| `v` | `1` | — | — |
+| `font` | a pack id (§16.3) | `redhat` | `data-font` |
+| `size` | `s` `m` `l` `xl` | `m` | `data-text-size` |
+| `lh` | `tight` `normal` `loose` | `normal` | `data-lh` |
+| `cpl` | an integer 45–130 (`CPL_MIN`, `CPL_MAX`); a finite number is rounded and clamped | `77` (`CPL_DEFAULT`) | `style="--reader-cpl: N"` |
+| `theme` | `system` `dark` `light` `sepia` `midnight` | `system` | `data-theme-pref`; resolved into `data-theme` and `data-scheme` |
+| `accent` | `orange` `blue` `green` `violet` `rose` `mono` | `orange` | `data-accent` |
+| `corners` | `sharp` `soft` `round` | `soft` | `data-corners` |
+| `compact` | boolean | `false` | `data-density` `comfortable` / `compact` |
+| `ligatures` | boolean | `false` | `data-ligatures` `off` / `on` |
+| `motion` | `auto` (follow the OS) `reduced` | `auto` | `data-motion` |
+
+**API.** `READER_KEY`, `READER_DEFAULTS` (frozen), `coerceReader(raw, fallback?)`, `readReader()`,
+`writeReader(patch)`, `resolveTheme(pref, prefersLight)`, `schemeOf(theme)`, `htmlState(prefs,
+prefersLight)` (the attributes, the cpl and the theme colour), `applyToRoot(root, prefs,
+prefersLight)`, `systemPrefersLight()`, `buildPrePaintScript(opts)`, `THEME_COLOR` and
+`READER_CHANGE_EVENT` (`"reader:change"`). `writeReader` merges the patch into the stored prefs and
+coerces with the **current** prefs as the fallback, so a bad patch field is ignored rather than
+reset. Then it persists, calls `applyToRoot(document.documentElement, …)` and dispatches
+`CustomEvent("reader:change", { detail: ReaderPrefs })` on `document`. A full storage still
+updates the page; the choice is just not kept.
+
+**The migration runs once.** The first read that finds no `ip:reader:v1` (`readReader()` or the
+pre-paint script, which mirror each other) builds one from the two legacy keys. `ip:theme`
+`"light"` or `"dark"` becomes `theme` (an explicit choice stays explicit; anything else, absent
+included, is `system`). `ip:prefs:v1.textSize` `s`, `m` or `l` becomes `size` (else `m`). Every
+other field is its default. It writes `ip:reader:v1` and, **only if that write succeeded**,
+removes `ip:theme`, so a full storage never loses the old choice. A present but corrupt
+`ip:reader:v1` reads as the defaults and never migrates again. `ip:prefs:v1` keeps `zen` and
+`routeCollapsed`; its `textSize` is legacy and no longer written (§5). `data-zen` is not the
+reader's: it stays `ip:prefs:v1.zen`, owned by `tools.ts` and its own inline script (§15.7).
+`backup.ts` needed no change, because it already round-trips every `ip:*` key. **Nothing else
+reads `ip:theme`**: the Phase 3 sweep found it only in the migration, its tests and `backup.ts`'
+comment and fixtures.
+
+### 16.2 The `<html>` attributes and the pre-paint flow
+
+Plan contract C1. Everything visual is CSS keyed off these, with no JS layout work at paint.
+
+| Attribute | Values | Meaning |
+| --- | --- | --- |
+| `data-theme` | `dark` `light` `sepia` `midnight` | the **resolved** theme. System is already decided: `prefers-color-scheme: light` gives light, anything else dark ("dark when unknown", as before) |
+| `data-scheme` | `dark` `light` | the theme's family: dark for dark and midnight, light for light and sepia. Every scheme-dependent selector keys on it (§8), and so does Tailwind's `dark:` (§1) |
+| `data-theme-pref` | `system` and the four | the stored choice |
+| `data-accent` | the six accents | §16.5 |
+| `data-font` | a pack id | selects the pack sheet's `html[data-font="<id>"]` variables (§16.3) |
+| `data-text-size` | `s` `m` `l` `xl` | `--size-k` (§16.4) |
+| `data-lh` | `tight` `normal` `loose` | `--lh-offset` |
+| `data-corners` | `sharp` `soft` `round` | the `--radius-*` scale |
+| `data-density` | `comfortable` `compact` | `--gap-k`, and the compact header height |
+| `data-ligatures` | `off` `on` | `--code-features` |
+| `data-motion` | `auto` `reduced` | Reduce motion & 3D |
+| `--reader-cpl` | 45–130, unitless | inline `style` on `<html>`; the measure |
+
+**The flow.** BaseLayout's `<head>` carries, in order: the default pack's stylesheet
+(`<link rel="stylesheet" href="/fonts/redhat.css" data-pack="redhat">`) and preloads of its two
+reading faces, `<meta name="theme-color">`, then `<script is:inline set:html={prePaint}>`.
+`prePaint` is `buildPrePaintScript({ packs, defaultPack })`, built at build time from `PACKS`:
+each pack's id, `packStylesheetHref(id)` and `packPreloadHrefs(id)`. The result is a self-contained
+ES5 IIFE that embeds its constants as JSON (`<` escaped, so no value can close the `<script>`) and
+mirrors `coerceReader`, `migrateLegacy`, `resolveTheme` and `htmlState`. It:
+
+1. reads the prefs (or migrates and persists them, exactly like `readReader`), resolves the
+   theme, writes every C1 attribute that differs plus `--reader-cpl`, and sets the theme-color
+   meta from `THEME_COLOR` (`#08090a` / `#f6f7f9` / `#f4ecdc` / `#000000`);
+2. links the chosen pack if no `link[data-pack="<id>"]` exists yet. **While
+   `document.readyState === "loading"` it `document.write`s** `<link rel="stylesheet"
+   href="/fonts/<id>.css" data-pack="<id>">` plus one `<link rel="preload" as="font"
+   type="font/woff2" crossorigin="anonymous">` per body and heading face. Those links are
+   parser-inserted in `<head>`, so they are **render-blocking**, like the default pack's static
+   link, and a non-default pack paints with no font flash. Once the document has loaded it appends
+   a `<link>` instead and writes no markup. For Red Hat it does nothing: the static link is already
+   there. The only markup it can write comes from the build-time constants, selected by an id that
+   was checked against the pack list, so no stored value ever reaches the markup;
+3. keeps its apply function on `window.__readerApply` and binds two listeners once per window
+   (`window.__readerBound`, so running it twice adds nothing). **`astro:before-swap`** stamps the
+   attributes and `--reader-cpl` onto the incoming document's `<html>`, so the swap copies them
+   across in one step and no observer ever sees an `<html>` without them. It also copies every
+   loaded `link[data-pack]` into the incoming `<head>`, so the swap keeps the loaded element
+   instead of dropping it and linking it again, which would flash. **`astro:after-swap`** re-applies
+   (the meta, a pack link, any attribute the swap still lost).
+
+After first paint `writeReader()` owns every change. `applyToRoot` sets the same attributes and
+the meta, writes only what differs (so the study page's mermaid observer, which watches
+`data-theme`, `data-scheme` and `data-font`, re-renders only on a real change), and appends a
+`<link data-pack>` for a newly chosen pack. Every face is `font-display: swap`, so a live switch
+may swap briefly; on a reload the sheet and its preloads are already in place before first paint
+(step 2). **CSP:** the script's text is the same on every page, so
+`gen-csp-headers.mjs` hashes one stable value and `script-src` stays hash-only. `reader.test.ts`
+runs the script in `node:vm` against a fake document, storage and `matchMedia`, and compares it
+with `htmlState` for empty storage, a light OS, a stored lexend + sepia + xl + cpl 110, and
+corrupt JSON. It also covers the migration, the `document.write` (a non-default pack while
+loading, nothing for the default, an append after load), one listener after two runs, and both
+swap hooks.
+
+### 16.3 The font packs
+
+`src/data/reader-packs.json` is the one table, in display order (Red Hat first, then the gallery
+order). `reader-packs.ts` types it and adds `getPack`, `packPreloadHrefs` and `fontStack`;
+`reader-pack-ids.ts` holds `PACK_IDS`, `DEFAULT_PACK`, `isPackId` and `packStylesheetHref` (§5).
+Each pack names four **role** families: `ui` (chrome, buttons, MCQ options), `body` (prose),
+`head` (h1–h3, stat numbers) and `mono` (code, micro labels, badges). The rest is tuning that
+makes each face read at a comparable size and line length.
+
+| id | Label (kind) | Head / Body / Mono | px | lh | cw |
+| --- | --- | --- | --- | --- | --- |
+| `redhat` **default** | Red Hat (Superfamily) | Red Hat Display / Red Hat Text / Red Hat Mono | 18.5 | 1.65 | 0.4612 |
+| `inter` | Inter (Today's site) | Inter / Inter / JetBrains Mono | 18 | 1.7 | 0.506 |
+| `inter-tuned` | Inter tuned (Sans) | Inter / Inter / JetBrains Mono | 18 | 1.68 | 0.508 |
+| `geist` | Geist (Sans) | Geist / Geist / Geist Mono | 18 | 1.68 | 0.4762 |
+| `plex` | IBM Plex (Sans) | IBM Plex Sans / IBM Plex Sans / IBM Plex Mono | 18.5 | 1.65 | 0.476 |
+| `editorial` | Newsreader (Serif) | Newsreader / Source Serif 4 / JetBrains Mono | 19 | 1.62 | 0.5 |
+| `literata` | Literata (Serif body) | Inter / Literata / Fira Code | 18 | 1.66 | 0.51 |
+| `atkinson` | Atkinson (Hyperlegible) | Atkinson Hyperlegible Next / Atkinson Hyperlegible Next / Atkinson Hyperlegible Mono | 18.5 | 1.65 | 0.4612 |
+| `lexend` | Lexend (Accessible) | Lexend / Lexend / Fira Code | 17 | 1.72 | 0.4943 |
+| `grotesk` | Space Grotesk (Display) | Space Grotesk / Inter / Space Mono | 18 | 1.7 | 0.508 |
+| `fraunces` | Fraunces (Display serif) | Fraunces / Instrument Sans / JetBrains Mono | 18 | 1.66 | 0.4762 |
+| `terminal` | Mono heads (Mono-forward) | JetBrains Mono / Inter / JetBrains Mono | 18 | 1.7 | 0.508 |
+
+The UI face is the body face except in three packs: `editorial` and `literata` use Inter, and
+`terminal` uses JetBrains Mono. `px` is the body size at Medium, `lh` the Normal leading, and `cw`
+the face's **measured** em-width per character on real prose (the median full line, counted per
+character with Ranges). Phase 1 re-measured `cw` against the self-hosted files, and every pack
+lands within ±2 characters of the target at 60 and 77. The other fields: `bodyW` / `bodyWDark`
+(400 / 380 for Red Hat; Lexend 350 / 320; `editorial`'s thin serif is the one pack that **gains**
+weight on dark, 400 / 420), `headW` / `h3W`, `track` (h2 tracking), `h2` / `h3` (size as a ratio
+of the body), `bodyFeat` / `headFeat` (`inter-tuned` sets `"cv05" 1, "cv08" 1, "ss03" 1` on both;
+`grotesk` and `terminal` set `"cv05" 1, "cv08" 1` on the body), `headVar` (`fraunces` sets
+`"SOFT" 60`), and `name`, `tagline`, `best` for the panel. `current: true` marks `inter`, the
+pre-reader site.
+
+**Contract C2, the pack variables.** Each pack's generated sheet declares one
+`html[data-font="<id>"]` block (0,1,1), which beats the `:root` fallbacks in global.css's READER
+SETTINGS block. Those fallbacks are system faces with Inter's tuning, and they show only if a
+sheet fails to load.
+
+| Variable | From | Read by |
+| --- | --- | --- |
+| `--font-ui` / `--font-body` / `--font-head` / `--font-mono` | the four roles, as `fontStack()` stacks (the family, then a sans, serif or mono fallback) | `body` and Tailwind `font-sans` / `.prose` / `h1, h2, h3` / `pre`, `code`, `kbd`, `.font-mono` and every former `theme("fontFamily.mono")` |
+| `--pack-px` | `px` | `--prose-body` |
+| `--pack-lh` | `lh` | the prose leading (and `li`, `.pd-panel`, `.pd-cliff`, the study page) |
+| `--pack-bw` / `--pack-bw-dark` | `bodyW` / `bodyWDark` | `.prose` weight; `[data-scheme="dark"] .prose` |
+| `--pack-hw` / `--pack-h3w` | `headW` / `h3W` | `.prose h2` / `h3` weight |
+| `--pack-track` | `track` | h2 `letter-spacing`; h3 takes × 0.55 |
+| `--pack-h2` / `--pack-h3` | `h2` / `h3` | `font-size: calc(1em * …)`, so a size step scales the headings too |
+| `--pack-bfeat` / `--pack-hfeat` | `bodyFeat` / `headFeat` | `font-feature-settings` on the prose / the headings |
+| `--pack-hvar` | `headVar` | the headings' `font-variation-settings` |
+| `--pack-cw` | `cw` | `--measure` |
+
+The default pack's block also matches `html:not([data-font])`, so Red Hat still applies with
+JavaScript off. No source file names a family outside the packs: `font-literals.test.ts` fails on
+any `Inter` or `JetBrains Mono` family literal under `src/` (comments, the pack tables and tests
+excepted), because such a literal fails silently: the page builds, paints in the system face and
+ignores the reader. `reader-packs.test.ts` checks the table itself (12 unique ids equal to the
+union, Red Hat first and default, every role family defined in `font-faces.json`, weights the faces
+can render, a plausible `cw`, the preload rule, the fallback rules).
+
+### 16.4 How the settings become CSS
+
+The CSS half lives in global.css's **READER SETTINGS** block (after the token and accent blocks),
+the `.prose` rules and the last block in the file. `contract.test.ts` checks the text-size
+formula and its four steps, the measure and the study page's leading and gap against this section.
+
+**Text size.** One declaration, on `:root`, in rem so a browser font-size setting still scales it:
+
+`--prose-body: calc(var(--pack-px) * var(--size-k) / 16 * 1rem)`
+
+| `data-text-size` | `--size-k` | equivalent | Red Hat |
+| --- | --- | --- | --- |
+| `s` | `--size-k: 0.8889` | 16px | 16.4px |
+| `m` | `--size-k: 1` | 18px | 18.5px |
+| `l` | `--size-k: 1.1111` | 20px | 20.6px |
+| `xl` | `--size-k: 1.2222` | 22px | 22.6px |
+
+S / M / L / XL are the 16 / 18 / 20 / 22px equivalents, **scaled per pack**: the step multiplies
+the pack's own M size, so Lexend's M is 17px and Newsreader's 19px. `.prose`, `.pd-panel` and
+`.pd-cliff` read it (§15.8), and nothing else declares `--prose-body`.
+
+**Leading.** `.prose` is `line-height: calc(var(--pack-lh) + var(--lh-offset))`, with
+`--lh-offset` -0.14 / 0 / +0.2 for Tight / Normal / Loose. List items sit 0.2 under it
+(`calc(var(--pack-lh) + var(--lh-offset) - 0.2)`); `td`/`th` 1.45 and `pre` 1.55 stay fixed. The
+study page's desktop leading is `calc(var(--pack-lh) + var(--lh-offset) - 0.02)`, 0.02 under
+`.prose`, which is the shipped 1.68 on the `:root` fallbacks and 1.63 for Red Hat (§15.10).
+
+**Weight.** `.prose` is `font-weight: var(--pack-bw)`, and `[data-scheme="dark"] .prose` is
+`var(--pack-bw-dark)`, because light ink on a dark ground reads heavier. `<strong>` stays 650.
+
+**Measure.** On `:root`:
+
+`--measure: calc(var(--reader-cpl) * var(--pack-cw) * var(--prose-body))`
+
+`--reader-cpl` characters of the pack's body face at its reading size: a plain length, so unlike
+the old `ch` value it does not depend on the font of the element that reads it. In the prototype
+Red Hat held 8.4–8.5 px per character from 60 to 130 cpl, so one constant per pack is accurate to
+about ±1.5% (spec §5).
+`--measure-wide` (80ch) and `--measure-narrow` (60ch) are unchanged, and the `max()` floor and the
+right-only `--prose-bleed` still combine with it as §8 describes. The study page's `.sp-doc` is
+`calc(var(--measure) + 3rem)` wide (§15.10).
+
+**Numerals.** `font-variant-numeric: tabular-nums slashed-zero` on `.prose table`, `.prose pre`,
+`.prose code`, `kbd`, `.num` and `[data-num]`, and the existing tabular sites added
+`slashed-zero`.
+
+**Ligatures.** `pre`, `code`, `kbd` and `.font-mono` read `font-feature-settings:
+var(--code-features)`. The default is `"calt" 0, "liga" 0`, so `=>` and `!=` show as typed;
+`[data-ligatures="on"]` sets it to `normal`.
+
+**Corners.** `--radius-sm/-md/-lg/-xl` are 8 / 10 / 14 / 18px on Soft (the `:root` values, §8).
+`[data-corners="sharp"]` sets 3 / 4 / 6 / 8px and `[data-corners="round"]` 11.2 / 14 / 20 / 24px.
+`--radius-full` and the roughly 100 hard-coded micro radii on chips, keycaps and dots stay put.
+
+**Compact.** `[data-density="compact"]` sets `--gap-k` to 0.75. The prose paragraph, list and
+heading margins are multiplied by it (`calc(1.15em * var(--gap-k))`, `calc(2.75em *
+var(--gap-k))` …), and so is the study page's 1.35em desktop gap (`calc(1.35em * var(--gap-k))`).
+The header height drops to `3.125rem` (§7). Panels keep their padding.
+
+**Motion.** `html[data-motion="reduced"]` ("Reduce motion & 3D") does what the OS
+`prefers-reduced-motion: reduce` does. depth.css's gated selectors open with
+`:where(:root:not([data-motion="reduced"]))`, and `depth.ts`'s tilt gate checks the attribute
+(§14). Every other motion rule on the site sits behind `prefers-reduced-motion: no-preference`,
+which an attribute cannot switch off, so global.css's **last** block neutralises them after the
+fact: near-zero `animation-duration` and `transition-duration` with a single iteration (an
+entrance still lands on its end state), no smooth scroll, and no view transitions, mirroring
+Astro's own reduced-motion rule. quickcheck.css mirrors its own `reduce` block. JS motion asks
+`prefersReducedMotion()` (`motion.ts`, §5), which ORs the attribute and the OS.
+`theme-css.test.ts` gates the block, including that it comes after every motion rule.
+
+**Headings and paragraphs.** `text-wrap: balance` on headings and `pretty` on `p` / `li` were
+already there and stay.
+
+### 16.5 Themes × accents
+
+| Theme | Scheme | `--color-bg` (theme-color) | Character |
+| --- | --- | --- | --- |
+| `dark` | dark | `#08090A` | Command dark: layered zinc (`:root, [data-theme="dark"]`, §8) |
+| `light` | light | `#F6F7F9` | Command light (§8) |
+| `sepia` | light | `#F4ECDC` | warm paper: parchment grounds, brown ink (`#2B2218`), a deeper orange (`#A63C08`), warm brown shadows, light's orange gradient fill |
+| `midnight` | dark | `#000000` | true black for OLED: white ink, brighter feedback colours, **stronger** hairlines (`rgba(255, 255, 255, 0.16)` / `0.28`), because dark's zinc steps are too close to black; dark's orange |
+
+Sepia and midnight are **full** token blocks, placed after the light block. Each overrides every
+themed token the dark block declares and sets its own `color-scheme` (`theme-css.test.ts`).
+Sepia's categorical `--accent-*` colours are light's, deepened about 7% for its darker ground.
+
+**Accents.** Orange (Command) is the default, and it is the theme blocks themselves. The other
+five override **only the nine accent tokens** (`--color-primary`, `--color-primary-hover`,
+`--color-primary-contrast`, `--color-accent`, `--color-accent-soft`, `--color-focus`,
+`--color-glow`, `--grad-primary`, `--color-on-grad`), in three rows each, so 15 blocks:
+`[data-scheme="dark"][data-accent="X"]` (dark and midnight), `[data-scheme="light"][data-accent="X"]`
+(light), and `[data-theme="sepia"][data-accent="X"]` (light's gradient, with the text tokens a
+step deeper for the parchment). `[data-scheme][data-accent]` weighs (0,2,0) and beats every theme
+block. The sepia rows have the same weight and come after the light rows, so source order makes
+them win. Derived tokens: `--color-focus` is the primary, `--color-accent-soft` the primary at 11%
+(9% in a light scheme) and `--color-glow` the first gradient stop at 15% (10%).
+
+| Accent (panel name) | Dark + midnight: primary · accent · gradient | Light: primary · accent · gradient | Sepia: primary · accent |
+| --- | --- | --- | --- |
+| `orange` (Command orange) | `#FF7A1A` · `#FFB020` · `#FF7A1A → #FFB020` | `#C2410C` · `#B45309` · `#F26B0F → #F5A300` | `#A63C08` · `#8F4A06` |
+| `blue` (Ocean blue) | `#4C9DFF` · `#38D6FF` · `#2F8CFF → #38D6FF` | `#1A5CC8` · `#0E6F8A` · `#2F7BF5 → #22C5EE` | `#1A55B5` · `#0D6178` |
+| `green` (Forest green) | `#34C77F` · `#9BE15D` · `#1FBF75 → #9BE15D` | `#11713A` · `#4D7C0F` · `#16A34A → #84CC16` | `#0F6A35` · `#476F0D` |
+| `violet` (Grape violet) | `#A285FF` · `#D16BFF` · `#9470FF → #D16BFF` | `#6236D6` · `#9333B8` · `#9470FF → #D48CFF` | `#5A31C4` · `#842EA6` |
+| `rose` (Rose) | `#FF5C8A` · `#FF9F6B` · `#FF4D7D → #FF9F6B` | `#BE1855` · `#B4400F` · `#F43F72 → #FF8A5C` | `#AE1650` · `#A23A0D` |
+| `mono` (Graphite) | `#E6E8EB` · `#B6BAC1` · `#F2F3F5 → #A9AEB6` | `#1F2329` · `#4A505A` · `#2A2E35 → #6B717C` | `#2B2218` · `#54473A` |
+
+§8's two-label rule holds in every cell. `--color-primary-contrast` labels solid fills: near-black
+(`#0C0E12`) in every dark row and white in every light and sepia row, where the primaries are deep.
+`--color-on-grad` labels gradient fills: near-black everywhere except Graphite's light and sepia
+rows, whose gradient is dark enough to need white. Violet's light gradient starts at the lighter
+`#9470FF`, so the near-black label clears 5.54:1.
+
+**The AA guarantee.** `tokens-contrast.test.ts` computes it from the hexes, with no browser:
+
+- in each of the four themes, `--color-text`, `--color-text-muted` and `--color-primary` at
+  ≥4.5:1 on all four grounds (`--color-bg`, `--color-bg-2`, `--color-surface`,
+  `--color-surface-2`), `--color-text-faint` on `--color-bg`, and `--color-primary-contrast` on
+  the four solid fills;
+- **the theme × accent matrix**, 4 resolved themes × 6 accents (24 cells), each with the token set
+  the cascade really gives (theme block, then the scheme row, then sepia's row): `--color-primary`
+  and `--color-accent` at ≥4.5:1 on all four grounds, `--color-primary-contrast` on
+  `--color-primary`, and `--color-on-grad` on both `--grad-primary` stops.
+
+`theme-css.test.ts` adds the shape: one block per accent per scheme plus sepia, each declaring
+exactly the nine tokens, each sepia row after its light row, and no `[data-theme="light"]` selector
+outside the light token block in global.css, depth.css and quickcheck.css.
+
+### 16.6 The Aa Reader panel
+
+| Piece | File | Ships |
+| --- | --- | --- |
+| Markup | `src/components/ReaderPanel.astro`: static, no hydration; mounted once by BaseLayout after `#tools-live`, not persisted (it closes on navigation) | HTML + its `<style is:global>` |
+| Controller | `src/scripts/reader-panel.ts` (`<script src>` in BaseLayout's `<head>`) | initial bundle, vanilla |
+| Pure helpers | `reader-panel.ts`' named exports `widthNote`, `presetFor`, `fillPercent`, `sizeLabel`, `estimateCpl` and the `WIDTH_PRESETS` / `SIZE_LABELS` / `LEADING_OFFSET` tables (`src/lib/reader-panel.test.ts`) | with the controller |
+| Button, width and dock | BaseLayout (`#reader-btn`; `--reader-panel-w`, `--reader-dock`) | HTML + the global style |
+
+**Markup.** `div#reader-panel.rp` with `role="dialog"`, `aria-modal="false"` and
+`aria-labelledby="reader-panel-title"` ("Reader settings", "Changes apply instantly", and a ×
+button named "Close reader settings"), plus `div#reader-scrim`. The form is native radios,
+checkboxes, a range and buttons in labelled fieldsets, so the arrow keys, labels and focus come
+from the platform; the inputs are visually hidden, and their tiles show the focus ring. The
+sections, in order:
+
+1. **Font style.** 12 radio tiles, rendered at build time from `PACKS`: "Aa" in the pack's heading
+   stack and weight (and variation), the label in its body stack, and the kind line. Red Hat has a
+   Default tag, and Inter's kind is "Today's site". Each radio carries the pack's `px`, `lh`, `cw`,
+   name, tagline and best-for as `data-*`, so the controller never needs the pack table. A one-line
+   description of the selected pack sits below.
+2. **Text size.** S / M / L / XL; the legend's output reads like "Medium · 18.5px" (`sizeLabel`).
+3. **Line spacing.** Tight / Normal / Loose; the output is the leading, like "1.65×".
+4. **Reading width.** `<input type="range" name="cpl" min="45" max="130" step="1">` with
+   `aria-valuetext="N characters per line"`, four presets (Narrow 60, Standard 77, Wide 95, Widest
+   130; `aria-pressed`), the readout and a note.
+5. **Theme.** System, Dark, Light, Sepia and Midnight as mini previews; under System the output
+   says which theme it resolves to now.
+6. **Accent colour.** Six swatches named Command orange, Ocean blue, Forest green, Grape violet,
+   Rose and Graphite.
+7. **Style.** Corners (Sharp / Soft / Round radios), then three switches: Compact layout, Code
+   ligatures (with a live `x -> y != null` sample) and Reduce motion & 3D.
+
+The footer reads "Saved on this device" beside **Reset to defaults**, which is
+`writeReader(READER_DEFAULTS)`. Text colours are AA tokens. The only literal colours are previews
+of other settings: the theme minis and the accent swatches (each accent's dark gradient stops).
+Tiles use the `--radius-*` tokens, so the corner setting previews itself.
+
+**Behaviour.** Every change applies at once and persists: a form `change` is one `writeReader(…)`.
+The slider's `input` only moves `--reader-cpl` on `<html>` (a live column, no store write), and
+its `change` writes it. A drag that ends without a `change` is undone on close. The readout is
+"N chars · W px": W is the page's reading column (the first rendered `#main .prose`), or on a
+page with no article a hidden probe that is `--measure` wide, capped at the space `<main>` really
+has. N is `estimateCpl(W, cw, prose px)`, a cheap estimate with no per-character walk. The note
+(`widthNote`) is **"Limited by screen width."** when the column holds more than 3 characters fewer
+than asked, otherwise a comfort note above 95 ("long") or below 55 ("short"). The form reflects
+`readReader()` on open, on every `reader:change`, on a `storage` write of `ip:reader:v1` from
+another tab, and when the OS scheme flips under System (which also re-applies `<html>`: spec D12,
+the System theme follows the OS live). The **first open links all 12 pack stylesheets**, so each
+tile previews its real faces: a one-off cost, paid only by readers who open the panel, and the
+pre-paint script's `astro:before-swap` hook carries the links across navigations.
+
+**Open, close, focus.** The header button toggles it; the `reader:open` document event opens it.
+Opening sets `html[data-reader-open]`, `aria-expanded="true"` on the button, and moves focus to
+the checked font tile (after a still-open modal `<dialog>` such as the palette has closed and
+restored its own focus). × and **Escape** close it and return focus to the button. Escape is
+handled in the capture phase, only while the panel is open and no modal `<dialog>` is open to take
+it, and it calls `preventDefault()`, so tools.ts' zen exit does not also fire. The scrim exists
+only below 640px and closes the sheet without moving focus. `astro:before-preparation` closes it.
+Document and window listeners bind once per window (`__ipReaderPanel`), and the panel, button
+and scrim once per element (`dataset.bound`). `contract.test.ts`' keyboard gate lists
+`reader-panel.ts` among the shell key sources: Escape is not a character key, so WCAG 2.1.4 does
+not apply, and no single-character shortcut exists (§15.4).
+
+**Layout by width.**
+
+| Width | The panel |
+| --- | --- |
+| ≥1100px | **docked**: fixed under the header's right end, `--reader-panel-w: min(400px, 32vw)`. While `html[data-reader-open]` is set, `body` gets `padding-right: var(--reader-dock)` (the width plus a 16px edge and a 16px gutter) and the header pulls itself back over it, the way it spans the rail, so the Aa button stays above the panel and the reading column stays fully visible. The study page drops its outline column while docked (`OutlineRail.astro`), and its route column too below 1536px (`RoutePanel.astro`), where the article would otherwise fall under a 77-character measure |
+| 640–1099px | a floating panel under the header's right end, `min(400px, 100vw - 24px)` wide, over the page; no reserve and no scrim |
+| <640px | a **bottom sheet**: full width, `max-height: 82vh`, a grab handle, `env(safe-area-inset-bottom)` padding, the scrim behind it and page scroll locked; it slides up only without reduced motion |
+
+**The button.** `button#reader-btn.app-ibtn.app-rbtn` (`aria-haspopup="dialog"`,
+`aria-controls="reader-panel"`, `aria-expanded`), "Aa" in `--font-head` (decorative) plus the
+label "Reader" and a visually hidden "settings", so the accessible name is "Reader settings". From
+760px it is an input-styled pill with the label shown. Below 760px, and from 760 to 1023px on a
+header that also carries the Study / Practice switch, it is a 44px icon button with the label
+visually hidden (never removed), so the 56px row cannot overflow at 768.
+
+**Entry points.**
+
+| Where | What | Runs |
+| --- | --- | --- |
+| Header | the Aa button | toggles the panel |
+| ⌘K Actions (`tools.ts`, registered after `zen`) | `reader-open` "Reader settings…" | dispatches `reader:open` |
+| ⌘K Actions | `theme-system` / `-dark` / `-light` / `-sepia` / `-midnight`, "Theme: …" | `writeReader({ theme })` |
+| ⌘K Actions | `text-size-s` / `-m` / `-l` / `-xl`, "Text size: …" (the old three ids are unchanged) | `writeReader({ size })` |
+| ⌘K Actions | `width-narrow` / `-standard` / `-wide` / `-widest`, "Reading width: … (N)" | `writeReader({ cpl })` |
+| Rail and drawer Tools | `button[data-action="reader-open"]`, "Reader settings" (`si-type` icon) | the `ip:action` event runs the action above (§7) |
+
+The theme, size and width actions' hint reads "Current" on the active value. The palette lists
+the first 20 actions on an empty query; `tools.ts`' 18 (the three tools, zen and these 14) plus
+palette-loader's 3 built-ins are 21, so the last width preset is the one left to typing.
+**Events:** `reader:open` (on `document`, no detail) opens the panel, and `reader:change` (on
+`document`, `detail: ReaderPrefs`) follows every `writeReader`.
+
+### 16.7 Font delivery
+
+CSP is `font-src 'self' data:`, so no face may come from a CDN, and **the CSP did not change**.
+Fontsource packages are `@fontsource-variable/` red-hat-display, red-hat-text, red-hat-mono,
+inter, jetbrains-mono, geist, geist-mono, ibm-plex-sans, newsreader, source-serif-4, literata,
+fira-code, atkinson-hyperlegible-next, atkinson-hyperlegible-mono, lexend, space-grotesk,
+fraunces and instrument-sans, plus the static `@fontsource/` ibm-plex-mono (400 / 500 / 600) and
+space-mono (400 / 700). **No source file imports any of them**: global.css's old Inter and
+JetBrains Mono `@import`s are gone, and only the font build reads the packages.
+
+- **`src/data/font-faces.json`**: family → package plus its faces (file, weight range, style).
+  Latin subset only, normal style only, the variable `wght` file where one ships. Fraunces uses
+  `fraunces-latin-soft-normal.woff2`, the file with the SOFT axis, so `"SOFT" 60` works. Each
+  weight range is the package's real one, read from its own CSS (Red Hat Display 300–900, Text and
+  Mono 300–700).
+- **`scripts/build-font-packs.mjs`** (`npm run fonts`, and in `dev`, `build` and `check` after
+  sync; §9) exports `buildFontPacks({ outDir = "public/fonts" })` and runs as a CLI. For every
+  pack it copies the woff2 files of the pack's role families from `node_modules/<package>/files/`
+  and writes `public/fonts/<id>.css`: one `@font-face` per face (`font-display: swap`, normal
+  style, the weight range, and the `unicode-range` copied from the package's own CSS), then the C2
+  block. A missing package or file, a face the package's CSS does not declare with a
+  `unicode-range`, or a weight range that differs from that declaration **fails the build** rather
+  than shipping a face that renders at the wrong weights. The output is
+  deterministic, unchanged files are not touched, and it never deletes anything, because
+  `public/fonts/` also holds committed assets.
+- **Output** (gitignored, §9): 12 pack sheets plus 23 woff2 files, about 734 KB in all. The
+  default costs **59 KB preloaded** (Red Hat Text and Display), 81 KB with Mono. Every other pack
+  costs nothing until a reader chooses it, or opens the panel for the first time.
+- **Tests.** `font-build.test.ts` runs the build into a temp dir: one sheet per pack, every
+  `url()` exists, only referenced real woff2 files are copied, every C2 variable is declared for
+  every pack and matches the table, every `@font-face` has `font-display: swap`, a weight and the
+  latin range, faces only for the pack's own role families, and a second run writes identical
+  sheets. Its stacks are checked against `fontStack()`.

@@ -122,6 +122,25 @@ and 5 new domains added; counts below reflect the current READMEs.
 
 ## Session log
 
+- **Session 52 (2026-12-15) — reader settings + typography v2, 3 phases on `main` (`a34261f`,
+  `4774966` + the phase-3 docs commit; spec `46d2ad6`, plan `019ea5d`).** Chosen in the browser
+  from 12 real-content font specimens and a working reader-panel prototype
+  (`docs/superpowers/specs/assets/2026-12-15-{typography-gallery,type-specimen,reader-settings}.html`).
+  - **Default font:** Red Hat Display / Text / Mono replaces Inter + JetBrains Mono. 12 selectable
+    packs (Red Hat, Inter, Inter tuned, Geist, IBM Plex, Newsreader + Source Serif 4, Literata,
+    Atkinson Hyperlegible, Lexend, Space Grotesk, Fraunces, Mono heads), self-hosted latin woff2
+    built into `public/fonts` by `scripts/build-font-packs.mjs` (CSP unchanged; only the chosen
+    pack loads, render-blocking, so no flash).
+  - **Aa Reader panel** (replaces the light/dark toggle): font style, S/M/L/XL, line spacing, a
+    45–130 characters-per-line slider (default 77), System / Dark / Light / Sepia / Midnight, six
+    AA-tested accents, corners, compact, code ligatures, reduce motion. Docks at ≥1100px, bottom
+    sheet on phones; ⌘K actions + a rail tool. CONTRACT §16.
+  - **Plumbing:** one `ip:reader:v1` store (migrates `ip:theme` and the old text size); a generated
+    pre-paint script sets `data-theme/-scheme/-accent/-font/-text-size/…` + `--reader-cpl`; line
+    length = cpl × per-pack character width (re-measured on the self-hosted files, ±2 chars).
+  - **Open:** Netlify deploys have returned `403 Forbidden` since 02:28 UTC (credentials, not code);
+    production stays on `6db2950` until `NETLIFY_AUTH_TOKEN` is refreshed and the deploy re-run.
+
 - **Session 50 (2026-12-15) — whole-site redesign in Direction C "Command", 4 phases pushed to
   `main` (`1d7912c`, `5894095`, `88e19f1` + the phase-3 commit).** Chosen by the user from four
   real-content mocks (A Workspace / B Editorial / C Command / D Atlas+) scored against an external

@@ -213,19 +213,30 @@ describe("the values §13 quotes are the values the code ships", () => {
     //
     // Re-baselined again (reader settings plan, Task A2): the three rem sizes
     // became ONE formula, the pack's M px x `--size-k`, with s / m / l / xl =
-    // 0.8889 / 1 / 1.1111 / 1.2222. The SOURCE half is checked here. The DOC half
-    // (§8 quoting each `--prose-body: <rem>`) is suspended until Phase 3 of that
-    // plan rewrites §8 / §15 and adds §16; it must come back then, quoting the
-    // formula and the four `--size-k` steps.
+    // 0.8889 / 1 / 1.1111 / 1.2222. Phase 1 suspended the DOC half while §8 still
+    // quoted the three rems; Phase 3 wrote §16.4, and both halves are checked
+    // again: the formula verbatim, and each step as its own §16.4 table row, so a
+    // step that moves in global.css (or a size that is added or dropped) fails here.
     const globalCss = read("../styles/global.css");
     const bodies = [...globalCss.matchAll(/--prose-body:\s*([^;]+);/g)].map((m) => m[1].trim());
     expect(bodies, "one --prose-body, the pack formula").toEqual([
       "calc(var(--pack-px) * var(--size-k) / 16 * 1rem)",
     ]);
+    expect(doc, "§16.4 quotes the --prose-body formula").toContain(`--prose-body: ${bodies[0]}`);
     const steps = [...globalCss.matchAll(/html\[data-text-size="(\w+)"\]\s*\{\s*--size-k:\s*([\d.]+);/g)].map(
-      (m) => `${m[1]}=${m[2]}`,
+      (m) => [m[1], m[2]] as const,
     );
-    expect(steps).toEqual(["s=0.8889", "m=1", "l=1.1111", "xl=1.2222"]);
+    expect(steps.map(([size, k]) => `${size}=${k}`)).toEqual(["s=0.8889", "m=1", "l=1.1111", "xl=1.2222"]);
+    for (const [size, k] of steps) {
+      expect(doc, `§16.4's text-size table has no row \`${size}\` = --size-k ${k}`).toContain(
+        `| \`${size}\` | \`--size-k: ${k}\` |`,
+      );
+    }
+    // …and the table has no row for a size the source does not declare.
+    const docRows = [...doc.matchAll(/\| `(\w+)` \| `--size-k: ([\d.]+)` \|/g)].map((m) => `${m[1]}=${m[2]}`);
+    expect(docRows, "§16.4 lists exactly the source's --size-k steps").toEqual(
+      steps.map(([size, k]) => `${size}=${k}`),
+    );
   });
 
   it("the frozen reading contract's figures appear in BOTH doc and source", () => {
@@ -234,11 +245,12 @@ describe("the values §13 quotes are the values the code ships", () => {
     // source alike, and must never drift silently between them.
     //
     // Re-baselined (reader settings plan, Task A2): `--measure` is no longer the
-    // measured 66ch but `--reader-cpl` characters of the pack's body face. The
-    // SOURCE half is checked here; the DOC half (§8 quoting `--measure: 66ch`) is
-    // suspended until that plan's Phase 3 documents the formula, then restored.
+    // measured 66ch but `--reader-cpl` characters of the pack's body face. Phase 1
+    // suspended the DOC half; Phase 3 documented the formula in §16.4 (and §8's
+    // re-baseline table), so it is checked verbatim again, as `--measure: 66ch` was.
     const measure = decl(read("../styles/global.css"), "--measure");
     expect(measure).toBe("calc(var(--reader-cpl) * var(--pack-cw) * var(--prose-body))");
+    expect(doc, "§16.4 quotes the --measure formula").toContain(`--measure: ${measure}`);
     // Re-baselined (Phase 1, Task 1.3): the TOC's flush-right pin,
     // `margin-right: calc(1rem - (100vw - 100%) / 2)`, left this list with the
     // atlas spine (spec §1 overrides §13.2's right-pinned TOC).
@@ -247,16 +259,21 @@ describe("the values §13 quotes are the values the code ships", () => {
     // leading and block gap now follow the reader. The leading is the pack's
     // `--pack-lh` plus the Line spacing offset, minus the 0.02 that made the
     // shipped 1.68 out of Inter's 1.7 (the :root fallbacks still give 1.68); the
-    // gap is 1.35em times `--gap-k` (compact). The SOURCE half is checked here.
-    // The DOC half for the leading (§13/§15 quoting `1.68`) is suspended until
-    // that plan's Phase 3 documents the formula in §16, like `--measure` above;
-    // 1.35em is still the gap's base, so its doc half stays.
-    expect(pages.study, "the desktop leading no longer follows the reader").toContain(
+    // gap is 1.35em times `--gap-k` (compact). Phase 1 suspended the DOC half of
+    // the leading; Phase 3 restored it: §15.10 and §16.4 quote both formulas, so
+    // each figure is checked in BOTH doc and source again, on the value half (the
+    // doc may quote it without the property name), and the 1.68 the fallbacks
+    // still give stays named.
+    const frozen = [
       "line-height: calc(var(--pack-lh) + var(--lh-offset) - 0.02)",
-    );
-    expect(pages.study, "the desktop block gap no longer follows compact").toContain(
       "margin-top: calc(1.35em * var(--gap-k))",
-    );
+    ];
+    for (const value of frozen) {
+      expect(pages.study, `${value} left the study page`).toContain(value);
+      const half = value.split(": ")[1];
+      expect(doc, `${half} is no longer named in CONTRACT.md`).toContain(half);
+    }
+    expect(doc, "§15.10 no longer names the 1.68 the fallbacks give").toContain("1.68");
     expect(doc).toContain("1.35em");
   });
 

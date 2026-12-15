@@ -25,8 +25,9 @@
  *        stays fully locked down. Hashing styles is not viable (hundreds of inline attrs +
  *        runtime-injected styles), and a hash would make 'unsafe-inline' be ignored.
  *  - img-src 'self' data:                   favicon / inline SVG data: URIs.
- *  - font-src 'self' data:                  self-hosted Inter/JetBrains Mono + a base64
- *                                           woff2 embedded by Pagefind UI / an Astro CSS bundle.
+ *  - font-src 'self' data:                  the self-hosted reader font packs (/fonts/, built by
+ *                                           build-font-packs.mjs) and KaTeX's bundled fonts, + a
+ *                                           base64 woff2 embedded by Pagefind UI / an Astro CSS bundle.
  *  - connect-src 'self'                     quiz fetches only same-origin /questions/*.json.
  *  - worker-src 'self'                      Pagefind spins up pagefind-worker.js.
  *  - object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'.
