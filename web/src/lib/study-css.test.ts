@@ -19,6 +19,13 @@
  * 1.63 -> 1.7 (spec §2.2, "about 1.7" at the new 18px body) and `--measure` 68ch ->
  * 66ch (MEASURED: a 77-character median line on the scalability topic at 1440px).
  * The last describe block guards the rules that re-baseline added.
+ *
+ * READER SETTINGS RE-BASELINE (plan 2026-12-15-reader-settings-typography, Task A2).
+ * The fixed numbers became the active font pack's: leading `--pack-lh` (+ the Line
+ * spacing offset), `--measure` = `--reader-cpl` x `--pack-cw` x `--prose-body`, the
+ * body size `--pack-px` x `--size-k`, and the prose gaps x `--gap-k` (compact). The
+ * :root fallbacks keep Inter's numbers (1.7, 18px, the 77-cpl default), and the
+ * ratios (1.15em, 2.75em / 0.75em, li = paragraph leading - 0.2, 0.4em) are unchanged.
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -251,31 +258,50 @@ describe("motion is one 150ms opacity fade and nothing else", () => {
 describe("the seven approved .prose typography changes", () => {
   const prose = css.slice(css.indexOf(".prose {"));
 
-  it("1. body leading is 1.7 (Phase 1 re-baseline; was 1.63)", () => {
-    expect(ruleFor(prose, ".prose").body).toMatch(/line-height:\s*1\.7\b/);
+  it("1. body leading is the pack's (1.7 fallback) plus the line-spacing offset", () => {
+    // Re-baselined (reader settings, Task A2): was a fixed `line-height: 1.7`.
+    expect(ruleFor(prose, ".prose").body).toMatch(
+      /line-height:\s*calc\(var\(--pack-lh\) \+ var\(--lh-offset\)\)/,
+    );
+    expect(css).toMatch(/--pack-lh:\s*1\.7;/);
   });
 
-  it("2. the paragraph gap is 1.15em", () => {
-    expect(ruleFor(prose, ".prose > * + *").body).toMatch(/margin-top:\s*1\.15em/);
+  it("2. the paragraph gap is 1.15em (x --gap-k)", () => {
+    // Re-baselined (reader settings, Task A2): compact scales the gap.
+    expect(ruleFor(prose, ".prose > * + *").body).toMatch(
+      /margin-top:\s*calc\(1\.15em \* var\(--gap-k\)\)/,
+    );
   });
 
-  it("3. h2 opens 2.75em above and closes 0.75em below", () => {
+  it("3. h2 opens 2.75em above and closes 0.75em below (x --gap-k)", () => {
+    // Re-baselined (reader settings, Task A2): compact scales both margins.
     const h2 = ruleFor(prose, ".prose h2");
-    expect(h2.body).toMatch(/margin-top:\s*2\.75em/);
-    expect(h2.body).toMatch(/margin-bottom:\s*0\.75em/);
+    expect(h2.body).toMatch(/margin-top:\s*calc\(2\.75em \* var\(--gap-k\)\)/);
+    expect(h2.body).toMatch(/margin-bottom:\s*calc\(0\.75em \* var\(--gap-k\)\)/);
   });
 
-  it("4. per-block leading: li 1.5 / 0.4em, td+th 1.45, pre 1.55", () => {
-    expect(ruleFor(prose, ".prose li").body).toMatch(/line-height:\s*1\.5\b/);
-    expect(ruleFor(prose, ".prose li + li").body).toMatch(/margin-top:\s*0\.4em/);
+  it("4. per-block leading: li = paragraph - 0.2 / 0.4em, td+th 1.45, pre 1.55", () => {
+    // Re-baselined (reader settings, Task A2): li was a fixed 1.5 (1.7 - 0.2) and
+    // its gap a fixed 0.4em; both now follow the pack and the compact setting.
+    expect(ruleFor(prose, ".prose li").body).toMatch(
+      /line-height:\s*calc\(var\(--pack-lh\) \+ var\(--lh-offset\) - 0\.2\)/,
+    );
+    expect(ruleFor(prose, ".prose li + li").body).toMatch(
+      /margin-top:\s*calc\(0\.4em \* var\(--gap-k\)\)/,
+    );
     expect(ruleFor(prose, ".prose th, .prose td").body).toMatch(/line-height:\s*1\.45/);
     expect(ruleFor(prose, ".prose pre").body).toMatch(/line-height:\s*1\.55/);
   });
 
-  it("5. --measure-wide reaches pre and table; --measure is the measured 66ch", () => {
-    // Phase 1 re-baseline: 68ch -> 66ch, the value that measured a 75-80 character
-    // median line at the 18px body (CONTRACT.md §8). Change it only by measuring.
-    expect(css).toMatch(/--measure:\s*66ch/);
+  it("5. --measure-wide reaches pre and table; --measure is --reader-cpl characters", () => {
+    // Re-baselined (reader settings, Task A2): was the measured `66ch` (Phase 1:
+    // 68ch -> 66ch, a 75-80 character median line at the 18px body). It is now the
+    // reader's characters-per-line times the pack's MEASURED em-width per character
+    // at the reading size; the per-pack `cw` constants are what to re-measure.
+    expect(css).toMatch(
+      /--measure:\s*calc\(var\(--reader-cpl\) \* var\(--pack-cw\) \* var\(--prose-body\)\);/,
+    );
+    expect(css).toMatch(/--reader-cpl:\s*77;/);
     expect(css).toMatch(/--measure-wide:\s*80ch/);
     const wide = ruleFor(prose, ".prose > pre, .prose > table");
     // `--measure-wide` is a FLOOR inside max(), not the width: `ch` resolves in the
@@ -341,12 +367,18 @@ describe("tier marks share colour and measure", () => {
 describe("Command prose: text size, badges, code bar, tables, hint panel", () => {
   const prose = css.slice(css.indexOf(".prose {"));
 
-  it("the body is 18px and the text-size contract is 17 / 18 / 20px", () => {
-    expect(ruleFor(css, ':root, html[data-text-size="m"]').body).toMatch(
-      /--prose-body:\s*1\.125rem/,
-    );
-    expect(ruleFor(css, 'html[data-text-size="s"]').body).toMatch(/--prose-body:\s*1\.0625rem/);
-    expect(ruleFor(css, 'html[data-text-size="l"]').body).toMatch(/--prose-body:\s*1\.25rem/);
+  it("the body is the pack's px x --size-k: s / m / l / xl = 16 / 18 / 20 / 22px equivalents", () => {
+    // Re-baselined (reader settings, Task A2): was `--prose-body` 1.0625 / 1.125 /
+    // 1.25rem (17 / 18 / 20px) per `html[data-text-size]`. Now ONE declaration, the
+    // pack's M size (18px fallback) scaled by the size step, in rem.
+    const bodies = [...css.matchAll(/--prose-body:\s*([^;]+);/g)].map((m) => m[1].trim());
+    expect(bodies).toEqual(["calc(var(--pack-px) * var(--size-k) / 16 * 1rem)"]);
+    expect(css).toMatch(/--pack-px:\s*18;/);
+    for (const [size, k] of [["s", "0.8889"], ["m", "1"], ["l", "1.1111"], ["xl", "1.2222"]]) {
+      expect(ruleFor(css, `html[data-text-size="${size}"]`).body).toMatch(
+        new RegExp(`--size-k:\\s*${k.replace(".", "\\.")};`),
+      );
+    }
     // `.prose` and both end-of-topic blocks read the one knob, so they stay in step.
     expect(ruleFor(prose, ".prose").body).toMatch(/font-size:\s*var\(--prose-body,/);
     expect(ruleFor(revealBlock, ".pd-panel, .pd-cliff").body).toMatch(

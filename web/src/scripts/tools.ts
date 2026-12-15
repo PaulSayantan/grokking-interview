@@ -5,13 +5,18 @@
  *  - registers the palette actions (`@lib/actions`), replacing Phase 0's
  *    disabled placeholders: `flashcards` (enabled only when the page has a
  *    `[data-pool]` element, the study page's contract), `timer`, `calculator`,
- *    `text-size-s|m|l` and `zen`. The rail and drawer reach the first three
+ *    `text-size-s|m|l|xl` and `zen`. The rail and drawer reach the first three
  *    through the `ip:action` event, which palette-loader.ts already binds
  *    (`bindActionEvents`), so this file does not bind it a second time;
- *  - applies the reading prefs (`ip:prefs:v1`) to `<html>`:
- *    `data-text-size="s|m|l"` and `data-zen="on"`. BaseLayout's inline head
- *    script does it before first paint; this re-applies on `astro:after-swap`
- *    (a ClientRouter swap replaces <html>'s attributes) and owns every change;
+ *  - sets the text size through the reader store (`writeReader({ size })`,
+ *    `ip:reader:v1`). It does NOT touch `data-text-size` itself: that attribute
+ *    is the reader's (BaseLayout's pre-paint script sets it before first paint
+ *    and after every swap; writeReader on every change). Another tab's reader
+ *    write is re-applied here on `storage`;
+ *  - applies zen (`ip:prefs:v1.zen` -> `data-zen="on"`). BaseLayout's inline
+ *    head script does it before first paint; this re-applies on
+ *    `astro:after-swap` (a ClientRouter swap replaces <html>'s attributes) and
+ *    owns every change;
  *  - drives the interview timer (`ip:timer:v1`): the header pill `#timer-pill`
  *    (>=1280px, persisted across navigations) and the `#timer-dialog` popover
  *    (below 1280px and in zen, where the pill is hidden). Remaining time is always
@@ -37,9 +42,17 @@ import {
   writePrefs,
   writeTimer,
   type Prefs,
-  type TextSize,
   type TimerState,
 } from "@lib/stores";
+import {
+  READER_CHANGE_EVENT,
+  READER_KEY,
+  applyToRoot,
+  readReader,
+  systemPrefersLight,
+  writeReader,
+  type ReaderSize,
+} from "@lib/reader";
 import {
   TIMER_ANNOUNCEMENTS,
   formatClock,
@@ -118,31 +131,33 @@ function announce(message: string): void {
   }, 60);
 }
 
-// --- prefs: text size and zen ---------------------------------------------------
+// --- prefs: text size (the reader store) and zen (ip:prefs:v1) -------------------
 
-const TEXT_SIZES: { id: TextSize; label: string; px: string }[] = [
-  { id: "s", label: "small", px: "17px" },
+/** Spec D5: 16 / 18 / 20 / 22px equivalents, scaled per font pack. */
+const TEXT_SIZES: { id: ReaderSize; label: string; px: string }[] = [
+  { id: "s", label: "small", px: "16px" },
   { id: "m", label: "medium", px: "18px" },
   { id: "l", label: "large", px: "20px" },
+  { id: "xl", label: "extra large", px: "22px" },
 ];
 
-function applyPrefs(p: Prefs = readPrefs()): void {
+function applyZen(p: Prefs = readPrefs()): void {
   const root = document.documentElement;
-  root.setAttribute("data-text-size", p.textSize);
   if (p.zen) root.setAttribute("data-zen", "on");
   else root.removeAttribute("data-zen");
 }
 
-function setTextSize(size: TextSize): void {
-  applyPrefs(writePrefs({ textSize: size }));
-  registerTools();
+function setTextSize(size: ReaderSize): void {
+  // writeReader applies data-text-size and dispatches `reader:change`, which
+  // re-registers the actions (their "Current" hint).
+  writeReader({ size });
   const label = TEXT_SIZES.find((s) => s.id === size)?.label ?? size;
   announce(`Text size ${label}.`);
 }
 
 function setZen(on: boolean): void {
   const hadFocus = document.activeElement;
-  applyPrefs(writePrefs({ zen: on }));
+  applyZen(writePrefs({ zen: on }));
   registerTools();
   announce(on ? "Zen mode on. Press Escape to exit." : "Zen mode off.");
   // The exit button hides itself; give its focus somewhere visible.
@@ -364,6 +379,7 @@ function closeAllTools(): void {
 /** (Re-)register every tool action. Same ids replace in place (idempotent). */
 function registerTools(): void {
   const prefs = readPrefs();
+  const size = readReader().size;
   registerAction({
     id: "flashcards",
     title: "Flashcards",
@@ -386,13 +402,13 @@ function registerTools(): void {
     keywords: "boe capacity estimate estimation math qps bandwidth storage servers",
     run: openCalculator,
   });
-  for (const size of TEXT_SIZES) {
+  for (const s of TEXT_SIZES) {
     registerAction({
-      id: `text-size-${size.id}`,
-      title: `Text size: ${size.label}`,
-      hint: prefs.textSize === size.id ? "Current" : `${size.px} reading text`,
+      id: `text-size-${s.id}`,
+      title: `Text size: ${s.label}`,
+      hint: size === s.id ? "Current" : `${s.px}-equivalent reading text`,
       keywords: "font reading type bigger smaller zoom scale",
-      run: () => setTextSize(size.id),
+      run: () => setTextSize(s.id),
     });
   }
   registerAction({
@@ -470,13 +486,18 @@ function onStorage(e: StorageEvent): void {
     scheduleTick();
   }
   if (e.key === PREFS_KEY || e.key === null) {
-    applyPrefs();
+    applyZen();
+    registerTools();
+  }
+  if (e.key === READER_KEY || e.key === null) {
+    // Another tab changed a reader setting (Phase 1: the text size or the theme).
+    applyToRoot(document.documentElement, readReader(), systemPrefersLight());
     registerTools();
   }
 }
 
 function onPageLoad(): void {
-  applyPrefs();
+  applyZen();
   registerTools();
   bindTimerDialog();
   renderTimer();
@@ -492,11 +513,13 @@ function bind(): void {
   document.addEventListener("keydown", onKeyDown);
   document.addEventListener("pointerover", onWarm, { passive: true });
   document.addEventListener("focusin", onWarm);
-  // Before paint on every swap: the new <html> arrived without the prefs.
+  // Before paint on every swap: the new <html> arrived without zen. (The reader
+  // attributes are re-applied by BaseLayout's pre-paint script.)
   document.addEventListener("astro:after-swap", () => {
-    applyPrefs();
+    applyZen();
     renderTimer();
   });
+  document.addEventListener(READER_CHANGE_EVENT, registerTools);
   document.addEventListener("astro:before-preparation", closeAllTools);
   document.addEventListener("astro:page-load", onPageLoad);
   document.addEventListener("visibilitychange", () => {
@@ -511,7 +534,7 @@ function bind(): void {
   // first load, after every module script has run). Registering then, not here,
   // keeps the palette's Actions order stable: palette-loader's built-ins and
   // tool placeholders first, these replacing the placeholders in place.
-  applyPrefs();
+  applyZen();
   bindTimerDialog();
   renderTimer();
   scheduleTick();

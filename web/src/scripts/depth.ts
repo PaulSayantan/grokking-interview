@@ -7,7 +7,9 @@
  *  1. Pointer tilt for `.d3-tilt`: writes --d3-rx/--d3-ry (degrees) and
  *     --d3-gx/--d3-gy (glare origin, %) from the pointer's offset inside the
  *     card, one write per animation frame. Never bound on touch / coarse
- *     pointers / reduced motion, so a phone can never get a stuck tilt.
+ *     pointers / reduced motion (the OS preference OR the reader's "Reduce
+ *     motion & 3D" setting, `html[data-motion="reduced"]`), so a phone can
+ *     never get a stuck tilt.
  *  2. Flip toggles for `[data-d3-flip-toggle]`: flips the closest `.d3-flip`,
  *     keeps `aria-pressed` and the hidden face's `inert`/`aria-hidden` in sync,
  *     and marks the card `data-animating` for the duration so the compositor
@@ -17,6 +19,7 @@
 const MAX_ROT = 9; // degrees; kept small so text stays legible mid-tilt
 
 const fine = () =>
+ document.documentElement.dataset.motion !== "reduced" &&
  window.matchMedia(
   "(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)",
  ).matches;
@@ -51,7 +54,12 @@ function reset(el: HTMLElement) {
 }
 
 function onMove(e: PointerEvent) {
- if (!fine()) return;
+ if (!fine()) {
+  // Motion was just turned off (the reader setting or the OS) mid-tilt: settle
+  // the card instead of leaving it frozen at its last angle.
+  if (active) onLeaveDoc();
+  return;
+ }
  const el = (e.target as Element | null)?.closest?.(
   ".d3-tilt",
  ) as HTMLElement | null;

@@ -217,19 +217,33 @@ describe("the .d3-flip primitive: an instant swap that paints the back under red
     ).toEqual([]);
     expect(resting).toContain(".d3-flip__face {");
     const gated = depth.slice(depth.indexOf(".d3-flip__face {"));
+    // Re-baselined (reader settings plan, Task A2): every gated selector now opens
+    // with the specificity-neutral reduce-motion guard, so the Reader setting and
+    // the OS preference both fall back to this same resting state.
+    const guard = String.raw`:where\(:root:not\(\[data-motion="reduced"\]\)\) `;
     expect(gated).toMatch(
-      /@media \(prefers-reduced-motion: no-preference\) \{\s*\.d3-flip__back \{\s*transform: rotateY\(180deg\);/,
+      new RegExp(
+        String.raw`@media \(prefers-reduced-motion: no-preference\) \{\s*` +
+          guard +
+          String.raw`\.d3-flip__back \{\s*transform: rotateY\(180deg\);`,
+      ),
     );
     expect(gated).toMatch(
-      /@media \(prefers-reduced-motion: no-preference\) \{\s*\.d3-flip--x \.d3-flip__back \{\s*transform: rotateX\(180deg\);/,
+      new RegExp(
+        String.raw`@media \(prefers-reduced-motion: no-preference\) \{\s*` +
+          guard +
+          String.raw`\.d3-flip--x \.d3-flip__back \{\s*transform: rotateX\(180deg\);`,
+      ),
     );
   });
 
   it("the resting state swaps faces by visibility, and the gate turns both back on", () => {
     expect(resting).toMatch(/\.d3-flip\[data-flipped="1"\] \.d3-flip__front \{\s*visibility: hidden;/);
     expect(resting).toMatch(/\.d3-flip:not\(\[data-flipped="1"\]\) \.d3-flip__back \{\s*visibility: hidden;/);
+    // Re-baselined (reader settings plan, Task A2): both selectors carry the
+    // reduce-motion guard.
     expect(depth).toMatch(
-      /\.d3-flip\[data-flipped="1"\] \.d3-flip__front,\s*\.d3-flip:not\(\[data-flipped="1"\]\) \.d3-flip__back \{\s*visibility: visible;/,
+      /:where\(:root:not\(\[data-motion="reduced"\]\)\) \.d3-flip\[data-flipped="1"\] \.d3-flip__front,\s*:where\(:root:not\(\[data-motion="reduced"\]\)\) \.d3-flip:not\(\[data-flipped="1"\]\) \.d3-flip__back \{\s*visibility: visible;/,
     );
     // The inner card turns only under no-preference.
     expect(resting).not.toMatch(/\.d3-flip\S*\[data-flipped="1"\] \.d3-flip__inner \{[^}]*transform/);

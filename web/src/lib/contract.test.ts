@@ -206,38 +206,53 @@ describe("the values §13 quotes are the values the code ships", () => {
     // `--atl-prose-body` clamp (17.2 -> 19.8px). global.css now owns the body:
     // 18px by default and 17 / 18 / 20px by `html[data-text-size]`. (Phase 2,
     // Task 2.3: the foundation it also checked is deleted.)
+    //
+    // Re-baselined again (reader settings plan, Task A2): the three rem sizes
+    // became ONE formula, the pack's M px x `--size-k`, with s / m / l / xl =
+    // 0.8889 / 1 / 1.1111 / 1.2222. The SOURCE half is checked here. The DOC half
+    // (§8 quoting each `--prose-body: <rem>`) is suspended until Phase 3 of that
+    // plan rewrites §8 / §15 and adds §16; it must come back then, quoting the
+    // formula and the four `--size-k` steps.
     const globalCss = read("../styles/global.css");
-    const sizes = [...globalCss.matchAll(/--prose-body:\s*([\d.]+rem)/g)].map((m) => m[1]);
-    expect(sizes, "one --prose-body per text size (m doubles as :root)").toEqual([
-      "1.125rem",
-      "1.0625rem",
-      "1.25rem",
+    const bodies = [...globalCss.matchAll(/--prose-body:\s*([^;]+);/g)].map((m) => m[1].trim());
+    expect(bodies, "one --prose-body, the pack formula").toEqual([
+      "calc(var(--pack-px) * var(--size-k) / 16 * 1rem)",
     ]);
-    for (const v of sizes) {
-      expect(doc, `§8 quotes the --prose-body value ${v}`).toContain(`--prose-body: ${v}`);
-    }
+    const steps = [...globalCss.matchAll(/html\[data-text-size="(\w+)"\]\s*\{\s*--size-k:\s*([\d.]+);/g)].map(
+      (m) => `${m[1]}=${m[2]}`,
+    );
+    expect(steps).toEqual(["s=0.8889", "m=1", "l=1.1111", "xl=1.2222"]);
   });
 
   it("the frozen reading contract's figures appear in BOTH doc and source", () => {
     // The measure is global.css's own since the Phase 1 re-baseline (the study
     // page's 79ch override is gone), so its number is checked there, doc and
     // source alike, and must never drift silently between them.
+    //
+    // Re-baselined (reader settings plan, Task A2): `--measure` is no longer the
+    // measured 66ch but `--reader-cpl` characters of the pack's body face. The
+    // SOURCE half is checked here; the DOC half (§8 quoting `--measure: 66ch`) is
+    // suspended until that plan's Phase 3 documents the formula, then restored.
     const measure = decl(read("../styles/global.css"), "--measure");
-    expect(measure).toBe("66ch");
-    expect(doc, "§8 quotes the measured --measure").toContain(`--measure: ${measure}`);
+    expect(measure).toBe("calc(var(--reader-cpl) * var(--pack-cw) * var(--prose-body))");
     // Re-baselined (Phase 1, Task 1.3): the TOC's flush-right pin,
     // `margin-right: calc(1rem - (100vw - 100%) / 2)`, left this list with the
-    // atlas spine (spec §1 overrides §13.2's right-pinned TOC). The leading and
-    // the block gap did not move.
-    const frozen = ["line-height: 1.68"];
-    for (const value of frozen) {
-      expect(pages.study, `${value} left the study page`).toContain(value);
-      // The doc may quote it without the property name (e.g. "104ch"), so match
-      // on the value half, which is the part that can silently drift.
-      const half = value.split(": ")[1];
-      expect(doc, `${half} is no longer named in CONTRACT.md`).toContain(half);
-    }
-    expect(pages.study).toContain("1.35em");
+    // atlas spine (spec §1 overrides §13.2's right-pinned TOC).
+    //
+    // Re-baselined (reader settings plan, Phase 1 follow-ups): the desktop
+    // leading and block gap now follow the reader. The leading is the pack's
+    // `--pack-lh` plus the Line spacing offset, minus the 0.02 that made the
+    // shipped 1.68 out of Inter's 1.7 (the :root fallbacks still give 1.68); the
+    // gap is 1.35em times `--gap-k` (compact). The SOURCE half is checked here.
+    // The DOC half for the leading (§13/§15 quoting `1.68`) is suspended until
+    // that plan's Phase 3 documents the formula in §16, like `--measure` above;
+    // 1.35em is still the gap's base, so its doc half stays.
+    expect(pages.study, "the desktop leading no longer follows the reader").toContain(
+      "line-height: calc(var(--pack-lh) + var(--lh-offset) - 0.02)",
+    );
+    expect(pages.study, "the desktop block gap no longer follows compact").toContain(
+      "margin-top: calc(1.35em * var(--gap-k))",
+    );
     expect(doc).toContain("1.35em");
   });
 

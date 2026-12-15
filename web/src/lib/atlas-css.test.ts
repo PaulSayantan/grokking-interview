@@ -290,7 +290,12 @@ describe("§14 location rule — 3D lives in depth.css, keyed on current page cl
     expect(recipes.length).toBeGreaterThanOrEqual(6);
     for (const r of recipes) {
       for (const part of r.replace("{", "").split(",")) {
-        expect(part.trim(), "a study recipe lost its page scope").toMatch(/^\.study-page /);
+        // Re-baselined (reader settings plan, Task A2): a motion-gated recipe now
+        // starts with depth.css's specificity-neutral reduce-motion guard, then the
+        // page scope.
+        expect(part.trim(), "a study recipe lost its page scope").toMatch(
+          /^(:where\(:root:not\(\[data-motion="reduced"\]\)\) )?\.study-page /,
+        );
       }
     }
   });

@@ -47,11 +47,8 @@ import { ClientRouter } from "astro:transitions";
 import BrandMark from "@/components/BrandMark.astro";
 import AppRail from "@/components/AppRail.astro";
 import ShellIcons from "@/components/ShellIcons.astro";
-// Primary latin subsets, imported as URLs so we can <link rel="preload"> them.
-// Discovering fonts via a late CSS @import delays first text paint (FOUT) and
-// blocks mermaid, which awaits document.fonts.ready — preloading fixes both.
-import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
-import monoLatin from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
+import { DEFAULT_PACK, PACKS, packPreloadHrefs, packStylesheetHref } from "@lib/reader-packs";
+import { buildPrePaintScript } from "@lib/reader";
 
 interface Props {
   title: string;
@@ -109,6 +106,17 @@ const ogImageUrl = Astro.site
 const metaDescription =
   description ?? "Interview-grade study notes and practice MCQs for backend, system design, and more.";
 const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
+
+// Reader settings (plan contract C1/C3). The default pack (Red Hat) is linked and
+// its body + heading faces preloaded statically; the pre-paint script links any
+// other chosen pack before first paint. Its text is the same on every page, so
+// the CSP hash gen-csp-headers.mjs computes from dist/ is one stable value.
+const defaultPackHref = packStylesheetHref(DEFAULT_PACK);
+const defaultPackPreloads = packPreloadHrefs(DEFAULT_PACK);
+const prePaint = buildPrePaintScript({
+  packs: PACKS.map((p) => ({ id: p.id, href: packStylesheetHref(p.id), preload: packPreloadHrefs(p.id) })),
+  defaultPack: DEFAULT_PACK,
+});
 ---
 
 <!doctype html>
@@ -129,10 +137,16 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         192/512 maskable-size icons it wants for the home screen. */}
     <link rel="manifest" href="/manifest.webmanifest" />
 
-    {/* Preload the primary latin webfonts (self-hosted via fontsource). Fixes
-        FOUT and unblocks mermaid, which waits on document.fonts.ready. */}
-    <link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin="anonymous" />
-    <link rel="preload" href={monoLatin} as="font" type="font/woff2" crossorigin="anonymous" />
+    {/* The default font pack (self-hosted, generated into public/fonts/ by
+        scripts/build-font-packs.mjs): its stylesheet (`@font-face` + the
+        `html[data-font="redhat"]` variables) and a preload of its body and
+        heading faces. Preloading fixes FOUT and unblocks mermaid, which waits on
+        document.fonts.ready. `data-pack` marks it as linked, so the reader never
+        links it twice. Both sit BEFORE the pre-paint script below. */}
+    <link rel="stylesheet" href={defaultPackHref} data-pack={DEFAULT_PACK} />
+    {defaultPackPreloads.map((href) => (
+      <link rel="preload" href={href} as="font" type="font/woff2" crossorigin="anonymous" />
+    ))}
 
     {preloadUrls.map((url) => (
       <link rel="preload" href={url} as="fetch" crossorigin="anonymous" />
@@ -156,44 +170,30 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
 
     <meta name="theme-color" content="#08090a" />
     {/*
-      No-flash theme init. Runs before first paint (and before ClientRouter
-      swaps) so the correct theme is set with no flicker. Resolution order:
-      saved localStorage choice -> OS prefers-color-scheme -> dark. Also keeps
-      the theme-color meta in sync (the Command page canvas, `--color-bg`, of
-      each theme). `is:inline` keeps it un-bundled/synchronous.
+      No-flash reader settings (src/lib/reader.ts, plan contract C1). Runs before
+      first paint: reads `ip:reader:v1` (migrating the legacy theme key +
+      `ip:prefs:v1.textSize` once), resolves the System theme from
+      prefers-color-scheme (dark when unknown), and sets data-theme,
+      data-scheme, data-theme-pref, data-accent, data-font, data-text-size,
+      data-lh, data-corners, data-density, data-ligatures, data-motion and
+      `--reader-cpl` on <html>, plus the theme-color meta. A non-default pack's
+      stylesheet + font preloads are linked here, so they block first paint. It
+      re-applies itself on `astro:after-swap` (a ClientRouter swap replaces
+      <html>'s attributes). `is:inline` keeps it un-bundled and synchronous;
+      writeReader() owns every later change.
     */}
-    <script is:inline>
-      (function () {
-        try {
-          var saved = localStorage.getItem("ip:theme");
-          var theme =
-            saved === "light" || saved === "dark"
-              ? saved
-              : window.matchMedia("(prefers-color-scheme: light)").matches
-                ? "light"
-                : "dark";
-          document.documentElement.setAttribute("data-theme", theme);
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", theme === "light" ? "#f6f7f9" : "#08090a");
-        } catch (e) {}
-      })();
-    </script>
+    <script is:inline set:html={prePaint} />
     {/*
-      No-flash reading prefs (Task 1.6): `ip:prefs:v1` -> html[data-text-size] and
-      html[data-zen="on"], before first paint. tools.ts re-applies them on
-      `astro:after-swap` (a ClientRouter swap replaces <html>'s attributes) and
-      owns every later change. Mirrors stores.ts readPrefs(): anything invalid
-      falls back to "m" / off.
+      No-flash zen (Task 1.6): `ip:prefs:v1.zen` -> html[data-zen="on"], before
+      first paint. tools.ts re-applies it on `astro:after-swap` and owns every
+      later change. Mirrors stores.ts readPrefs(): anything but `true` is off.
     */}
     <script is:inline>
       (function () {
         try {
           var p = JSON.parse(localStorage.getItem("ip:prefs:v1") || "null") || {};
-          var root = document.documentElement;
-          var size = p.textSize === "s" || p.textSize === "l" ? p.textSize : "m";
-          root.setAttribute("data-text-size", size);
-          if (p.zen === true) root.setAttribute("data-zen", "on");
-          else root.removeAttribute("data-zen");
+          if (p.zen === true) document.documentElement.setAttribute("data-zen", "on");
+          else document.documentElement.removeAttribute("data-zen");
         } catch (e) {}
       })();
     </script>
@@ -346,9 +346,10 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         </a>
       )}
 
-      {/* Theme toggle. Shows the icon of the theme it will switch TO; the glyph is
-          driven purely by CSS on [data-theme], so it is right straight after the
-          no-flash init. */}
+      {/* Theme toggle (until Phase 2's Aa Reader button replaces it). Shows the
+          icon of the scheme it will switch TO; the glyph is driven purely by CSS
+          on [data-scheme], so it is right straight after the no-flash init. A
+          click flips the scheme through writeReader (script below). */}
       <button
         type="button"
         id="theme-toggle"
@@ -471,13 +472,14 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
     <div id="tools-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
     <style is:global>
-      /* Icon visibility is theme-driven: show the sun in dark mode (switch to
-         light) and the moon in light mode (switch to dark). Pure CSS so the
-         correct glyph is present immediately after the no-flash init. */
+      /* Icon visibility is scheme-driven: show the sun in a dark scheme (dark,
+         midnight: switch to light) and the moon in a light one (light, sepia:
+         switch to dark). Pure CSS so the correct glyph is present immediately
+         after the no-flash init. */
       .theme-toggle .icon-moon { display: none; }
       .theme-toggle .icon-sun { display: inline-block; }
-      [data-theme="light"] .theme-toggle .icon-sun { display: none; }
-      [data-theme="light"] .theme-toggle .icon-moon { display: inline-block; }
+      [data-scheme="light"] .theme-toggle .icon-sun { display: none; }
+      [data-scheme="light"] .theme-toggle .icon-moon { display: inline-block; }
 
       /* ============================================================
          THE HEADER'S OWN HEIGHT, published once.
@@ -487,8 +489,10 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
          Anything that sticks BELOW the header reads `top: var(--hdr-h)` rather
          than keeping a copy of the number: two hand-maintained copies is how the
          /catalog track head once sat 16px short of a wrapped header and clipped
-         its own heading. The rail starts at it too. */
+         its own heading. The rail starts at it too. The reader's Compact layout
+         (`data-density="compact"`, spec §5) is the one override: 50px. */
       :root { --hdr-h: 3.5rem; }
+      [data-density="compact"] { --hdr-h: 3.125rem; }
 
       /* ---- shell atoms, shared by the header, rail, drawer and palette ---- */
       /* `.si` — an icon from the ShellIcons sprite: <svg class="si"><use href="#si-…"/></svg>. */
@@ -518,10 +522,10 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         border-radius: 5px;
         background: var(--color-surface-2);
         color: var(--color-text-muted);
-        font: 500 11px/1 "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+        font: 500 11px/1 var(--font-mono);
         white-space: nowrap;
       }
-      [data-theme="light"] .kc { background: var(--color-surface); }
+      [data-scheme="light"] .kc { background: var(--color-surface); }
 
       /* ---- the rail's column ---- */
       /* At >=1024px the fixed rail (AppRail) owns the left `--rail-w` of the
@@ -724,7 +728,7 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         border: 1px solid transparent;
         border-radius: 999px;
         color: var(--color-text-muted);
-        font: 500 12px/1 "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+        font: 500 12px/1 var(--font-mono);
         text-decoration: none;
         white-space: nowrap;
         transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
@@ -812,7 +816,7 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         overflow: hidden;
       }
       .app-drawer::backdrop { background: rgb(0 0 0 / 0.55); }
-      [data-theme="light"] .app-drawer::backdrop { background: rgb(15 18 25 / 0.32); }
+      [data-scheme="light"] .app-drawer::backdrop { background: rgb(15 18 25 / 0.32); }
       .app-drawer-in {
         display: flex;
         flex-direction: column;
@@ -866,7 +870,7 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         background: var(--color-surface);
         box-shadow: inset 0 1px 0 var(--color-sheen, transparent);
         color: var(--color-text-muted);
-        font: 500 12px/1 "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+        font: 500 12px/1 var(--font-mono);
         white-space: nowrap;
         transition:
           border-color var(--dur-fast) var(--ease-out),
@@ -937,7 +941,7 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
 
       /* ---- the shared tool dialog (CommandPalette's `.pal` look) ---- */
       .tool-dlg {
-        --tool-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        --tool-mono: var(--font-mono);
         position: fixed;
         inset: 0;
         width: 100%;
@@ -957,7 +961,7 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         -webkit-backdrop-filter: blur(3px);
         backdrop-filter: blur(3px);
       }
-      [data-theme="light"] .tool-dlg::backdrop { background: rgb(15 18 25 / 0.32); }
+      [data-scheme="light"] .tool-dlg::backdrop { background: rgb(15 18 25 / 0.32); }
       html:has(.tool-dlg[open]) { overflow: hidden; }
       .tool-panel {
         position: relative;
@@ -1123,7 +1127,7 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
       .tdlg-time {
         margin: 0;
         color: var(--color-text);
-        font: 600 3.25rem/1 "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+        font: 600 3.25rem/1 var(--font-mono);
         font-variant-numeric: tabular-nums;
         letter-spacing: -0.02em;
       }
@@ -1158,7 +1162,7 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
         backdrop-filter: blur(12px) saturate(1.4);
         box-shadow: var(--shadow-lg, var(--shadow-3)), inset 0 1px 0 var(--color-sheen, transparent);
         color: var(--color-text-muted);
-        font: 500 13px/1 "Inter Variable", Inter, system-ui, sans-serif;
+        font: 500 13px/1 var(--font-ui);
         cursor: pointer;
       }
       .zen-exit .si { width: 1rem; height: 1rem; }
@@ -1171,48 +1175,28 @@ const jsonLdBlocks = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
       }
     </style>
 
-    {/* Toggle behavior. Re-binds on every ClientRouter navigation. Persists
-        the explicit choice to localStorage and keeps theme-color in sync. */}
-    <script is:inline>
-      (function () {
-        // Same resolution as the no-flash <head> init: saved choice -> OS -> dark.
-        function resolveTheme() {
-          try {
-            var saved = localStorage.getItem("ip:theme");
-            if (saved === "light" || saved === "dark") return saved;
-          } catch (e) {}
-          return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-        }
-        // Set the attribute (+ theme-color) WITHOUT persisting — used to re-apply
-        // after a ClientRouter swap replaces <html> and drops data-theme.
-        function setTheme(theme) {
-          document.documentElement.setAttribute("data-theme", theme);
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", theme === "light" ? "#f6f7f9" : "#08090a");
-        }
-        // Persist the user's explicit toggle choice.
-        function apply(theme) {
-          setTheme(theme);
-          try { localStorage.setItem("ip:theme", theme); } catch (e) {}
-        }
-        function bind() {
-          var btn = document.getElementById("theme-toggle");
-          if (!btn || btn.dataset.bound) return;
-          btn.dataset.bound = "1";
-          btn.addEventListener("click", function () {
-            var cur = document.documentElement.getAttribute("data-theme");
-            apply(cur === "light" ? "dark" : "light");
-          });
-        }
-        // THE FIX: ClientRouter (view transitions) swaps the whole document on
-        // navigation, so the freshly-swapped <html> loses data-theme and the
-        // <head> no-flash init does NOT re-run. Re-apply the resolved theme on
-        // every swap. astro:after-swap fires after the DOM is replaced but before
-        // paint, so this is flicker-free.
-        document.addEventListener("astro:after-swap", function () { setTheme(resolveTheme()); });
-        document.addEventListener("astro:page-load", bind);
-        bind();
-      })();
+    {/* Toggle behaviour (Phase 1 of the reader settings; Phase 2's Aa panel
+        replaces the button). A click flips the current SCHEME through
+        writeReader, which persists `ip:reader:v1`, re-applies every <html>
+        attribute + the theme-color meta, and dispatches `reader:change`. The
+        after-swap re-apply belongs to the pre-paint script in <head>. Bound once
+        per button (`dataset.bound`): the header is not persisted, so each page
+        brings a fresh one. */}
+    <script>
+      import { writeReader } from "@lib/reader";
+
+      function bindThemeToggle(): void {
+        const btn = document.getElementById("theme-toggle");
+        if (!btn || btn.dataset.bound) return;
+        btn.dataset.bound = "1";
+        btn.addEventListener("click", () => {
+          const scheme = document.documentElement.getAttribute("data-scheme");
+          writeReader({ theme: scheme === "light" ? "dark" : "light" });
+        });
+      }
+
+      document.addEventListener("astro:page-load", bindThemeToggle);
+      bindThemeToggle();
     </script>
 
     {/* Shell behaviour: the mobile drawer, the rail/drawer tool buttons, and the

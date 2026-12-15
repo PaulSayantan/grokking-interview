@@ -393,6 +393,20 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
   payload under `d`, and the flash map is `q`. Spec §5's table writes `s`, `text` and `c`. It does
   not import `progress.ts` (`stores.test.ts` asserts that), because a self-rating or a flashcard
   "Got it" is the learner's opinion, not retrieval evidence.
+- **`reader.ts`** — the reader settings store (`ip:reader:v1`, plan
+  2026-12-15-reader-settings-typography C1/C4): `readReader` / `writeReader` (merge, coerce,
+  persist, apply, dispatch `reader:change`), the one-time migration from `ip:theme` and
+  `ip:prefs:v1.textSize`, `htmlState` / `applyToRoot` (the `<html>` attributes and
+  `--reader-cpl`), and `buildPrePaintScript`, the inline `<head>` script BaseLayout runs before
+  first paint. It ships in every page's bundle (via `src/scripts/tools.ts`), so it imports only
+  `reader-pack-ids.ts`, never the pack table (`reader.test.ts` asserts that).
+- **`reader-packs.ts`** — the font pack table, typed over `src/data/reader-packs.json` +
+  `font-faces.json`: `PACKS`, `getPack`, `packPreloadHrefs`, `fontStack`, and a re-export of
+  `reader-pack-ids.ts`. Build-time and server-side only (BaseLayout's frontmatter,
+  `scripts/build-font-packs.mjs`).
+- **`reader-pack-ids.ts`** — import-free: `PACK_IDS` (display order, Red Hat first), `PackId`,
+  `DEFAULT_PACK` (`"redhat"`), `isPackId` and `packStylesheetHref(id)` (`/fonts/<id>.css`).
+  `reader-packs.test.ts` asserts `PACKS.map(p => p.id)` equals `PACK_IDS`.
 - **`boe.ts`** — wired by `Calculator.tsx` (Task 1.6, §15.7). The back-of-envelope calculator's
   math: `estimate(i: BoeInput): BoeOutput`. Inputs are DAU in millions, requests per user per
   day, the peak multiplier, payload KB, write % and per-server QPS. Outputs are daily requests,

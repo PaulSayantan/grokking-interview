@@ -1,10 +1,11 @@
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ["./src/**/*.{astro,html,js,jsx,ts,tsx,md,mdx}"],
-  // Dark mode is driven by a `data-theme="dark"` attribute on <html>, set by the
-  // no-flash inline script in BaseLayout. This lets the toggle override the OS
-  // preference while still honoring prefers-color-scheme on first paint.
-  darkMode: ["selector", '[data-theme="dark"]'],
+  // Dark mode is driven by the `data-scheme="dark"` attribute on <html> (dark AND
+  // midnight; `data-theme` is the resolved theme of four), set by the reader's
+  // no-flash pre-paint script in BaseLayout. This lets the setting override the
+  // OS preference while still honoring prefers-color-scheme on first paint.
+  darkMode: ["selector", '[data-scheme="dark"]'],
   theme: {
     extend: {
       // Semantic tokens mapped to the OKLCH CSS custom properties in
@@ -60,25 +61,12 @@ export default {
         "step-5": "var(--step-5)",
         "step-6": "var(--step-6)",
       },
+      // The reader font pack's UI and code faces. Each pack sheet
+      // (public/fonts/<pack>.css) sets these on html[data-font]; global.css
+      // keeps system fallbacks on :root.
       fontFamily: {
-        sans: [
-          "Inter Variable",
-          "Inter",
-          "system-ui",
-          "-apple-system",
-          "Segoe UI",
-          "sans-serif",
-        ],
-        mono: [
-          "JetBrains Mono Variable",
-          "JetBrains Mono",
-          "ui-monospace",
-          "SFMono-Regular",
-          "Menlo",
-          "Monaco",
-          "Consolas",
-          "monospace",
-        ],
+        sans: ["var(--font-ui)"],
+        mono: ["var(--font-mono)"],
       },
       maxWidth: {
         prose: "68ch",

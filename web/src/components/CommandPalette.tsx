@@ -247,7 +247,7 @@ function iconFor(item: PaletteItem): string {
     default: {
       const id = actionIdOf(item);
       if (id === "theme") {
-        return document.documentElement.getAttribute("data-theme") === "light"
+        return document.documentElement.getAttribute("data-scheme") === "light"
           ? "moon"
           : "sun";
       }
@@ -698,7 +698,7 @@ export function mountPalette(host: HTMLElement): PaletteController {
 
 const PALETTE_CSS = `
 .pal {
-  --pal-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --pal-mono: var(--font-mono);
   position: fixed;
   inset: 0;
   width: 100%;
@@ -714,7 +714,7 @@ const PALETTE_CSS = `
 }
 .pal[open] { display: flex; justify-content: center; align-items: flex-start; }
 .pal::backdrop { background: rgb(0 0 0 / 0.55); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
-[data-theme="light"] .pal::backdrop { background: rgb(15 18 25 / 0.32); }
+[data-scheme="light"] .pal::backdrop { background: rgb(15 18 25 / 0.32); }
 .pal-panel {
   position: relative;
   display: flex;

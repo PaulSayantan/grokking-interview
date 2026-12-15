@@ -15,6 +15,10 @@
  * back to defaults instead of wedging a tool.
  *
  *   ip:prefs:v1       { v: 1, textSize: "s"|"m"|"l", zen, routeCollapsed }
+ *                     `textSize` is LEGACY: the text size lives in the reader
+ *                     store (`ip:reader:v1`, reader.ts), which migrates it once.
+ *                     It is still read and coerced here (old values and old
+ *                     tabs keep working) but the site no longer writes it.
  *   ip:confidence:v1  { v: 1, t: { "<domain>/<slug>": { ts, d: { [sectionId]: "ready"|"shaky"|"review" } } } }
  *   ip:saved:v1       { v: 1, t: { "<domain>/<slug>": { ts, d: [sectionId, …] } } }
  *   ip:notes:v1       { v: 1, t: { "<domain>/<slug>": { ts, d: "<text>" } } }

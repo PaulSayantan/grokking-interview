@@ -26,8 +26,9 @@
  *    `document.querySelector("[data-pool]")`.
  *  - Heading ids and anchors (MCQ targets, §6), `readingMinutes`, the question count
  *    and practice links, the prev/next topic pager and its single `st-route-next`.
- *  - The desktop reading rhythm (leading 1.68, the 1.35em block gap) and the right-only
- *    bleed, now capped by the article column instead of a pinned TOC.
+ *  - The desktop reading rhythm (leading 1.68, the 1.35em block gap, now following the
+ *    reader's pack, Line spacing and compact) and the right-only bleed, now capped by
+ *    the article column instead of a pinned TOC.
  *
  * HONESTY (spec §5, the status vocabulary). A route row says `Interview ready`, `Shaky`
  * or `Needs review` only from `ip:confidence:v1` (the reader's own rating), `Read` only
@@ -633,7 +634,7 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
       <pre class="mermaid" data-mermaid>DEFINITION</pre>. We lazy-import mermaid
       ONLY on pages that actually contain a diagram (keeps the ~500KB library off
       every other page), initialize with startOnLoad:false, and pick the theme
-      from the site's [data-theme] so diagrams match the light/dark toggle. A
+      from the site's [data-scheme] so diagrams match the light/dark scheme. A
       MutationObserver re-renders when the theme flips. Re-runs on
       astro:page-load for ClientRouter navigations. Degrades gracefully: if the
       import fails or JS is off, the raw definition stays visible as <pre> text. */}
@@ -641,11 +642,25 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
     (function () {
       let mermaidMod: any = null;
       let rendering = false;
+      // The mermaid theme the rendered diagrams use. data-theme now also moves
+      // between same-scheme themes (dark <-> midnight, light <-> sepia), which
+      // must not re-render anything.
+      let renderedTheme: string | null = null;
 
       function theme() {
-        return document.documentElement.getAttribute("data-theme") === "light"
+        return document.documentElement.getAttribute("data-scheme") === "light"
           ? "default"
           : "dark";
+      }
+
+      // The reader pack's MONO stack (C2 `--font-mono`, from the pack sheet on
+      // html[data-font]). Mermaid needs a concrete family string, so it is read
+      // at render time; the fallback is global.css's own :root stack.
+      function monoStack() {
+        const v = getComputedStyle(document.documentElement)
+          .getPropertyValue("--font-mono")
+          .trim();
+        return v || "ui-monospace, SFMono-Regular, Menlo, monospace";
       }
 
       async function renderMermaid() {
@@ -660,24 +675,25 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
           }
           // Mermaid sizes node boxes by measuring label text at render time, so
           // the webfont must be loaded BEFORE rendering or boxes are sized to
-          // the fallback font's metrics and labels clip once Inter swaps in.
+          // the fallback font's metrics and labels clip once the pack's face
+          // swaps in.
           if (document.fonts && document.fonts.ready) {
             try {
               await document.fonts.ready;
             } catch (e) {}
           }
+          renderedTheme = theme();
           mermaidMod.initialize({
             startOnLoad: false,
-            theme: theme(),
+            theme: renderedTheme,
             securityLevel: "strict",
-            // Pin the site MONO stack (same as tailwind fontFamily.mono / code
-            // blocks) — diagrams read as technical artifacts alongside code.
-            // Mermaid measures each label's width to size its node boxes; the
-            // matching CSS rule below forces the SVG to paint in this SAME
-            // family so measured width == painted width (a mismatch clips/
-            // overflows labels).
-            fontFamily:
-              '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+            // The reader pack's MONO stack (same as tailwind fontFamily.mono /
+            // code blocks) — diagrams read as technical artifacts alongside
+            // code. Mermaid measures each label's width to size its node boxes;
+            // the matching CSS rule below forces the SVG to paint in this SAME
+            // `--font-mono` so measured width == painted width (a mismatch
+            // clips/overflows labels).
+            fontFamily: monoStack(),
             // 14px (down from Mermaid's 16px default) matches the site's
             // code-block scale. Set here — not via CSS — so Mermaid MEASURES
             // labels at 14px too; smaller text also means tighter node boxes,
@@ -716,11 +732,12 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
         }
       }
 
-      // Re-render on theme toggle (data-theme mutates on <html>).
+      // Re-render on a theme change (data-theme / data-scheme mutate on <html>).
       let themeObserver: MutationObserver | null = null;
       function watchTheme() {
         if (themeObserver) return;
         themeObserver = new MutationObserver(function () {
+          if (theme() === renderedTheme) return;
           document.querySelectorAll("pre.mermaid[data-mermaid-done]").forEach(
             function (pre) {
               const def = pre.getAttribute("data-mermaid-src");
@@ -734,7 +751,7 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
         });
         themeObserver.observe(document.documentElement, {
           attributes: true,
-          attributeFilter: ["data-theme"],
+          attributeFilter: ["data-theme", "data-scheme"],
         });
       }
 
@@ -1106,7 +1123,7 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
   /* ==================================================================== */
 
   .study-page {
-    --sp-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sp-mono: var(--font-mono);
     position: relative;
   }
   .study-page .sp-sprite {
@@ -1313,15 +1330,19 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
   }
 
   /* ---- the reading rhythm and the bleed -------------------------------- */
-  /* Desktop leading and block gap, unchanged from the shipped read. `:where()`
-     keeps the gap at global.css's own `.prose > * + *` weight, so an H2 keeps its
-     larger 2.75em section opening instead of being pulled down to 1.35em. */
+  /* Desktop leading and block gap, following the reader. The leading is the
+     pack's own plus the Line spacing offset, 0.02 under global.css's `.prose`
+     (the shipped 1.68 against Inter's 1.7, which the :root fallbacks still
+     give); the gap scales by `--gap-k` (compact) like every global.css gap.
+     `:where()` keeps the gap at global.css's own `.prose > * + *` weight, so an
+     H2 keeps its larger 2.75em section opening instead of being pulled down to
+     1.35em. */
   @media (min-width: 1024px) {
     .study-page .study-prose {
-      line-height: 1.68;
+      line-height: calc(var(--pack-lh) + var(--lh-offset) - 0.02);
     }
     :where(.study-page) .study-prose > * + * {
-      margin-top: 1.35em;
+      margin-top: calc(1.35em * var(--gap-k));
     }
     /* THE RIGHT-ONLY BLEED, CAPPED BY THE COLUMN. global.css bleeds a bare
        pre/table `--prose-bleed` (4rem) to the right of the measure, with
@@ -1628,7 +1649,7 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
     -webkit-backdrop-filter: blur(2px);
     backdrop-filter: blur(2px);
   }
-  [data-theme="light"] .study-page .sp-sheet::backdrop {
+  [data-scheme="light"] .study-page .sp-sheet::backdrop {
     background: rgb(15 18 25 / 0.32);
   }
   .study-page .sp-sheet--route {
@@ -1722,8 +1743,7 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
   .study-page .study-prose pre.mermaid svg span,
   .study-page .study-prose pre.mermaid svg div,
   .study-page .study-prose pre.mermaid svg foreignObject * {
-    font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace,
-      SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+    font-family: var(--font-mono) !important;
     line-height: normal !important;
     letter-spacing: normal !important;
     word-spacing: normal !important;
@@ -1738,7 +1758,7 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
   /* Build-time KaTeX math (plugins/remark-katex.mjs). A wide display formula
      scrolls inside its own box instead of widening the reading column. */
   .study-page .study-prose .math-display {
-    margin: 1.35em 0;
+    margin: calc(1.35em * var(--gap-k)) 0;
     overflow-x: auto;
     overflow-y: hidden;
   }

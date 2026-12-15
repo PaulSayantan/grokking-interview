@@ -1,12 +1,13 @@
 /**
- * WCAG AA for the Command token set (spec §2.1), in BOTH themes.
+ * WCAG AA for the Command token set (spec §2.1), in ALL FOUR themes and every accent.
  *
  * `theme-css.test.ts` guards the label that sits ON the dark-theme fills. This file
  * guards the other direction: every token that is used as TEXT, read against every
- * ground a page paints. The values are parsed out of the two theme blocks in
- * `global.css` (`:root, [data-theme="dark"] { … }` and `[data-theme="light"] { … }`),
- * so a re-skin that picks a pretty grey which fails 4.5:1 fails here, not in a
- * browser where it looks "almost fine".
+ * ground a page paints. The values are parsed out of the theme blocks in `global.css`
+ * (`:root, [data-theme="dark"]`, `[data-theme="light"]`, `[data-theme="sepia"]`,
+ * `[data-theme="midnight"]`) and the accent blocks layered on them (reader settings
+ * plan, Task A2), so a re-skin that picks a pretty grey which fails 4.5:1 fails here,
+ * not in a browser where it looks "almost fine".
  *
  * rgba tokens (the dark hairlines, the sheen, the glass) are skipped: they are never
  * text, and their contrast depends on what they are composited over.
@@ -39,7 +40,7 @@ function hex(h: string): number[] {
   return [0, 2, 4].map((i) => parseInt(s.slice(i, i + 2), 16));
 }
 
-// --- the two theme blocks ---------------------------------------------------
+// --- the four theme blocks --------------------------------------------------
 
 /** Body of the block opened by `selector` at the start of a line. */
 function blockBody(selector: string): string {
@@ -60,10 +61,14 @@ function tokens(body: string): Map<string, string> {
 
 const dark = tokens(blockBody(':root,\n[data-theme="dark"]'));
 const light = tokens(blockBody('[data-theme="light"]'));
-const THEMES = { dark, light } as const;
+const sepia = tokens(blockBody('[data-theme="sepia"]'));
+const midnight = tokens(blockBody('[data-theme="midnight"]'));
+const THEMES = { dark, light, sepia, midnight } as const;
+type Theme = keyof typeof THEMES;
+const THEME_NAMES = Object.keys(THEMES) as Theme[];
 
 /** A token's 6-digit hex in one theme. Fails loudly if it is missing or not a hex. */
-function color(theme: keyof typeof THEMES, name: string): string {
+function color(theme: Theme, name: string): string {
   const v = THEMES[theme].get(name);
   expect(v, `${name} is not declared in the ${theme} block`).toBeDefined();
   expect(v, `${name} in ${theme} must be a 6-digit hex to be checked`).toMatch(
@@ -75,10 +80,10 @@ function color(theme: keyof typeof THEMES, name: string): string {
 // --- the assertions ---------------------------------------------------------
 
 const TEXT = ["--color-text", "--color-text-muted", "--color-primary"] as const;
-const GROUNDS = ["--color-bg", "--color-surface", "--color-surface-2"] as const;
+const GROUNDS = ["--color-bg", "--color-bg-2", "--color-surface", "--color-surface-2"] as const;
 
 describe("text tokens clear WCAG AA (4.5:1) on every ground", () => {
-  for (const theme of ["dark", "light"] as const) {
+  for (const theme of THEME_NAMES) {
     for (const fg of TEXT) {
       for (const bg of GROUNDS) {
         it(`${theme}: ${fg} on ${bg}`, () => {
@@ -104,7 +109,7 @@ describe("text tokens clear WCAG AA (4.5:1) on every ground", () => {
 describe("--grad-primary is a fill its label can sit on", () => {
   // Spec §2.1: filled buttons use --grad-primary with --color-on-grad text.
   // A gradient is only as legible as its worst stop, so check each one.
-  for (const theme of ["dark", "light"] as const) {
+  for (const theme of THEME_NAMES) {
     it(`${theme}: --color-on-grad clears 4.5:1 on both gradient stops`, () => {
       const grad = THEMES[theme].get("--grad-primary");
       expect(grad, `--grad-primary missing in ${theme}`).toMatch(/^linear-gradient\(/);
@@ -119,10 +124,10 @@ describe("--grad-primary is a fill its label can sit on", () => {
   }
 });
 
-describe("--color-primary-contrast labels the SOLID fills in both themes", () => {
+describe("--color-primary-contrast labels the SOLID fills in every theme", () => {
   // Dark fills are bright (near-black label); light fills are deep (white label).
   // A single near-black value failed AA on all three light fills (2.99–3.85).
-  for (const theme of ["dark", "light"] as const) {
+  for (const theme of THEME_NAMES) {
     for (const fill of ["--color-primary", "--color-primary-hover", "--color-correct", "--color-incorrect"]) {
       it(`${theme}: label on ${fill} clears 4.5:1`, () => {
         const ratio = contrast(hex(color(theme, "--color-primary-contrast")), hex(color(theme, fill)));
@@ -132,8 +137,8 @@ describe("--color-primary-contrast labels the SOLID fills in both themes", () =>
   }
 });
 
-describe("both themes declare the same colour tokens", () => {
-  it("every themed colour token in the dark block is overridden in light", () => {
+describe("every theme declares the same colour tokens", () => {
+  it("every themed colour token in the dark block is overridden in light, sepia and midnight", () => {
     // Layout, spacing, type, radius and motion tokens live on :root only and are
     // inherited; colour tokens must exist in both, or light silently shows dark.
     const themed = [
@@ -166,7 +171,9 @@ describe("both themes declare the same colour tokens", () => {
     ];
     for (const name of themed) {
       expect(dark.has(name), `${name} missing from the dark block`).toBe(true);
-      expect(light.has(name), `${name} missing from the light block`).toBe(true);
+      for (const theme of ["light", "sepia", "midnight"] as const) {
+        expect(THEMES[theme].has(name), `${name} missing from the ${theme} block`).toBe(true);
+      }
     }
   });
 
@@ -175,7 +182,77 @@ describe("both themes declare the same colour tokens", () => {
     expect(dark.get("--route-w")).toBe("18rem");
     expect(dark.get("--outline-w")).toBe("15.75rem");
     for (const name of ["--rail-w", "--route-w", "--outline-w"]) {
-      expect(light.has(name), `${name} should be inherited, not redeclared`).toBe(false);
+      for (const theme of ["light", "sepia", "midnight"] as const) {
+        expect(THEMES[theme].has(name), `${name} should be inherited, not redeclared in ${theme}`).toBe(false);
+      }
     }
   });
+});
+
+// --- the theme × accent matrix (reader settings, Task A2) ---------------------
+
+/**
+ * The tokens that win for one theme + accent, in cascade order: the theme block,
+ * then the scheme's accent row (`[data-scheme][data-accent]`, (0,2,0), beats every
+ * theme block), then — for sepia only — its own darker row, which comes later in the
+ * sheet at the same weight. Orange is the theme block itself (no accent row).
+ */
+const ACCENTS = ["orange", "blue", "green", "violet", "rose", "mono"] as const;
+const SCHEME: Record<Theme, "dark" | "light"> = {
+  dark: "dark",
+  midnight: "dark",
+  light: "light",
+  sepia: "light",
+};
+function effective(theme: Theme, accent: (typeof ACCENTS)[number]): Map<string, string> {
+  const out = new Map(THEMES[theme]);
+  if (accent === "orange") return out;
+  const layers = [`[data-scheme="${SCHEME[theme]}"][data-accent="${accent}"]`];
+  if (theme === "sepia") layers.push(`[data-theme="sepia"][data-accent="${accent}"]`);
+  for (const sel of layers) for (const [k, v] of tokens(blockBody(sel))) out.set(k, v);
+  return out;
+}
+function hexOf(set: Map<string, string>, name: string, where: string): string {
+  const v = set.get(name);
+  expect(v, `${name} in ${where} must be a 6-digit hex to be checked`).toMatch(/^#[0-9a-fA-F]{6}$/);
+  return v!;
+}
+
+describe("theme × accent matrix clears WCAG AA (4.5:1)", () => {
+  for (const theme of THEME_NAMES) {
+    for (const accent of ACCENTS) {
+      const where = `${theme} + ${accent}`;
+      it(`${where}: primary and accent text on all four grounds`, () => {
+        const set = effective(theme, accent);
+        for (const fg of ["--color-primary", "--color-accent"]) {
+          for (const bg of GROUNDS) {
+            const a = hexOf(set, fg, where);
+            const b = hexOf(set, bg, where);
+            const ratio = contrast(hex(a), hex(b));
+            expect(ratio, `${where}: ${fg} ${a} on ${bg} ${b} is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      });
+
+      it(`${where}: --color-primary-contrast on --color-primary`, () => {
+        const set = effective(theme, accent);
+        const ratio = contrast(
+          hex(hexOf(set, "--color-primary-contrast", where)),
+          hex(hexOf(set, "--color-primary", where)),
+        );
+        expect(ratio, `${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      });
+
+      it(`${where}: --color-on-grad on both --grad-primary stops`, () => {
+        const set = effective(theme, accent);
+        const stops = set.get("--grad-primary")?.match(/#[0-9a-fA-F]{6}/g) ?? [];
+        expect(stops.length, "the gradient must name its stops as 6-digit hex").toBe(2);
+        const label = hexOf(set, "--color-on-grad", where);
+        for (const stop of stops) {
+          const ratio = contrast(hex(label), hex(stop));
+          expect(ratio, `${where}: label on ${stop} is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+        }
+      });
+    }
+  }
 });

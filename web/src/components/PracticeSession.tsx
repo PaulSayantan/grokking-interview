@@ -291,7 +291,7 @@ const DIFFICULTY_TIERS: { key: Difficulty; label: string }[] = [
  */
 const PS_CSS = `
 .ps {
-  --ps-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ps-mono: var(--font-mono);
   --ps-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   position: relative;
   max-width: 46rem;
@@ -469,7 +469,7 @@ const PS_CSS = `
   font-family: var(--ps-mono); font-weight: 500; line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-[data-theme="light"] .ps-key, [data-theme="light"] .ps-kc { background: var(--color-surface); }
+[data-scheme="light"] .ps-key, [data-scheme="light"] .ps-kc { background: var(--color-surface); }
 .ps-key {
   min-width: 26px; height: 26px; padding: 0 5px; border-radius: 6px; font-size: 12px;
   transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease;

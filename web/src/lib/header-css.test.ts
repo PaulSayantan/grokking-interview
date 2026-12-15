@@ -93,9 +93,16 @@ const rules = (css: string) =>
 const pages = { catalog: styles(catalog), index: styles(index) } as const;
 
 describe("the header's height is declared once, in BaseLayout", () => {
-  it("publishes --hdr-h, and only one value for it", () => {
+  it("publishes --hdr-h once, plus the reader's compact-density override beside it", () => {
+    // RE-BASELINED for the reader settings (plan Task A3, spec §5 "Compact"): the
+    // header is 56px, or 50px under `html[data-density="compact"]`. Both values
+    // live in BaseLayout, one rule apart, and every consumer still reads the
+    // property, so the drift this file guards (a hand-kept copy) stays impossible.
+    // Was: `toEqual(["3.5rem"])`.
     const decls = [...baseLayout.matchAll(/--hdr-h:\s*([^;]+);/g)].map((m) => m[1].trim());
-    expect(decls, "--hdr-h must be declared exactly once").toEqual(["3.5rem"]);
+    expect(decls, "--hdr-h: the base value, then the compact override").toEqual(["3.5rem", "3.125rem"]);
+    const css = strip(baseLayout);
+    expect(css).toMatch(/:root \{ --hdr-h: 3\.5rem; \}\s*\[data-density="compact"\] \{ --hdr-h: 3\.125rem; \}/);
   });
 
   it("caps the brand row so a wrapped wordmark cannot make the header taller", () => {

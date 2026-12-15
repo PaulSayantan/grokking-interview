@@ -83,7 +83,7 @@ const onPracticePage = () => location.pathname.startsWith("/practice/");
 
 /** (Re-)register the built-ins. Re-run before every open so hints match the page. */
 function registerBuiltins(): void {
-  const dark = document.documentElement.getAttribute("data-theme") !== "light";
+  const dark = document.documentElement.getAttribute("data-scheme") !== "light";
   registerAction({
     id: "theme",
     title: "Toggle theme",

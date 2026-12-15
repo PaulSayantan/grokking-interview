@@ -14,7 +14,8 @@
  * applies is re-asserted, in the same seven groups:
  *
  *  1. THE READING CONTRACT. The measure is global.css's measured 66ch; the desktop
- *     leading and block gap are 1.68 / 1.35em; the right-only bleed stays, capped
+ *     leading and block gap follow the reader (1.68 / 1.35em at the :root
+ *     fallbacks, x the pack, Line spacing and compact); the right-only bleed stays, capped
  *     by the article column (it used to be capped by the pinned TOC).
  *  2. HONESTY (spec §5). The five status words and no others; nothing claimed
  *     before a store is read; the count column behind /topic's gate; and no import
@@ -118,7 +119,11 @@ describe("the reading contract survives the Command rebuild", () => {
       expect(css).not.toMatch(/--measure-wide\s*:/);
       expect(css).not.toMatch(/(^|[;{\s])--prose-body\s*:/);
     }
-    expect(globalCss).toMatch(/--measure:\s*66ch/);
+    // Re-baselined (reader settings plan, Task A2): global.css's measure is now
+    // `--reader-cpl` characters of the pack's body face (was the measured 66ch).
+    expect(globalCss).toMatch(
+      /--measure:\s*calc\(var\(--reader-cpl\) \* var\(--pack-cw\) \* var\(--prose-body\)\)/,
+    );
     expect(globalCss).toMatch(/--measure-wide:\s*80ch/);
     const doc = ruleFor(pageCss, ".study-page .sp-doc");
     expect(doc, "the article column rule is gone").toBeTruthy();
@@ -127,16 +132,24 @@ describe("the reading contract survives the Command rebuild", () => {
     expect(doc!.body).toMatch(/font-size:\s*var\(--prose-body/);
   });
 
-  it("keeps the desktop leading and block gap at 1.68 / 1.35em", () => {
+  it("keeps the desktop leading and block gap at the reader's 1.68 / 1.35em", () => {
     // Re-baselined selector (Task 1.3): `.atl.study-page …` -> `.study-page …`.
     // The gap is `:where()`-wrapped so an H2 keeps global.css's 2.75em opening
     // (the atlas rule's (0,3,0) weight pulled every H2 down to 1.35em).
+    //
+    // Re-baselined values (reader settings plan, Phase 1 follow-ups): the fixed
+    // 1.68 / 1.35em overrode the pack's leading, the Line spacing offset and
+    // compact density. The leading keeps its -0.02 relationship to the prose's
+    // own `calc(var(--pack-lh) + var(--lh-offset))` (1.7 -> 1.68 at the :root
+    // fallbacks), and the gap scales by `--gap-k` like every global.css gap.
     const leading = ruleFor(pageCss, ".study-page .study-prose");
     expect(leading, "the desktop leading rule is gone").toBeTruthy();
-    expect(leading!.body).toMatch(/line-height:\s*1\.68/);
+    expect(leading!.body).toMatch(
+      /line-height:\s*calc\(var\(--pack-lh\) \+ var\(--lh-offset\) - 0\.02\)/,
+    );
     const gap = ruleFor(pageCss, ":where(.study-page) .study-prose > * + *");
     expect(gap, "the desktop block-gap rule is gone").toBeTruthy();
-    expect(gap!.body).toMatch(/margin-top:\s*1\.35em/);
+    expect(gap!.body).toMatch(/margin-top:\s*calc\(1\.35em \* var\(--gap-k\)\)/);
   });
 
   it("caps the right-only bleed at the article column, not at a pinned TOC", () => {
