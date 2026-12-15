@@ -1,392 +1,1570 @@
 ---
 /**
- * /progress — the learner's personal mastery dashboard.
+ * /progress — THE LEARNER'S DASHBOARD, on Direction C "Command" (CONTRACT.md §15.15).
  *
- * Static-first: the page renders a cell for every authored subtopic (grouped by
- * domain, in learning-sequence order via `position`). A client script then
- * colors each cell by mastery level from localStorage (computeMastery) and fills
- * in the headline stats + per-domain progress bars. With no history / no JS the
- * page still reads sensibly — every topic shows as "not started" and links to
- * its hub, so it degrades to a plain catalog map.
+ * One centred column in the app shell (`layout="app"`, the rail on Progress):
  *
- * All progress data is localStorage-only (see @lib/progress); nothing is fetched.
+ *  1. HERO — what this page reads (this browser's storage, nothing else) and the
+ *     catalog's size as chips.
+ *  2. STAT TILES — streak, answered, accuracy, due, mastered topics.
+ *  3. EMPTY STATE — shown only once the answer store is read and holds nothing.
+ *  4. REVIEW QUEUE — the existing due-for-review CTAs (`/practice/<d>?due=1`) and the
+ *     review-missed CTAs (`/practice/<d>?review=1`), per domain, most first.
+ *  5. STUDY AIDS — self-ratings, saved sections and notes from `@lib/stores`, one row
+ *     per topic, linking to the topic.
+ *  6. MASTERY — one panel per domain: a cell per topic (`computeMastery()`), each a
+ *     link to `/topic/<d>/<s>`, with the /domain glyph vocabulary.
+ *  7. RESET — `resetProgress` / `resetActivity`, each behind its confirmation.
+ *
+ * HONESTY (§13.2, §15.5: never display state the app cannot compute). Everything the
+ * page says about the reader is hydrated client-side from the stores. Before they are
+ * read (with JS off, forever) every figure is an em dash, every cell is
+ * `data-level="unknown"` (a number, no glyph, an empty screen-reader label), the
+ * empty state and the review queue ship `hidden`, and the lists are empty. After the
+ * read, a real zero the app knows (0 answered) shows as 0; a figure with no basis
+ * (accuracy over nothing, a streak never started) stays an em dash. A topic with no
+ * answers says `No record`, never "not started": the store is per browser.
+ *
+ * ISOLATION. Self-ratings, saved sections and notes are the learner's opinion, not
+ * retrieval (`stores.ts` header). This page only READS them, and nothing it reads from
+ * `@lib/stores` reaches `computeMastery()`, the SRS schedule or the streak.
+ *
+ * NO KEYS. Every route is an ordinary link and every control a button; the page binds
+ * no `keydown` (§15.4).
  */
 import BaseLayout from "@/layouts/BaseLayout.astro";
-import { getAuthoredDomains } from "@lib/catalog";
+import { getAuthoredDomains, getDomainSequence } from "@lib/catalog";
+import { MASTERY_MIN_SEEN } from "@lib/progress";
 
-const domains = getAuthoredDomains();
+const pad = (n: number) => String(n).padStart(2, "0");
+const plural = (n: number, one: string, many = `${one}s`) =>
+  `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-// Per-domain accent (mirrors DomainCard) so each domain's section reads distinct.
-const domainAccent: Record<string, string> = {
-  "system-design": "var(--accent-blue)",
-  "spring-boot": "var(--accent-green)",
-  "spring-core": "var(--accent-rose)",
-  "java-jvm": "var(--accent-teal)",
-};
+/**
+ * Every authored domain, its catalog groups in order, and each group's topics in the
+ * domain's flattened learning order. Numbers come from `getDomainSequence()`, never
+ * from `subtopic.position` (1-based within its group), so they match /domain, /topic
+ * and /study.
+ */
+const authored = getAuthoredDomains();
+const domains = authored.map((d) => {
+  const sequence = getDomainSequence(d.slug);
+  const indexOf = new Map(sequence.map((e, i) => [e.subtopic.slug, i + 1]));
+  const groups = d.groups.map((g) => ({
+    key: g.key,
+    label: g.label || "All topics",
+    cells: sequence
+      .filter((e) => e.group.key === g.key)
+      .map((e) => ({
+        slug: e.subtopic.slug,
+        title: e.subtopic.title,
+        n: pad(indexOf.get(e.subtopic.slug) ?? 0),
+      })),
+  }));
+  return {
+    slug: d.slug,
+    title: d.title,
+    total: sequence.length,
+    grouped: groups.length > 1,
+    groups,
+  };
+});
+const totalTopics = domains.reduce((n, d) => n + d.total, 0);
+const totalQuestions = authored.reduce((n, d) => n + d.questionCount, 0);
 
-const totalSubtopics = domains.reduce((n, d) => n + d.subtopicCount, 0);
+/** The stat tiles. Every value ships as an em dash; the caption says what it measures. */
+const TILES = [
+  { id: "streak", label: "Streak", icon: "si-flame", of: "", caption: "Days in a row with practice" },
+  { id: "answered", label: "Answered", icon: "si-target", of: "", caption: "Questions, latest attempt each" },
+  { id: "accuracy", label: "Accuracy", icon: "si-trend", of: "", caption: "Latest attempt per question" },
+  { id: "due", label: "Due", icon: "si-timer", of: "", caption: "Spaced-repetition reviews" },
+  {
+    id: "mastered",
+    label: "Mastered topics",
+    icon: "si-chart",
+    of: `/${totalTopics}`,
+    caption: `≥80% over ${MASTERY_MIN_SEEN}+ seen`,
+  },
+] as const;
+
+/** The mastery legend, in words: the glyph shape AND its name, never colour alone. */
+const LEGEND = [
+  ["mastered", "Mastered", `≥80%, ${MASTERY_MIN_SEEN}+ seen`],
+  ["familiar", "Familiar", "50–79%"],
+  ["attempted", "Attempted", "<50%"],
+  ["none", "No record", ""],
+] as const;
+
+/** Spec §5's self-rating words (user-set, `ip:confidence:v1`). */
+const RATING_WORDS = [
+  ["ready", "Interview ready"],
+  ["shaky", "Shaky"],
+  ["review", "Needs review"],
+] as const;
+
+/** The three study-aid panels. Rows and counts are hydrated; the hints ship hidden. */
+const AIDS = [
+  {
+    id: "rate",
+    title: "Self-ratings",
+    sub: "Sections you rated after a quick check. Each row opens the topic, which shows every mark.",
+    empty: "No section rated yet. Rate one at the foot of a quick check on a study page.",
+  },
+  {
+    id: "saved",
+    title: "Saved sections",
+    sub: "Sections you starred. Each row opens the study page, where the route's Saved tab lists them.",
+    empty: "Nothing saved yet. Star a section in a study page's route panel.",
+  },
+  {
+    id: "notes",
+    title: "Notes",
+    sub: "Your notes per topic. Each row opens the study page's Notes tab.",
+    empty: "No notes yet. Write one in a study page's Notes tab.",
+  },
+] as const;
 ---
 
 <BaseLayout
-  title="Your Progress"
-  description="Track your mastery across every interview-prep topic — practice to fill in the grid."
+  title="Your progress"
+  description="Your streak, accuracy, review queue, study aids and a mastery grid for every topic, read from this browser's storage."
   activeNav="progress"
+  layout="app"
+  crumbs={[{ label: "Progress" }]}
 >
-  <header class="mb-8">
-    <p class="anim-fade-up text-xs font-semibold uppercase tracking-widest" style="color: var(--color-accent);">
-      Your dashboard
-    </p>
-    <h1 class="anim-fade-up anim-stagger-1 mt-2 text-step-4 font-bold tracking-tight">
-      <span class="text-gradient">Progress</span>
-    </h1>
-    <p class="anim-fade-up anim-stagger-2 mt-2 text-step-1" style="color: var(--color-text-muted);">
-      Practice a topic to fill in its cell. Mastery is your accuracy on the
-      questions you've seen.
-    </p>
-  </header>
+  {/*
+    The OUTERMOST wrapper carries the script's hooks (BaseLayout owns <main>). The
+    cells' and panels' build-time `data-*` attributes are the script's only source of
+    catalog facts; nothing is read back from rendered text.
+  */}
+  <div class="progress-page" data-pg-root>
+    {/* The page's glyphs: four mastery levels, three self-ratings, the CTA mark. */}
+    <svg class="pg-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+      <symbol id="pg-g-mastered" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6.5" fill="currentColor" stroke="none"></circle>
+        <path d="m5.2 8.2 1.9 1.9 3.7-3.9" style="stroke: var(--color-surface)" stroke-width="1.8"></path>
+      </symbol>
+      <symbol id="pg-g-familiar" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"></circle>
+        <path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" stroke="none"></path>
+      </symbol>
+      <symbol id="pg-g-attempted" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"></circle>
+        <path d="M8 2a6 6 0 0 1 6 6H8z" fill="currentColor" stroke="none"></path>
+      </symbol>
+      <symbol id="pg-g-none" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6" stroke-dasharray="2.4 2.2"></circle>
+      </symbol>
+      <symbol id="pg-g-ready" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6.5" fill="currentColor" stroke="none"></circle>
+        <path d="m5.2 8.2 1.9 1.9 3.7-3.9" style="stroke: var(--color-surface)" stroke-width="1.8"></path>
+      </symbol>
+      <symbol id="pg-g-shaky" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"></circle>
+        <circle cx="8" cy="8" r="2.3" fill="currentColor" stroke="none"></circle>
+      </symbol>
+      <symbol id="pg-g-review" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"></circle>
+        <path d="M8 4.9v3.7M8 10.9v.2" stroke-width="1.8"></path>
+      </symbol>
+      <symbol id="pg-i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z"></path></symbol>
+    </svg>
 
-  {/* Headline stats — filled by the hydration script. */}
-  <section aria-label="Overall progress" class="mb-8">
-    <dl class="card grid grid-cols-2 overflow-hidden sm:grid-cols-4">
-      {
-        [
-          { id: "stat-mastered", label: "Mastered" },
-          { id: "stat-familiar", label: "Familiar" },
-          { id: "stat-attempted", label: "Attempted" },
-          { id: "stat-remaining", label: "Not started" },
-        ].map((s, i) => (
-          <div class="px-4 py-5 text-center" style={i > 0 ? "border-left: 1px solid var(--color-border);" : undefined}>
-            <dd id={s.id} class="text-step-3 font-bold tabular-nums" style="color: var(--color-text);">
-              {s.id === "stat-remaining" ? totalSubtopics : 0}
-            </dd>
-            <dt class="mt-1 text-xs font-medium uppercase tracking-wide" style="color: var(--color-text-muted);">
-              {s.label}
-            </dt>
-          </div>
-        ))
-      }
-    </dl>
-  </section>
-
-  {/* Spaced-repetition "Due for review" banner — hidden until the hydration
-      script finds due questions; then it lists per-domain review links. */}
-  <section id="due-banner" class="mb-8 hidden" aria-label="Due for review">
-    <div
-      class="card flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
-      style="border-color: color-mix(in oklab, var(--accent-amber) 45%, var(--color-border)); background: color-mix(in oklab, var(--accent-amber) 8%, var(--color-surface));"
-    >
-      <div>
-        <p class="text-step-1 font-bold" style="color: var(--color-text);">
-          <span aria-hidden="true">🔁</span> <span id="due-total">0</span> due for review
+    <div class="pg-wrap">
+      {/* ---------------------------------------------------------------- */}
+      {/* 1. HERO                                                           */}
+      {/* ---------------------------------------------------------------- */}
+      <header class="pg-hero">
+        <div class="pg-chips">
+          <span class="pg-chip pg-chip--acc">
+            <span class="pg-chip__dot" aria-hidden="true"></span>
+            This browser only
+          </span>
+          <span class="pg-chip">{plural(domains.length, "domain")}</span>
+          <span class="pg-chip">{plural(totalTopics, "topic")}</span>
+          <span class="pg-chip">{plural(totalQuestions, "question")}</span>
+        </div>
+        <h1 class="pg-title">Your progress</h1>
+        <p class="pg-lead">
+          Your answers, streak, self-ratings, saved sections and notes, read from this
+          browser's storage. Nothing is sent to a server, so another browser or device
+          keeps its own record.
         </p>
-        <p class="mt-1 text-sm" style="color: var(--color-text-muted);">
-          Spaced repetition brings questions back as their intervals elapse. Revisit them to lock in recall.
-        </p>
-      </div>
-      <div id="due-links" class="flex flex-wrap gap-2"></div>
-    </div>
-  </section>
+      </header>
 
-  {/* Legend */}
-  <div class="mb-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm" style="color: var(--color-text-muted);">
-    <span class="font-semibold">Legend:</span>
-    <span class="inline-flex items-center gap-1.5"><span class="legend-swatch" data-level="mastered"></span> Mastered ≥80%</span>
-    <span class="inline-flex items-center gap-1.5"><span class="legend-swatch" data-level="familiar"></span> Familiar 50–79%</span>
-    <span class="inline-flex items-center gap-1.5"><span class="legend-swatch" data-level="attempted"></span> Attempted &lt;50%</span>
-    <span class="inline-flex items-center gap-1.5"><span class="legend-swatch" data-level="none"></span> Not started</span>
-  </div>
-
-  {/* Per-domain mastery grids */}
-  <div class="space-y-10">
-    {
-      domains.map((d) => {
-        const accent = domainAccent[d.slug] ?? "var(--accent-blue)";
-        return (
-          <section aria-labelledby={`prog-${d.slug}`} style={`--accent: ${accent};`}>
-            <div class="mb-3 flex items-center justify-between gap-3 border-b pb-2" style="border-color: var(--color-border);">
-              <h2 id={`prog-${d.slug}`} class="flex items-center gap-2.5 text-step-1 font-bold">
-                <span class="inline-block h-4 w-1.5 rounded-full" style="background: var(--accent);" aria-hidden="true" />
-                <a href={`/domain/${d.slug}`} class="no-underline" style="color: var(--color-text);">{d.title}</a>
-              </h2>
-              <span
-                class="domain-progress-label shrink-0 text-sm font-semibold tabular-nums"
-                style="color: var(--color-text-muted);"
-                data-domain={d.slug}
-              >
-                0 / {d.subtopicCount} mastered
-              </span>
+      {/* ---------------------------------------------------------------- */}
+      {/* 2. STAT TILES                                                     */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-sec" aria-labelledby="pg-stats-h">
+        <h2 class="sr-only" id="pg-stats-h">At a glance</h2>
+        <dl class="pg-tiles">
+          {TILES.map((t) => (
+            <div class={`pg-tile pg-tile--${t.id}`}>
+              <dt class="pg-tile__l">
+                <svg class="si" aria-hidden="true"><use href={`#${t.icon}`}></use></svg>
+                {t.label}
+              </dt>
+              <dd class="pg-tile__v">
+                {/* An em dash until the store is read: "0" would be a claim about the reader. */}
+                <span data-pg-v={t.id}>—</span>{t.of && <span class="pg-tile__of">{t.of}</span>}
+              </dd>
+              <dd class="pg-tile__c" data-pg-c={t.id}>{t.caption}</dd>
             </div>
+          ))}
+        </dl>
+      </section>
 
-            {/* Thin per-domain progress bar (mastered fraction). */}
-            <div class="mb-4 h-1.5 w-full overflow-hidden rounded-full" style="background: var(--color-surface-2);" aria-hidden="true">
-              <div class="domain-progress-bar h-full rounded-full" data-domain={d.slug} style="width: 0%; background: var(--accent); transition: width var(--dur-med) var(--ease-out);"></div>
-            </div>
+      {/* ---------------------------------------------------------------- */}
+      {/* 3. EMPTY STATE — only once the store is read and holds nothing    */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-empty" id="pg-empty" aria-labelledby="pg-empty-h" hidden>
+        <div class="pg-empty__text">
+          <h2 class="pg-empty__t" id="pg-empty-h">No answers in this browser yet</h2>
+          <p class="pg-empty__s">
+            Answer a quick check on a study page, or run a practice round, and this page
+            fills in: your accuracy, a review queue, and a mastery glyph for every topic you touch.
+          </p>
+        </div>
+        <a class="pg-cta" href="/catalog">
+          <svg class="pg-cta__play" aria-hidden="true"><use href="#pg-i-play"></use></svg>
+          Open the catalog
+        </a>
+      </section>
 
-            <ul class="mastery-grid" role="list">
-              {
-                d.groups.flatMap((g) =>
-                  g.subtopics.map((s) => (
-                    <li>
-                      <a
-                        href={`/topic/${d.slug}/${s.slug}`}
-                        class="mastery-cell"
-                        data-key={`${d.slug}/${s.slug}`}
-                        data-level="none"
-                        title={`${s.position}. ${s.title} — not started`}
-                        aria-label={`${s.title}: not started`}
-                      >
-                        <span class="mastery-cell__num tabular-nums" aria-hidden="true">{s.position}</span>
-                      </a>
-                    </li>
-                  )),
-                )
-              }
-            </ul>
+      {/* ---------------------------------------------------------------- */}
+      {/* 4. REVIEW QUEUE — due (?due=1) and missed (?review=1), per domain */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-sec pg-review" id="pg-review" aria-labelledby="pg-review-h" hidden>
+        <div class="pg-sec__head">
+          <h2 class="pg-h2" id="pg-review-h">Review queue</h2>
+          <p class="pg-sec__sub">Practice rounds that draw only these questions, by domain, most first.</p>
+        </div>
+        <div class="pg-queues">
+          <section class="pg-q" id="pg-due" aria-labelledby="pg-due-h" hidden>
+            <h3 class="pg-q__t" id="pg-due-h">
+              <span class="pg-q__n" data-pg-q-n>—</span> due for review
+            </h3>
+            <p class="pg-q__s">
+              Spaced repetition brings each question back when its interval runs out.
+              Revisit them to lock in recall.
+            </p>
+            <ul class="pg-q__links" data-pg-q-links></ul>
           </section>
-        );
-      })
-    }
-  </div>
+          <section class="pg-q pg-q--missed" id="pg-missed" aria-labelledby="pg-missed-h" hidden>
+            <h3 class="pg-q__t" id="pg-missed-h">
+              <span class="pg-q__n" data-pg-q-n>—</span> missed
+            </h3>
+            <p class="pg-q__s">
+              Questions whose latest answer was wrong. A correct answer takes one off the list.
+            </p>
+            <ul class="pg-q__links" data-pg-q-links></ul>
+          </section>
+        </div>
+      </section>
 
-  {/* Reset controls — split into progress (mastery/answers) vs activity (streak). */}
-  <div class="mt-12 border-t pt-6" style="border-color: var(--color-border);">
-    <h2 class="text-step-1 font-bold" style="color: var(--color-text);">Reset</h2>
-    <div class="mt-4 flex flex-col gap-6 sm:flex-row sm:gap-10">
-      <div>
-        <button
-          type="button"
-          id="reset-progress"
-          class="reset-btn rounded-md border px-4 py-2 text-sm font-medium no-underline transition-colors"
-          style="border-color: var(--color-border); color: var(--color-text-muted);"
-        >
-          Reset progress
-        </button>
-        <p class="mt-2 max-w-xs text-xs" style="color: var(--color-text-muted);">
-          Clears your saved answers, per-topic mastery, and quiz scores. Keeps your streak. Cannot be undone.
-        </p>
-      </div>
-      <div>
-        <button
-          type="button"
-          id="reset-activity"
-          class="reset-btn rounded-md border px-4 py-2 text-sm font-medium no-underline transition-colors"
-          style="border-color: var(--color-border); color: var(--color-text-muted);"
-        >
-          Reset activity
-        </button>
-        <p class="mt-2 max-w-xs text-xs" style="color: var(--color-text-muted);">
-          Clears your practice streak and milestone celebrations. Keeps your mastery. Cannot be undone.
-        </p>
-      </div>
+      {/* ---------------------------------------------------------------- */}
+      {/* 5. STUDY AIDS — @lib/stores, read only                            */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-sec" aria-labelledby="pg-aids-h">
+        <div class="pg-sec__head">
+          <h2 class="pg-h2" id="pg-aids-h">Study aids</h2>
+          <p class="pg-sec__sub">Your own marks from the study pages, most recent first. They never change mastery.</p>
+        </div>
+        <div class="pg-aids">
+          {AIDS.map((a) => (
+            <section class="pg-aid" aria-labelledby={`pg-aid-${a.id}-h`} data-pg-aid={a.id}>
+              <div class="pg-aid__head">
+                <h3 class="pg-aid__t" id={`pg-aid-${a.id}-h`}>{a.title}</h3>
+                <span class="pg-aid__n" data-pg-aid-n>—</span>
+              </div>
+              <p class="pg-aid__sub">{a.sub}</p>
+              {a.id === "rate" && (
+                <ul class="pg-tally">
+                  {RATING_WORDS.map(([key, word]) => (
+                    <li class="pg-tally__i" data-status={key}>
+                      <svg class="pg-g" aria-hidden="true"><use href={`#pg-g-${key}`}></use></svg>
+                      {word}
+                      <span class="pg-tally__n" data-pg-tally={key}>—</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <ol class="pg-ai-list" data-pg-list></ol>
+              <details class="pg-more" data-pg-more hidden>
+                <summary class="pg-more__s" data-pg-more-s></summary>
+                <ol class="pg-ai-list" data-pg-more-list></ol>
+              </details>
+              <p class="pg-aid__empty" data-pg-aid-empty hidden>{a.empty}</p>
+            </section>
+          ))}
+        </div>
+      </section>
+
+      {/* ---------------------------------------------------------------- */}
+      {/* 6. MASTERY — one panel per domain, one cell per topic             */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-sec" aria-labelledby="pg-mastery-h">
+        <div class="pg-sec__head pg-sec__head--row">
+          <div>
+            <h2 class="pg-h2" id="pg-mastery-h">Mastery by domain</h2>
+            <p class="pg-sec__sub">Accuracy over the questions you have answered in each topic. Each cell opens its topic.</p>
+          </div>
+          <ul class="pg-legend">
+            {LEGEND.map(([level, name, rule]) => (
+              <li data-level={level}>
+                <svg class="pg-g" aria-hidden="true"><use href={`#pg-g-${level}`}></use></svg>
+                {name}
+                {rule && <span class="pg-legend__rule">{rule}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div class="pg-doms">
+          {domains.map((d) => (
+            <section
+              class:list={["pg-dom", { "pg-dom--wide": d.grouped }]}
+              aria-labelledby={`pg-dom-${d.slug}-h`}
+              data-pg-dom={d.slug}
+              data-pg-dom-title={d.title}
+            >
+              <div class="pg-dom__head">
+                <h3 class="pg-dom__t" id={`pg-dom-${d.slug}-h`}>
+                  <a href={`/domain/${d.slug}`}>{d.title}</a>
+                </h3>
+                <span class="pg-dom__m">
+                  <span data-pg-dom-mastered>—</span>{`/${d.total} mastered`}
+                </span>
+              </div>
+              {/* Mastered / familiar / attempted shares. Ships hidden: an empty track
+                  before the read would be a picture of a zero nobody computed. */}
+              <div class="pg-bar" data-pg-bar hidden aria-hidden="true">
+                <span class="pg-bar__seg" data-seg="mastered"></span>
+                <span class="pg-bar__seg" data-seg="familiar"></span>
+                <span class="pg-bar__seg" data-seg="attempted"></span>
+              </div>
+              {d.groups.map((g) => (
+                <div class="pg-grp">
+                  {d.grouped && (
+                    <p class="pg-grp__t">
+                      {g.label}
+                      <span class="pg-grp__c">{plural(g.cells.length, "topic")}</span>
+                    </p>
+                  )}
+                  {/* A cell's accessible name is its server text plus a status span the
+                      script replaces whole (`, Mastered · 92% of 12 seen`); the script also
+                      sets the hover `title`. Both are composed from these `data-*`
+                      attributes and the store, never read back from the DOM. */}
+                  <ol class="pg-cells d3-shelf">
+                    {g.cells.map((c) => (
+                      <li
+                        class="pg-cell d3-shelf__row"
+                        data-pg-cell
+                        data-key={`${d.slug}/${c.slug}`}
+                        data-title={c.title}
+                        data-n={c.n}
+                      >
+                        <a
+                          class="pg-cell__a"
+                          href={`/topic/${d.slug}/${c.slug}`}
+                          data-pg-slot
+                          data-level="unknown"
+                        >
+                          <span class="pg-cell__n" aria-hidden="true">{c.n}</span>
+                          <svg class="pg-g" aria-hidden="true"><use href="#pg-g-none" data-pg-glyph></use></svg>
+                          <span class="sr-only">{`Topic ${c.n}: ${c.title}`}</span>
+                          <span class="sr-only" data-pg-cell-label></span>
+                        </a>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </section>
+          ))}
+        </div>
+      </section>
+
+      {/* ---------------------------------------------------------------- */}
+      {/* 7. RESET — each behind its confirmation                           */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-sec pg-reset" aria-labelledby="pg-reset-h">
+        <div class="pg-sec__head">
+          <h2 class="pg-h2" id="pg-reset-h">Reset</h2>
+          <p class="pg-sec__sub">
+            Each asks before it clears anything. Self-ratings, saved sections and notes are kept.
+          </p>
+        </div>
+        <div class="pg-reset__grid">
+          <div class="pg-reset__item">
+            <button type="button" id="reset-progress" class="pg-danger">Reset progress</button>
+            <p class="pg-reset__s">
+              Clears your saved answers, per-topic mastery, and quiz scores. Keeps your streak. Cannot be undone.
+            </p>
+          </div>
+          <div class="pg-reset__item">
+            <button type="button" id="reset-activity" class="pg-danger">Reset activity</button>
+            <p class="pg-reset__s">
+              Clears your practice streak and milestone celebrations. Keeps your mastery. Cannot be undone.
+            </p>
+          </div>
+        </div>
+        <p class="pg-reset__status" role="status" aria-live="polite" data-pg-reset-status></p>
+      </section>
     </div>
   </div>
 </BaseLayout>
 
+{/*
+  `is:global`, not scoped: the hydrator builds list rows with createElement, which a
+  scoped style could not reach. Every selector names `.progress-page`, so a lingering
+  stylesheet cannot restyle another page after a ClientRouter navigation. Global tokens
+  only (CONTRACT §8, §15.2). No 3D here: the cells wear depth.css's `.d3-shelf__row`.
+*/}
 <style is:global>
-  /* Reset buttons read as destructive on hover/focus (the inline style sets the
-     resting grey; !important lets the hover state override that inline color). */
-  .reset-btn:hover,
-  .reset-btn:focus-visible {
-    color: var(--color-incorrect) !important;
-    border-color: var(--color-incorrect) !important;
-    background: color-mix(in oklab, var(--color-incorrect) 10%, transparent);
+  .progress-page {
+    --pg-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    position: relative;
+  }
+  .progress-page .pg-sprite {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+  }
+  .progress-page .pg-wrap {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 72rem;
+    min-width: 0;
+    margin-inline: auto;
+    padding: 2.5rem 1.5rem 3rem;
+  }
+  @media (max-width: 639px) {
+    .progress-page .pg-wrap {
+      padding: 1.5rem 1rem 2.5rem;
+    }
   }
 
-  /* Mastery level -> color, shared by cells and legend swatches. Uses
-     color-mix on the level hue so filled cells read as tinted, empty as faint. */
-  .mastery-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(2.5rem, 1fr));
-    gap: 0.5rem;
-    list-style: none;
-    padding: 0;
-    margin: 0;
+  /* ---- hero ----------------------------------------------------------- */
+  .progress-page .pg-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 1rem;
   }
-  .mastery-cell {
-    display: grid;
-    place-items: center;
-    aspect-ratio: 1;
-    border-radius: var(--radius-md);
+  .progress-page .pg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 8px;
     border: 1px solid var(--color-border);
+    border-radius: 6px;
     background: var(--color-surface);
     color: var(--color-text-muted);
-    text-decoration: none;
-    font-size: var(--step--1);
-    font-weight: 700;
+    font: 500 0.6875rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
-  /* Depth = mastery. Each cell sits at a Z set by its level, so a mastered
-     row of cells literally stands proud of the grid while unstarted ones sit
-     back in the surface. Static geometry — no motion needed to read it; the
-     transition only eases the change when localStorage hydrates. */
-  .mastery-cell { transform: perspective(600px) translateZ(var(--d3-level-z, -10px)); transform-style: preserve-3d; }
-  .mastery-cell[data-level="attempted"] { --d3-level-z: -2px; }
-  .mastery-cell[data-level="familiar"]  { --d3-level-z: 8px; box-shadow: var(--shadow-1); }
-  .mastery-cell[data-level="mastered"]  { --d3-level-z: 18px; box-shadow: var(--shadow-2); }
-  @media (prefers-reduced-motion: no-preference) {
-    .mastery-cell {
-      transition: transform var(--d3-dur, 500ms) var(--d3-ease, var(--ease-out)), border-color var(--dur-fast) var(--ease-out), box-shadow var(--d3-dur, 500ms) var(--d3-ease, var(--ease-out));
+  .progress-page .pg-chip--acc {
+    border-color: color-mix(in srgb, var(--color-primary) 35%, transparent);
+    background: color-mix(in srgb, var(--color-primary) 9%, var(--color-surface));
+    color: var(--color-primary);
+  }
+  .progress-page .pg-chip__dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--color-primary);
+    box-shadow: 0 0 6px var(--color-primary);
+  }
+  .progress-page .pg-title {
+    margin: 0 0 0.75rem;
+    color: var(--color-text);
+    font-size: clamp(1.75rem, 1.2rem + 1.6vw, 2.375rem);
+    font-weight: 650;
+    line-height: 1.14;
+    letter-spacing: -0.026em;
+  }
+  .progress-page .pg-lead {
+    max-width: 68ch;
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 1rem;
+    line-height: 1.6;
+  }
+
+  /* ---- sections ------------------------------------------------------- */
+  .progress-page .pg-sec {
+    min-width: 0;
+    margin-top: 2.5rem;
+  }
+  /* (0,2,0) beats the global `[hidden]` reset (0,1,0): the companion rule. */
+  .progress-page .pg-sec[hidden],
+  .progress-page .pg-empty[hidden],
+  .progress-page .pg-q[hidden],
+  .progress-page .pg-bar[hidden],
+  .progress-page .pg-more[hidden],
+  .progress-page .pg-aid__empty[hidden] {
+    display: none;
+  }
+  .progress-page .pg-sec__head {
+    display: grid;
+    gap: 0.25rem;
+    margin-bottom: 1rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--color-border);
+  }
+  .progress-page .pg-sec__head--row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 0.75rem 1.5rem;
+  }
+  .progress-page .pg-h2 {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-sec__sub {
+    max-width: 68ch;
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+
+  /* ---- stat tiles ----------------------------------------------------- */
+  .progress-page .pg-tiles {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin: 0;
+  }
+  .progress-page .pg-tile--mastered {
+    grid-column: span 2;
+  }
+  @media (min-width: 640px) {
+    .progress-page .pg-tiles {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
-    .mastery-cell:hover { transform: perspective(600px) translateZ(calc(var(--d3-level-z, -10px) + 14px)) rotateX(-6deg); }
   }
-  .mastery-cell:hover,
-  .mastery-cell:focus-visible {
-    border-color: color-mix(in oklab, var(--color-text) 40%, var(--color-border));
-    /* Brighten the numeral too, not just the border. The cell sets its own
-       `color`, so it (correctly) no longer inherits the global link-hover
-       tint — see the `:where(a):hover` note in global.css. Stating the hover
-       color here keeps a text-level affordance and, unlike the old inherited
-       orange, matches what the attempted/familiar/mastered levels already
-       use, so all four states highlight identically. */
-    color: var(--color-text);
+  @media (min-width: 1024px) {
+    .progress-page .pg-tiles {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+    .progress-page .pg-tile--mastered {
+      grid-column: auto;
+    }
   }
-
-  /* Level colors (both cells and legend swatches). */
-  .mastery-cell[data-level="attempted"],
-  .legend-swatch[data-level="attempted"] {
-    background: color-mix(in oklab, var(--accent-amber) 26%, var(--color-surface));
-    border-color: color-mix(in oklab, var(--accent-amber) 55%, var(--color-border));
-    color: var(--color-text);
-  }
-  .mastery-cell[data-level="familiar"],
-  .legend-swatch[data-level="familiar"] {
-    background: color-mix(in oklab, var(--accent-blue) 26%, var(--color-surface));
-    border-color: color-mix(in oklab, var(--accent-blue) 55%, var(--color-border));
-    color: var(--color-text);
-  }
-  .mastery-cell[data-level="mastered"],
-  .legend-swatch[data-level="mastered"] {
-    background: color-mix(in oklab, var(--accent-green) 30%, var(--color-surface));
-    border-color: color-mix(in oklab, var(--accent-green) 60%, var(--color-border));
-    color: var(--color-text);
-  }
-
-  .legend-swatch {
-    display: inline-block;
-    width: 1rem;
-    height: 1rem;
-    border-radius: var(--radius-sm);
+  .progress-page .pg-tile {
+    display: grid;
+    align-content: start;
+    gap: 8px;
+    min-width: 0;
+    padding: 14px 16px;
     border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
     background: var(--color-surface);
-    vertical-align: middle;
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-tile__l {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.6875rem/1.2 var(--pg-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .progress-page .pg-tile__l .si {
+    flex: none;
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  .progress-page .pg-tile--streak .pg-tile__l .si {
+    color: var(--color-accent);
+  }
+  .progress-page .pg-tile__v {
+    margin: 0;
+    color: var(--color-text);
+    font: 600 1.625rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    letter-spacing: -0.02em;
+  }
+  .progress-page .pg-tile__of {
+    margin-left: 2px;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font-size: 0.875rem;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .progress-page .pg-tile__c {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+  @media (max-width: 639px) {
+    .progress-page .pg-tile {
+      padding: 12px 12px;
+    }
+    .progress-page .pg-tile__v {
+      font-size: 1.375rem;
+    }
+  }
+
+  /* ---- the gradient CTA (§15.2's two-token rule) ---------------------- */
+  .progress-page .pg-cta {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    box-sizing: border-box;
+    border-radius: var(--radius-sm);
+    background:
+      linear-gradient(180deg, rgb(255 255 255 / 0.2), transparent 55%),
+      var(--grad-primary);
+    color: var(--color-on-grad);
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.2;
+    text-decoration: none;
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-primary) 40%, transparent),
+      0 8px 22px -8px color-mix(in srgb, var(--color-primary) 65%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 0.35);
+  }
+  .progress-page .pg-cta:hover {
+    color: var(--color-on-grad);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .progress-page .pg-cta {
+      transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+    }
+    .progress-page .pg-cta:hover {
+      transform: translateY(-1px);
+    }
+  }
+  .progress-page .pg-cta__play {
+    flex: none;
+    width: 0.875rem;
+    height: 0.875rem;
+    fill: currentColor;
+  }
+
+  /* ---- empty state ---------------------------------------------------- */
+  .progress-page .pg-empty {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem 1.5rem;
+    margin-top: 1rem;
+    padding: 1.25rem;
+    border: 1px dashed var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-lg);
+    background:
+      linear-gradient(180deg, var(--color-accent-soft), transparent 80%),
+      var(--color-surface);
+  }
+  .progress-page .pg-empty__text {
+    flex: 1 1 22rem;
+    min-width: 0;
+  }
+  .progress-page .pg-empty__t {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-empty__s {
+    max-width: 68ch;
+    margin: 0.25rem 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+
+  /* ---- review queue --------------------------------------------------- */
+  .progress-page .pg-queues {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: 10px;
+  }
+  .progress-page .pg-q {
+    min-width: 0;
+    padding: 1rem 1.125rem;
+    border: 1px solid color-mix(in srgb, var(--color-accent) 40%, var(--color-border));
+    border-radius: var(--radius-lg);
+    background:
+      linear-gradient(180deg, var(--color-accent-soft), transparent 75%),
+      var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-q--missed {
+    border-color: color-mix(in srgb, var(--color-incorrect) 35%, var(--color-border));
+    background:
+      linear-gradient(180deg, var(--color-incorrect-soft), transparent 75%),
+      var(--color-surface);
+  }
+  .progress-page .pg-q__t {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-q__n {
+    font-family: var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-q__s {
+    margin: 0.25rem 0 0.75rem;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  .progress-page .pg-q__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .progress-page .pg-qchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 0 6px 0 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-size: 0.8125rem;
+    font-weight: 550;
+    text-decoration: none;
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-qchip:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 50%, var(--color-border));
+    color: var(--color-text);
+  }
+  .progress-page .pg-qchip__t {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .progress-page .pg-qchip__n {
+    flex: none;
+    min-width: 1.75rem;
+    padding: 3px 6px;
+    box-sizing: border-box;
+    border-radius: 5px;
+    background: var(--color-surface-2);
+    color: var(--color-text-muted);
+    font: 600 0.75rem/1.2 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  /* ---- study aids ----------------------------------------------------- */
+  .progress-page .pg-aids {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+    gap: 10px;
+    align-items: start;
+  }
+  .progress-page .pg-aid {
+    min-width: 0;
+    padding: 1rem 1rem 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-aid__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 10px;
+  }
+  .progress-page .pg-aid__t {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 0.9375rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-aid__n {
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1.2 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-aid__sub {
+    margin: 0.375rem 0 0.75rem;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+  }
+  .progress-page .pg-aid__empty {
+    margin: 0 0 0.25rem;
+    padding: 0.75rem;
+    border: 1px dashed var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  .progress-page .pg-tally {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 0 0 0.75rem;
+    padding: 0;
+    list-style: none;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+  .progress-page .pg-tally__i {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .progress-page .pg-tally__n {
+    color: var(--color-text);
+    font: 600 0.75rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-ai-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .progress-page .pg-ai + .pg-ai {
+    box-shadow: inset 0 1px 0 var(--color-border);
+  }
+  .progress-page .pg-ai__a {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 12px;
+    min-height: 44px;
+    margin: 0 -8px;
+    padding: 8px;
+    box-sizing: border-box;
+    border-radius: 8px;
+    color: var(--color-text);
+    text-decoration: none;
+  }
+  .progress-page .pg-ai__a:hover {
+    background: var(--color-surface-2);
+    color: var(--color-text);
+  }
+  .progress-page .pg-ai__main {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .progress-page .pg-ai__t {
+    font-size: 0.8125rem;
+    font-weight: 550;
+    line-height: 1.35;
+  }
+  .progress-page .pg-ai__meta {
+    color: var(--color-text-muted);
+    font: 0.6875rem/1.3 var(--pg-mono);
+  }
+  .progress-page .pg-ai__x {
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .progress-page .pg-ai__end {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .progress-page .pg-ai__mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--color-text);
+  }
+  .progress-page .pg-more {
+    margin-top: 2px;
+  }
+  .progress-page .pg-more__s {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    color: var(--color-primary);
+    font-size: 0.8125rem;
+    font-weight: 550;
+    cursor: pointer;
+  }
+
+  /* ---- glyphs (shared by cells, legends, tallies and rows) ------------ */
+  .progress-page .pg-g {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  /* The level or rating colours the GLYPH: the shape and the words carry the state,
+     colour is the third carrier. */
+  .progress-page [data-level="mastered"] > .pg-g,
+  .progress-page [data-status="ready"] > .pg-g {
+    color: var(--color-correct);
+  }
+  .progress-page [data-level="familiar"] > .pg-g {
+    color: var(--color-primary);
+  }
+  .progress-page [data-level="attempted"] > .pg-g,
+  .progress-page [data-status="shaky"] > .pg-g {
+    color: var(--color-warn);
+  }
+  .progress-page [data-status="review"] > .pg-g {
+    color: var(--color-incorrect);
+  }
+  .progress-page [data-level="none"] > .pg-g {
+    color: var(--color-text-faint, var(--color-text-muted));
+  }
+
+  /* ---- mastery -------------------------------------------------------- */
+  .progress-page .pg-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+  .progress-page .pg-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .progress-page .pg-legend__rule {
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 0.6875rem/1 var(--pg-mono);
+  }
+  .progress-page .pg-doms {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr));
+    align-items: start;
+    gap: 10px;
+  }
+  .progress-page .pg-dom {
+    min-width: 0;
+    padding: 0.875rem 1rem 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-dom--wide {
+    grid-column: 1 / -1;
+  }
+  .progress-page .pg-dom__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 10px;
+  }
+  .progress-page .pg-dom__t {
+    min-width: 0;
+    margin: 0;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .progress-page .pg-dom__t a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    color: var(--color-text);
+    text-decoration: none;
+  }
+  .progress-page .pg-dom__t a:hover {
+    color: var(--color-primary);
+  }
+  .progress-page .pg-dom__m {
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1.2 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .progress-page .pg-bar {
+    display: flex;
+    height: 4px;
+    margin: 2px 0 12px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--color-surface-2);
+  }
+  .progress-page .pg-bar__seg {
+    width: 0;
+    height: 100%;
+  }
+  .progress-page .pg-bar__seg[data-seg="mastered"] {
+    background: var(--color-correct);
+  }
+  .progress-page .pg-bar__seg[data-seg="familiar"] {
+    background: var(--color-primary);
+  }
+  .progress-page .pg-bar__seg[data-seg="attempted"] {
+    background: var(--color-warn);
+  }
+  .progress-page .pg-grp + .pg-grp {
+    margin-top: 12px;
+  }
+  .progress-page .pg-grp__t {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    margin: 0 0 6px;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-grp__c {
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.6875rem/1 var(--pg-mono);
+  }
+  .progress-page .pg-cells {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(2.75rem, 1fr));
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .progress-page .pg-cell {
+    min-width: 0;
+  }
+  .progress-page .pg-cell__a {
+    position: relative;
+    display: grid;
+    place-items: center;
+    align-content: center;
+    gap: 3px;
+    aspect-ratio: 1;
+    min-height: 44px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-surface-2);
+    color: var(--color-text-muted);
+    text-decoration: none;
+  }
+  .progress-page .pg-cell__a:hover,
+  .progress-page .pg-cell__a:focus-visible {
+    border-color: color-mix(in srgb, var(--color-primary) 60%, var(--color-border));
+    color: var(--color-text);
+  }
+  .progress-page .pg-cell__n {
+    font: 500 0.6875rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+  .progress-page .pg-cell__a[data-level="unknown"] .pg-g {
+    display: none;
+  }
+  .progress-page .pg-cell__a[data-level="none"] {
+    border-style: dashed;
+    background: var(--color-surface);
+  }
+  .progress-page .pg-cell__a[data-level="attempted"] {
+    border-color: color-mix(in srgb, var(--color-warn) 40%, var(--color-border));
+    background: color-mix(in srgb, var(--color-warn) 10%, var(--color-surface));
+    color: var(--color-text);
+  }
+  .progress-page .pg-cell__a[data-level="familiar"] {
+    border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+  }
+  .progress-page .pg-cell__a[data-level="mastered"] {
+    border-color: color-mix(in srgb, var(--color-correct) 50%, var(--color-border));
+    background: var(--color-correct-soft);
+    color: var(--color-text);
+    box-shadow: var(--shadow-1);
+  }
+
+  /* ---- reset ---------------------------------------------------------- */
+  .progress-page .pg-reset__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+    gap: 1rem 2.5rem;
+  }
+  .progress-page .pg-reset__item {
+    min-width: 0;
+  }
+  .progress-page .pg-danger {
+    min-height: 44px;
+    padding: 0 1rem;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  /* Destructive on hover and focus. */
+  .progress-page .pg-danger:hover,
+  .progress-page .pg-danger:focus-visible {
+    border-color: var(--color-incorrect);
+    background: var(--color-incorrect-soft);
+    color: var(--color-incorrect);
+  }
+  .progress-page .pg-reset__s {
+    max-width: 40ch;
+    margin: 0.5rem 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+  }
+  .progress-page .pg-reset__status {
+    min-height: 1.2em;
+    margin: 1rem 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
   }
 </style>
 
 <script>
+  /**
+   * ONE hydration pass, from the stores and the cells' build-time `data-*` attributes.
+   * The answer store is read three times (`computeMastery()`, `readAnswers()`,
+   * `dueIds()`), never once per cell. The three topic-keyed study-aid stores are
+   * enumerated by `listTopics()` (each topic key with its record's `ts`, for "most
+   * recent first") and each payload is read through its `@lib/stores` accessor, once
+   * per topic the store actually holds. The page never parses a raw store itself.
+   *
+   * Every write is a whole value: `textContent =`, `dataset.level =`, `hidden =`,
+   * `replaceChildren(...)`. Nothing is read back from rendered text, so a second pass
+   * paints the same page.
+   */
   import {
+    ANSWERS_KEY,
+    STREAK_KEY,
     computeMastery,
+    displayStreak,
     dueIds,
     readAnswers,
-    resetProgress,
+    readStreak,
     resetActivity,
+    resetProgress,
+    srsOf,
     type MasteryLevel,
   } from "@lib/progress";
-  import { getAuthoredDomains } from "@lib/catalog";
+  import {
+    CONFIDENCE_KEY,
+    NOTES_KEY,
+    SAVED_KEY,
+    listTopics,
+    readConfidence,
+    readNote,
+    readSaved,
+    type Confidence,
+    type StoredTopic,
+  } from "@lib/stores";
 
-  const DOMAIN_TITLE: Record<string, string> = Object.fromEntries(
-    getAuthoredDomains().map((d) => [d.slug, d.title]),
-  );
+  const DAY_MS = 86_400_000;
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  /** Rows shown per study-aid panel before "Show N more". */
+  const VISIBLE_ROWS = 6;
+  /** Domain chips per review card (the existing banner's cap). */
+  const CHIP_CAP = 6;
 
+  /** §13.2 vocabulary: a level from the store, or `No record`. Never "not started". */
   const LEVEL_LABEL: Record<MasteryLevel, string> = {
-    none: "not started",
-    attempted: "attempted",
-    familiar: "familiar",
-    mastered: "mastered",
+    mastered: "Mastered",
+    familiar: "Familiar",
+    attempted: "Attempted",
+    none: "No record",
   };
+  /** depth.css `.d3-shelf__row`: a mastered topic stands forward. */
+  const DEPTH: Record<MasteryLevel, number> = {
+    mastered: 1,
+    familiar: 0.7,
+    attempted: 0.4,
+    none: 0,
+  };
+  const RATING_LABEL: Record<Confidence, string> = {
+    ready: "Interview ready",
+    shaky: "Shaky",
+    review: "Needs review",
+  };
+  const RATINGS: Confidence[] = ["ready", "shaky", "review"];
+
+  interface TopicRef {
+    key: string;
+    domain: string;
+    slug: string;
+    title: string;
+    n: string;
+    domainTitle: string;
+    order: number;
+  }
+
+  const plural = (n: number, one: string, many = `${one}s`) =>
+    `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+  function isObj(x: unknown): x is Record<string, unknown> {
+    return !!x && typeof x === "object" && !Array.isArray(x);
+  }
+
+  function inDays(ms: number): string {
+    if (ms < DAY_MS) return "within a day";
+    const d = Math.ceil(ms / DAY_MS);
+    return `in ${d} ${d === 1 ? "day" : "days"}`;
+  }
+
+  function el<K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    cls?: string,
+    text?: string,
+  ): HTMLElementTagNameMap[K] {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function glyph(id: string): SVGSVGElement {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "pg-g");
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS(SVG_NS, "use");
+    use.setAttribute("href", `#${id}`);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  /** One study-aid row: a link with the topic's title, its place, and an end slot. */
+  function aidRow(t: TopicRef, href: string, end: Node[], extra?: string): HTMLLIElement {
+    const li = el("li", "pg-ai");
+    const a = el("a", "pg-ai__a");
+    a.href = href;
+    const main = el("span", "pg-ai__main");
+    main.append(el("span", "pg-ai__t", t.title), el("span", "pg-ai__meta", `${t.domainTitle} · topic ${t.n}`));
+    if (extra) main.append(el("span", "pg-ai__x", extra));
+    const tail = el("span", "pg-ai__end");
+    tail.append(...end);
+    a.append(main, tail);
+    li.append(a);
+    return li;
+  }
+
+  /** Fill one study-aid panel: its count, its first rows, the rest behind "Show N more". */
+  function fillAid(root: HTMLElement, id: string, count: string, rows: HTMLLIElement[]) {
+    const panel = root.querySelector<HTMLElement>(`[data-pg-aid="${id}"]`);
+    if (!panel) return;
+    const n = panel.querySelector<HTMLElement>("[data-pg-aid-n]");
+    if (n) n.textContent = count;
+    panel.querySelector<HTMLElement>("[data-pg-list]")?.replaceChildren(...rows.slice(0, VISIBLE_ROWS));
+    const rest = rows.slice(VISIBLE_ROWS);
+    const more = panel.querySelector<HTMLDetailsElement>("[data-pg-more]");
+    if (more) {
+      more.querySelector<HTMLElement>("[data-pg-more-list]")?.replaceChildren(...rest);
+      const s = more.querySelector<HTMLElement>("[data-pg-more-s]");
+      if (s) s.textContent = `Show ${rest.length} more`;
+      more.hidden = rest.length === 0;
+    }
+    const empty = panel.querySelector<HTMLElement>("[data-pg-aid-empty]");
+    if (empty) empty.hidden = rows.length > 0;
+  }
+
+  /** One review card: its total, and a chip per domain, most first (capped). */
+  function fillQueue(
+    root: HTMLElement,
+    id: string,
+    total: number,
+    perDomain: Record<string, number>,
+    query: string,
+    word: string,
+    domTitle: Map<string, string>,
+    domOrder: Map<string, number>,
+  ) {
+    const card = root.querySelector<HTMLElement>(`#${id}`);
+    if (!card) return;
+    const n = card.querySelector<HTMLElement>("[data-pg-q-n]");
+    if (n) n.textContent = String(total);
+    const ordered = Object.entries(perDomain)
+      .filter(([dom]) => domTitle.has(dom))
+      .sort((a, b) => b[1] - a[1] || (domOrder.get(a[0]) ?? 0) - (domOrder.get(b[0]) ?? 0))
+      .slice(0, CHIP_CAP);
+    card.querySelector<HTMLElement>("[data-pg-q-links]")?.replaceChildren(
+      ...ordered.map(([dom, count]) => {
+        const li = el("li");
+        const a = el("a", "pg-qchip");
+        a.href = `/practice/${dom}?${query}`;
+        const num = el("span", "pg-qchip__n", String(count));
+        num.setAttribute("aria-hidden", "true");
+        a.append(
+          el("span", "pg-qchip__t", domTitle.get(dom) ?? dom),
+          num,
+          el("span", "sr-only", `, ${count} ${word}`),
+        );
+        li.append(a);
+        return li;
+      }),
+    );
+    card.hidden = total === 0;
+  }
 
   function hydrateProgress() {
-    const grid = document.querySelector(".mastery-grid");
-    if (!grid) return; // not on /progress
+    const root = document.querySelector<HTMLElement>(".progress-page[data-pg-root]");
+    if (!root) return;
+    const now = Date.now();
+
+    // ---- build-time facts: the catalog, from the panels' and cells' attributes ----
+    const domTitle = new Map<string, string>();
+    const domOrder = new Map<string, number>();
+    root.querySelectorAll<HTMLElement>("[data-pg-dom]").forEach((sec, i) => {
+      const d = sec.dataset.pgDom || "";
+      domTitle.set(d, sec.dataset.pgDomTitle || d);
+      domOrder.set(d, i);
+    });
+    const cells = Array.from(root.querySelectorAll<HTMLElement>("[data-pg-cell]"));
+    const topics = new Map<string, TopicRef>();
+    cells.forEach((li, i) => {
+      const key = li.dataset.key || "";
+      const [domain = "", slug = ""] = key.split("/");
+      topics.set(key, {
+        key,
+        domain,
+        slug,
+        title: li.dataset.title || slug,
+        n: li.dataset.n || "",
+        domainTitle: domTitle.get(domain) || domain,
+        order: i,
+      });
+    });
+
+    // ---- the answer store ------------------------------------------------------
     const mastery = computeMastery();
-
-    const counts = { mastered: 0, familiar: 0, attempted: 0, none: 0 };
-    const perDomainMastered: Record<string, number> = {};
-    const perDomainTotal: Record<string, number> = {};
-
-    document.querySelectorAll<HTMLElement>(".mastery-cell").forEach((cell) => {
-      const key = cell.dataset.key || "";
-      const domain = key.split("/")[0];
-      perDomainTotal[domain] = (perDomainTotal[domain] || 0) + 1;
-
-      const m = mastery[key];
-      const level: MasteryLevel = m ? m.level : "none";
-      cell.dataset.level = level;
-      counts[level] += 1;
-      if (level === "mastered") perDomainMastered[domain] = (perDomainMastered[domain] || 0) + 1;
-
-      // Enrich title / aria with the actual score once known.
-      const base = cell.getAttribute("title")?.split(" — ")[0] ?? "";
-      const detail = m && m.seen > 0 ? `${LEVEL_LABEL[level]} · ${m.pct}% (${m.seen} seen)` : "not started";
-      cell.setAttribute("title", `${base} — ${detail}`);
-      cell.setAttribute("aria-label", `${base.replace(/^\d+\.\s*/, "")}: ${detail}`);
-    });
-
-    // Headline stats.
-    const set = (id: string, n: number) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = String(n);
-    };
-    set("stat-mastered", counts.mastered);
-    set("stat-familiar", counts.familiar);
-    set("stat-attempted", counts.attempted);
-    set("stat-remaining", counts.none);
-
-    // Per-domain bars + labels.
-    document.querySelectorAll<HTMLElement>(".domain-progress-bar").forEach((bar) => {
-      const d = bar.dataset.domain || "";
-      const total = perDomainTotal[d] || 0;
-      const done = perDomainMastered[d] || 0;
-      bar.style.width = total > 0 ? `${Math.round((done / total) * 100)}%` : "0%";
-    });
-    document.querySelectorAll<HTMLElement>(".domain-progress-label").forEach((lbl) => {
-      const d = lbl.dataset.domain || "";
-      const total = perDomainTotal[d] || 0;
-      const done = perDomainMastered[d] || 0;
-      lbl.textContent = `${done} / ${total} mastered`;
-    });
-
-    hydrateDueBanner();
-  }
-
-  /** Fill the spaced-repetition "Due for review" banner from the SRS schedule. */
-  function hydrateDueBanner() {
-    const banner = document.getElementById("due-banner");
-    if (!banner) return;
-    const due = dueIds(); // all due IDs across every domain, most-overdue first
-    if (due.length === 0) {
-      banner.classList.add("hidden");
-      return;
-    }
-    // Count due per domain (via the answer map, which carries each id's domain).
     const answers = readAnswers();
-    const perDomain: Record<string, number> = {};
+    const due = dueIds(undefined, now);
+
+    let answered = 0;
+    let correct = 0;
+    let missed = 0;
+    let nextDue = Infinity;
+    const missedPer: Record<string, number> = {};
+    for (const id in answers) {
+      const r = answers[id];
+      if (!isObj(r)) continue;
+      answered++;
+      if (r.correct) correct++;
+      else {
+        missed++;
+        missedPer[r.domain] = (missedPer[r.domain] || 0) + 1;
+      }
+      const d = srsOf(r).due;
+      if (d > now && d < nextDue) nextDue = d;
+    }
+    const duePer: Record<string, number> = {};
     for (const id of due) {
       const dom = answers[id]?.domain;
-      if (dom) perDomain[dom] = (perDomain[dom] || 0) + 1;
+      if (dom) duePer[dom] = (duePer[dom] || 0) + 1;
     }
-    const totalEl = document.getElementById("due-total");
-    if (totalEl) totalEl.textContent = String(due.length);
 
-    const linksEl = document.getElementById("due-links");
-    if (linksEl) {
-      linksEl.innerHTML = "";
-      // Most-due domains first; cap the chips so the banner stays compact.
-      const ordered = Object.entries(perDomain).sort((a, b) => b[1] - a[1]);
-      for (const [dom, n] of ordered.slice(0, 6)) {
-        const a = document.createElement("a");
-        a.href = `/practice/${dom}?due=1`;
-        a.className =
-          "inline-flex min-h-[40px] items-center rounded-md border px-3 py-1.5 text-sm font-semibold no-underline";
-        a.style.cssText =
-          "border-color: color-mix(in oklab, var(--accent-amber) 55%, var(--color-border)); color: var(--color-text); background: var(--color-surface);";
-        a.textContent = `${DOMAIN_TITLE[dom] ?? dom} (${n})`;
-        linksEl.appendChild(a);
+    // ---- the grid: one loop over the cells --------------------------------------
+    const zero = (): Record<MasteryLevel, number> => ({ mastered: 0, familiar: 0, attempted: 0, none: 0 });
+    const counts = zero();
+    const perDom = new Map<string, Record<MasteryLevel, number>>();
+    for (const li of cells) {
+      const t = topics.get(li.dataset.key || "");
+      if (!t) continue;
+      const m = mastery[t.key];
+      const level: MasteryLevel = m && m.seen > 0 ? m.level : "none";
+      counts[level]++;
+      const pd = perDom.get(t.domain) ?? zero();
+      pd[level]++;
+      perDom.set(t.domain, pd);
+
+      const slot = li.querySelector<HTMLElement>("[data-pg-slot]");
+      if (slot) {
+        slot.dataset.level = level;
+        const detail = m && m.seen > 0 ? `${LEVEL_LABEL[level]} · ${m.pct}% of ${m.seen} seen` : LEVEL_LABEL[level];
+        slot.title = `${t.n}. ${t.title} — ${detail}`;
+        slot.querySelector("[data-pg-glyph]")?.setAttribute("href", `#pg-g-${level}`);
+        const label = slot.querySelector<HTMLElement>("[data-pg-cell-label]");
+        if (label) label.textContent = `, ${detail}`;
       }
+      li.style.setProperty("--d3-depth", String(DEPTH[level]));
     }
-    banner.classList.remove("hidden");
+    root.querySelectorAll<HTMLElement>("[data-pg-dom]").forEach((sec) => {
+      const pd = perDom.get(sec.dataset.pgDom || "") ?? zero();
+      const total = pd.mastered + pd.familiar + pd.attempted + pd.none;
+      const m = sec.querySelector<HTMLElement>("[data-pg-dom-mastered]");
+      if (m) m.textContent = String(pd.mastered);
+      const bar = sec.querySelector<HTMLElement>("[data-pg-bar]");
+      if (bar) {
+        for (const seg of ["mastered", "familiar", "attempted"] as const) {
+          const s = bar.querySelector<HTMLElement>(`[data-seg="${seg}"]`);
+          if (s) s.style.width = total > 0 ? `${(pd[seg] / total) * 100}%` : "0%";
+        }
+        bar.hidden = false;
+      }
+    });
+
+    // ---- the tiles --------------------------------------------------------------
+    const tile = (id: string, value: string, caption: string) => {
+      const v = root.querySelector<HTMLElement>(`[data-pg-v="${id}"]`);
+      if (v) v.textContent = value;
+      const c = root.querySelector<HTMLElement>(`[data-pg-c="${id}"]`);
+      if (c) c.textContent = caption;
+    };
+    const streakRec = readStreak();
+    const streak = displayStreak();
+    const hasStreak = typeof streakRec.lastDay === "string" && streakRec.lastDay !== "";
+    const best = Math.max(streak, Number.isFinite(streakRec.longest) ? streakRec.longest : 0);
+    tile(
+      "streak",
+      hasStreak ? String(streak) : "—",
+      hasStreak ? `${streak === 1 ? "day" : "days"} in a row · best ${best}` : "No practice day recorded",
+    );
+    const touched = Object.keys(mastery).filter((k) => mastery[k].seen > 0).length;
+    tile("answered", String(answered), answered ? `across ${plural(touched, "topic")}` : "None in this browser yet");
+    tile(
+      "accuracy",
+      answered ? `${Math.round((correct / answered) * 100)}%` : "—",
+      answered ? `${correct.toLocaleString()} of ${answered.toLocaleString()}, latest attempt` : "Answer a question first",
+    );
+    tile(
+      "due",
+      answered ? String(due.length) : "—",
+      !answered
+        ? "Nothing scheduled yet"
+        : due.length
+          ? "Ready to review now"
+          : Number.isFinite(nextDue)
+            ? `Next one ${inDays(nextDue - now)}`
+            : "Nothing scheduled",
+    );
+    tile("mastered", String(counts.mastered), `${counts.familiar} familiar · ${counts.attempted} attempted`);
+
+    const empty = root.querySelector<HTMLElement>("#pg-empty");
+    if (empty) empty.hidden = answered > 0;
+
+    // ---- the review queue (the existing ?due=1 and ?review=1 routes) -------------
+    fillQueue(root, "pg-due", due.length, duePer, "due=1", "due", domTitle, domOrder);
+    fillQueue(root, "pg-missed", missed, missedPer, "review=1", "missed", domTitle, domOrder);
+    const review = root.querySelector<HTMLElement>("#pg-review");
+    if (review) review.hidden = due.length === 0 && missed === 0;
+
+    // ---- study aids: read only, never fed to mastery ------------------------------
+    const recent = (a: StoredTopic, b: StoredTopic) =>
+      b.ts - a.ts || (topics.get(a.key)?.order ?? 0) - (topics.get(b.key)?.order ?? 0);
+
+    const rated = listTopics("confidence")
+      .filter((s) => topics.has(s.key))
+      .map((s) => ({ ...s, marks: Object.values(readConfidence(s.key)) }))
+      .filter((s) => s.marks.length > 0)
+      .sort(recent);
+    const tally: Record<Confidence, number> = { ready: 0, shaky: 0, review: 0 };
+    for (const s of rated) for (const c of s.marks) tally[c]++;
+    for (const c of RATINGS) {
+      const n = root.querySelector<HTMLElement>(`[data-pg-tally="${c}"]`);
+      if (n) n.textContent = String(tally[c]);
+    }
+    const ratedSections = tally.ready + tally.shaky + tally.review;
+    fillAid(
+      root,
+      "rate",
+      `${plural(ratedSections, "section")} · ${plural(rated.length, "topic")}`,
+      rated.map((s) => {
+        const t = topics.get(s.key)!;
+        const per: Record<Confidence, number> = { ready: 0, shaky: 0, review: 0 };
+        for (const c of s.marks) per[c]++;
+        const end: Node[] = [];
+        const words: string[] = [];
+        for (const c of RATINGS) {
+          if (!per[c]) continue;
+          const mark = el("span", "pg-ai__mark");
+          mark.dataset.status = c;
+          mark.setAttribute("aria-hidden", "true");
+          mark.append(glyph(`pg-g-${c}`), document.createTextNode(String(per[c])));
+          end.push(mark);
+          words.push(`${per[c]} ${RATING_LABEL[c]}`);
+        }
+        end.push(el("span", "sr-only", `: ${words.join(", ")}`));
+        return aidRow(t, `/topic/${t.domain}/${t.slug}`, end);
+      }),
+    );
+
+    const saved = listTopics("saved")
+      .filter((s) => topics.has(s.key))
+      .map((s) => ({ ...s, ids: readSaved(s.key) }))
+      .filter((s) => s.ids.length > 0)
+      .sort(recent);
+    const savedSections = saved.reduce((n, s) => n + s.ids.length, 0);
+    fillAid(
+      root,
+      "saved",
+      `${plural(savedSections, "section")} · ${plural(saved.length, "topic")}`,
+      saved.map((s) => {
+        const t = topics.get(s.key)!;
+        return aidRow(t, `/study/${t.domain}/${t.slug}`, [document.createTextNode(`${s.ids.length} saved`)]);
+      }),
+    );
+
+    const notes = listTopics("notes")
+      .filter((s) => topics.has(s.key))
+      .map((s) => ({ ...s, text: readNote(s.key) }))
+      .filter((s) => s.text !== "")
+      .sort(recent);
+    fillAid(
+      root,
+      "notes",
+      plural(notes.length, "topic"),
+      notes.map((s) => {
+        const t = topics.get(s.key)!;
+        const first = s.text.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+        const excerpt = first.length > 90 ? `${first.slice(0, 89)}…` : first;
+        const end: Node[] = [];
+        if (s.ts > 0) {
+          const when = new Date(s.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+          end.push(el("span", "sr-only", "edited "), document.createTextNode(when));
+        }
+        return aidRow(t, `/study/${t.domain}/${t.slug}`, end, excerpt);
+      }),
+    );
   }
 
+  /** The two resets, each behind the confirmation it had. Bound once per button. */
   function bindReset() {
-    const wire = (id: string, confirmMsg: string, run: () => void) => {
+    const wire = (id: string, confirmMsg: string, done: string, run: () => void) => {
       const btn = document.getElementById(id) as HTMLElement | null;
       if (!btn || btn.dataset.bound) return;
       btn.dataset.bound = "1";
@@ -394,24 +1572,43 @@ const totalSubtopics = domains.reduce((n, d) => n + d.subtopicCount, 0);
         if (!confirm(confirmMsg)) return;
         run();
         hydrateProgress();
+        const status = document.querySelector<HTMLElement>(".progress-page [data-pg-reset-status]");
+        if (status) status.textContent = done;
       });
     };
     wire(
       "reset-progress",
       "Reset your saved answers, mastery, and quiz scores? Your streak is kept. This cannot be undone.",
+      "Answers, mastery and quiz scores cleared. Your streak is kept.",
       resetProgress,
     );
     wire(
       "reset-activity",
       "Reset your practice streak and milestones? Your mastery is kept. This cannot be undone.",
+      "Streak and milestones cleared. Your mastery is kept.",
       resetActivity,
     );
   }
 
-  document.addEventListener("astro:page-load", () => {
+  function onPageLoad() {
     hydrateProgress();
     bindReset();
-  });
-  hydrateProgress();
-  bindReset();
+  }
+
+  // Once per window: every navigation (ClientRouter fires `astro:page-load`), a change
+  // in another tab, and a back/forward restore from the bfcache (no `astro:page-load`)
+  // repaint from the stores.
+  const w = window as Window & { __ipProgressPage?: boolean };
+  if (!w.__ipProgressPage) {
+    w.__ipProgressPage = true;
+    const WATCHED = new Set([ANSWERS_KEY, STREAK_KEY, CONFIDENCE_KEY, SAVED_KEY, NOTES_KEY]);
+    document.addEventListener("astro:page-load", onPageLoad);
+    window.addEventListener("storage", (e) => {
+      if (e.key === null || WATCHED.has(e.key)) hydrateProgress();
+    });
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) hydrateProgress();
+    });
+  }
+  onPageLoad();
 </script>

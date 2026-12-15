@@ -24,12 +24,19 @@ describe("TRACKS", () => {
     expect(new Set(TRACKS.map((t) => t.label)).size).toBe(7);
   });
 
-  it("uses only CSS custom-property tokens, never a hex literal", () => {
+  // Converted in Phase 3 (Task 3.4) from "uses only CSS custom-property tokens,
+  // never a hex literal": the per-track `token` (the instrument pages' hairline
+  // colour, CONTRACT §12) is deleted, so a track now carries no colour at all.
+  it("carries no colour: exactly key, label, blurb and domains", () => {
     for (const t of TRACKS) {
-      expect(t.token).toMatch(/^var\(--[a-z0-9-]+\)$/);
-      expect(t.token).not.toMatch(/#/);
+      expect(Object.keys(t).sort(), `${t.key} has extra fields`).toEqual([
+        "blurb",
+        "domains",
+        "key",
+        "label",
+      ]);
+      expect(JSON.stringify(t), `${t.key} names a CSS value`).not.toMatch(/var\(--|#[0-9a-f]{3}/i);
     }
-    expect(new Set(TRACKS.map((t) => t.token)).size).toBe(7);
   });
 
   it("gives every track a one-sentence blurb", () => {

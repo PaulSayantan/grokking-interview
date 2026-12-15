@@ -26,6 +26,7 @@ import {
   toggleSaved,
   readNote,
   writeNote,
+  listTopics,
   recordFlash,
   readFlash,
   readTimer,
@@ -225,6 +226,72 @@ describe("notes", () => {
   });
 });
 
+// --- listing (the enumerator /progress uses) --------------------------------
+
+describe("listTopics", () => {
+  it("lists each store's topics, most recently touched first", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    setConfidence("d/a", "s1", "ready");
+    toggleSaved("d/b", "s1");
+    writeNote("d/c", "first");
+    vi.setSystemTime(2_000);
+    setConfidence("d/b", "s1", "shaky");
+    writeNote("d/a", "second");
+    vi.setSystemTime(3_000);
+    setConfidence("d/a", "s2", "review"); // touching d/a again makes it the newest
+
+    expect(listTopics("confidence")).toEqual([
+      { key: "d/a", ts: 3_000 },
+      { key: "d/b", ts: 2_000 },
+    ]);
+    expect(listTopics("saved")).toEqual([{ key: "d/b", ts: 1_000 }]);
+    expect(listTopics("notes")).toEqual([
+      { key: "d/a", ts: 2_000 },
+      { key: "d/c", ts: 1_000 },
+    ]);
+  });
+
+  it("lists only records that read back non-empty through the accessors", () => {
+    mem.setItem(
+      CONFIDENCE_KEY,
+      JSON.stringify({ v: 1, t: { "d/ok": { ts: 5, d: { s1: "ready" } }, "d/bad": { ts: 9, d: { s1: "meh" } }, "d/x": 7 } }),
+    );
+    mem.setItem(
+      SAVED_KEY,
+      JSON.stringify({ v: 1, t: { "d/ok": { ts: 5, d: ["s1"] }, "d/empty": { ts: 9, d: [] } } }),
+    );
+    mem.setItem(
+      NOTES_KEY,
+      JSON.stringify({ v: 1, t: { "d/ok": { ts: "soon", d: "hi" }, "d/blank": { ts: 9, d: "" }, "d/num": { ts: 9, d: 42 } } }),
+    );
+    expect(listTopics("confidence")).toEqual([{ key: "d/ok", ts: 5 }]);
+    expect(listTopics("saved")).toEqual([{ key: "d/ok", ts: 5 }]);
+    // A corrupt `ts` reads as 0 (sorted last), the record itself is kept.
+    expect(listTopics("notes")).toEqual([{ key: "d/ok", ts: 0 }]);
+    for (const { key } of listTopics("confidence")) expect(Object.keys(readConfidence(key))).not.toHaveLength(0);
+    for (const { key } of listTopics("saved")) expect(readSaved(key)).not.toHaveLength(0);
+    for (const { key } of listTopics("notes")) expect(readNote(key)).not.toBe("");
+  });
+
+  it("an empty or corrupt store lists nothing", () => {
+    expect(listTopics("confidence")).toEqual([]);
+    mem.setItem(SAVED_KEY, "nope");
+    expect(listTopics("saved")).toEqual([]);
+    mem.setItem(NOTES_KEY, JSON.stringify({ v: 1, t: ["d/a"] }));
+    expect(listTopics("notes")).toEqual([]);
+  });
+
+  it("writes nothing", () => {
+    writeNote("d/a", "n");
+    const before = mem.getItem(NOTES_KEY);
+    listTopics("notes");
+    listTopics("saved");
+    expect(mem.getItem(NOTES_KEY)).toBe(before);
+    expect(mem.getItem(SAVED_KEY)).toBeNull();
+  });
+});
+
 // --- pruning (every topic-keyed store) -------------------------------------
 
 describe("topic-keyed stores prune to MAX_TRACKED_TOPICS by ts", () => {
@@ -361,6 +428,9 @@ describe("no localStorage", () => {
     expect(readSaved("d/a")).toEqual([]);
     expect(() => writeNote("d/a", "x")).not.toThrow();
     expect(readNote("d/a")).toBe("");
+    for (const store of ["confidence", "saved", "notes"] as const) {
+      expect(listTopics(store)).toEqual([]);
+    }
     expect(() => recordFlash("q1", true)).not.toThrow();
     expect(readFlash()).toEqual({});
     expect(() => writeTimer({ v: 1, preset: 25 })).not.toThrow();

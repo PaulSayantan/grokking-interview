@@ -64,7 +64,7 @@ web/
   astro.config.mjs         Astro + integrations + markdown pipeline
   tailwind.config.mjs      Tailwind (selector dark mode, fonts, prose max-width)
   tsconfig.json            strict + @/ and @lib/ aliases
-  netlify.toml             base=web, build=npm run build, publish=web/dist
+  ../netlify.toml          (repo root) base=web, build=npm run build, publish=web/dist
   package.json             scripts: sync | dev | build | preview
   .gitignore               ignores all generated artifacts (see §9)
   CONTRACT.md              this file
@@ -72,6 +72,7 @@ web/
     sync-content.mjs       reads ../topics -> generates all data (§3)
   plugins/                 markdown pipeline plugins, registered in astro.config.mjs (§1)
     rehype-mermaid.mjs  rehype-callouts.mjs  rehype-lede.mjs  rehype-prompts.mjs
+    rehype-section-checks.mjs   the quick-check placeholders (§15.6)
     remark-katex.mjs       build-time KaTeX math (§1)
     rehype-plates.mjs      GRAFT 2 — the numbered plates, `figure.atl-plate` (§13.1, §15.10)
   src/
@@ -79,25 +80,45 @@ web/
     layouts/BaseLayout.astro   shared shell (§7)
     styles/global.css      Tailwind entry + tokens + .prose (§8) — byte-frozen at the
                            D3 re-baseline values, see §8 and §13.6
-    styles/depth.css       the 3D layer (§14)
+    styles/depth.css       the 3D layer (§14), plus the practice and landing depth recipes
+    styles/quickcheck.css  the section quick check's styles (§15.6)
     components/
       AppRail.astro            the shell's icon rail + the drawer's nav list (§7, §15)
       ShellIcons.astro         the shell's inline SVG sprite (`#si-*` symbols, §15)
+      BrandMark.astro          the brand "G" tile in the header
       CommandPalette.tsx       the ⌘K palette (Preact), import()ed on first open (§15)
       RoutePanel.astro         the study page's route column / sheet (§15.10)
       OutlineRail.astro        the study page's outline + notes column / sheet (§15.10)
+      SurfaceSwitch.astro      the Study / Practice switch in `header-actions` (§15.9, §15.10, §15.12)
+      OpenQuestions.astro  Cliffhanger.astro   the study page's reveal UI (§11)
+      QuickCheck.tsx           the section quick check island (§15.6)
+      Flashcards.tsx  Calculator.tsx   the learner tools' islands (§15.7)
+      PracticeSession.tsx      the practice quiz island (§15.9)
+      DomainSidebar.astro      the practice page's learning-order list (§15.9)
+      SubtopicCard.astro       one /domain topic row, a `.d3-shelf__row` (§15.11)
+      DomainCard.astro         one /catalog domain panel (§15.14)
     scripts/
       palette-loader.ts        Cmd/Ctrl+K + `[data-palette-open]`; loads the palette (§15)
+      tools.ts                 the learner tools' shell script (§15.7)
       depth.ts                 the 3D layer's delegated listeners (§14)
       code-copy.ts             the `.prose` code language bar + Copy button (§15.8)
       study-shell.ts           the study page's scroll-spy, panels, notes, sheets (§15.10)
-    lib/                   shared TS types + helpers (§5)
-      types.ts  sample.ts  catalog.ts  index.ts (barrel)
+      quickcheck-loader.ts     the quick check's loader (§15.6)
+    lib/                   shared TS types + helpers, one entry each in §5; `*.test.ts`
+                           beside them (vitest). The legacy-residue guards are
+                           `atlas-css.test.ts` (§13) and `marketing-residue.test.ts` (§12)
     pages/
-      index.astro          landing placeholder (replace/extend as needed)
+      index.astro          the landing page (§15.13)
+      catalog.astro        the library (§15.14)
+      progress.astro       the progress dashboard (§15.15)
+      domain/[domain].astro           (§15.11)
+      topic/[domain]/[slug].astro     (§15.12)
+      study/[domain]/[slug].astro     (§15.10)
+      practice/[domain].astro  practice/[domain]/[slug].astro   (§15.9)
       palette-index.json.ts    prerendered "Go to" list for the palette (§15)
     data/
       catalog.json         GENERATED manifest (§4)
+      question-refs.json   GENERATED per-section question tally (§4.2.1)
     content/
       concepts/<domain>/<slug>.md   GENERATED collection entries (§6)
   public/
@@ -349,13 +370,20 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
   real registration. `bindActionEvents(doc, onUnavailable?)` is the once-per-window listener for
   the `ip:action` event (§7). The registry is a Map on `window.__ipActions`, so it survives
   ClientRouter swaps.
-- **`stores.ts`** — **Phase 1 building block: written and tested, not yet wired into any
-  page.** The six learner-tool stores of spec §5: `readPrefs` / `writePrefs` (`ip:prefs:v1`:
+- **`stores.ts`** — the six learner-tool stores of spec §5 (wired in Phase 1: the study
+  page, the tools, `/topic`; read by `/progress` in Phase 3): `readPrefs` / `writePrefs` (`ip:prefs:v1`:
   `textSize` `s|m|l`, `zen`, `routeCollapsed`); `readConfidence` / `setConfidence` /
   `readyCount` (`ip:confidence:v1`, per section `ready|shaky|review`, `null` clears);
   `readSaved` / `toggleSaved` (`ip:saved:v1`); `readNote` / `writeNote` (`ip:notes:v1`, capped at
   `NOTES_MAX` = 20,000 characters, `""` deletes); `recordFlash` / `readFlash` (`ip:flash:v1`);
-  `readTimer` / `writeTimer` / `timerRemaining(state, now)` (`ip:timer:v1`). Each store's key is
+  `readTimer` / `writeTimer` / `timerRemaining(state, now)` (`ip:timer:v1`). **The one
+  enumerator** (Task 3.4): `listTopics(store)` with `store` a `TopicStoreName`
+  (`"confidence" | "saved" | "notes"`) returns `StoredTopic[]` (`{ key, ts }`, the
+  `<domain>/<slug>` key and the record's last-write time, `0` when corrupt), most recently
+  touched first. It lists only records whose payload survives the store's own coercion, so
+  each key reads back non-empty through its accessor; it writes nothing and returns `[]`
+  without storage. `/progress` uses it instead of parsing the raw stores (§15.15). It returns
+  `ts` and not bare keys because the page sorts by it and prints a note's edit date. Each store's key is
   exported as a `*_KEY` constant, plus the `TextSize`, `Prefs`, `Confidence` and `TimerState`
   types. It follows `reading.ts`: it never throws, it does nothing without `localStorage`, it
   coerces corrupt values to defaults, and it prunes the three topic-keyed stores to
@@ -397,10 +425,14 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
   hook. URLs come from the study page's `[data-pool]` / `[data-explanations]` attributes (§15,
   "Section quick check"). `pool.test.ts` covers caching, the no-cache-on-failure rule and
   `explanationFor`.
-- **`channels.ts`** — the seven marketing/learning **tracks**: `TRACKS` (name, token, member
-  slugs), `trackFor(slug)`, and `trackCoverageErrors()` / `assertTrackCoverage()` so a newly
-  authored domain cannot silently fall out of every track. Its `token` values are `--ins-*`
-  scoped (why `atlas.ts` once carried a channel translation for `.atl`, deleted in Phase 2).
+- **`channels.ts`** — the seven marketing/learning **tracks**: `TRACKS` (`key`, `label`,
+  `blurb`, member `domains`), `trackFor(slug)`, and `trackCoverageErrors()` /
+  `assertTrackCoverage()` so a newly authored domain cannot silently fall out of every track.
+  **A track carries no colour.** Its `token` field (a `var(--accent-*)`, or `var(--ins-brand)`
+  for Design, which resolved only inside the instrument's `.ins` wrapper) was the §12
+  hairline colour; Direction C has one orange (§15.2), nothing read it after Phase 3's page
+  rebuilds, and Task 3.4 deleted it (`channels.test.ts` "carries no colour",
+  `marketing-residue.test.ts`). Consumers: the landing page, `/catalog` and `@lib/atlas`.
 - **`atlas.ts`** — a domain's place in its track, and the named route onward. `atlasTrackPosition(slug)`
   gives `{ index, total, label, href }` within the track's AUTHORED domains (the /domain hero's
   `<Track> · domain nn of NN` chip, §15.11); `atlasNextDomain(slug)` gives the next authored domain
@@ -496,9 +528,11 @@ the search trigger and before the progress pill. Phase 1 puts the study/practice
 - **`--hdr-h: 3.5rem` (56px), declared once**, in BaseLayout's own `<style is:global>` on
   `:root`. The value is the same at every width and includes the hairline (border-box).
   Everything that sticks below the header reads `top: var(--hdr-h)` and keeps no copy of the
-  number: the rail, the study locator through `--st-header-h` (§13.5), and both marketing
-  pages' track heads through `var(--hdr-h, 3.5rem)`. `header-css.test.ts` asserts that it is
-  declared once, that the fallback is `3.5rem`, and that no page keeps a literal copy. Spec §3
+  number: the rail, the study locator through `--st-header-h` (§13.5), and `/catalog`'s
+  sticky track heads (`.catalog-page .cg-trackhead`, §15.14) through `var(--hdr-h, 3.5rem)`.
+  Since Phase 3 that is the only sticky track head: the landing page has none (§15.13).
+  `header-css.test.ts` asserts that it is declared once, that the fallback is `3.5rem`, that
+  any sticky rule on `/` or `/catalog` reads it, and that no page keeps a literal copy. Spec §3
   proposed a 52px row at ≥1024px. It was not adopted, because one value is what keeps every
   consumer correct.
 - **The progress line**, `<div class="hdr-progress" aria-hidden="true">`, a 2px
@@ -977,6 +1011,42 @@ and a build with the sidecar removed but the same prose indexes identically). A 
 
 ## 12. The marketing pages (`index.astro`, `catalog.astro`) — the `.ins` discipline
 
+> **FULLY SUPERSEDED (Phase 3, Task 3.4, 2026-12-15). This whole section is history, except
+> the Guard paragraph at its end.** Both marketing pages are on the Command design: `/` is
+> §15.13 and `/catalog` is §15.14 (and `/progress`, never an instrument page, is §15.15). The
+> instrument system is deleted: no page wears the `.ins` wrapper or any `.ins-*` class, no
+> source declares or reads an `--ins-*` token, the `--ins-track` timeline and the `.ins-bar`
+> / `.ins-in` scroll effects are gone with the markup that used them, and `@lib/channels`'
+> per-track `token` (the rule 5 hairline colour; Design's was `var(--ins-brand)`) is removed
+> (§5). Task 3.4 also deleted depth.css's `.d3-tilt.card-interactive:hover, a.card.d3-tilt:hover`
+> rule, which existed only to keep the old `DomainCard`'s `.card` hover lift off its tilt.
+> Rules 1–6, the one-clock rule and the `.ins-in` note below describe code that no longer
+> exists; the C pages follow §15.2 instead (one orange, global tokens only, every rule scoped
+> to the page's own wrapper). **`marketing-residue.test.ts` is the no-instrument-residue
+> guard** (§15.5): no `--ins-*` token, no `.ins` selector, no element wearing an `ins` /
+> `ins-*` class and no `ins-` name anywhere in live `src/` or `plugins/` (comments may keep the
+> history), plus the surviving invariants below. **Still live: the Guard paragraph.**
+> `check:marketing` keeps both halves unchanged (the `global.css` freeze and the location-rule
+> grep over `index.astro` and `catalog.astro`); `contract.test.ts` pins the script and that
+> paragraph, and `marketing-residue.test.ts` runs the same grep in `npm test`.
+
+> **Superseded for `/catalog` (Phase 3, Task 3.2).** `catalog.astro` and `DomainCard.astro`
+> no longer wear `.ins` or read any `--ins-*` token: the page is on Direction C, and §15.14 is
+> its contract. Everything below about `/catalog` (its copy of the foundation block, the
+> `.ins-trackhead`, `.ins-readout` and `.domain-card` rules, rule 5's "2px card top rule on
+> `/catalog`", the L12 `.ins-wide` column and `DomainCard`'s `--ins-ch` reads) is history.
+> The **Guard** paragraph at the end of this section still applies to `catalog.astro`: the
+> `check:marketing` location rule greps it, unchanged.
+
+> **Superseded for `/` (Phase 3, Task 3.1).** `index.astro` no longer wears `.ins` or
+> `.ins-landing`, keeps no copy of the foundation block, and reads no `--ins-*` token: the
+> landing page is on Direction C, and §15.13 is its contract. Everything below about the
+> landing is history: the hero readout and stack recipes, the `01 / Try one` to `05 / The loop`
+> folios, the evidence rail, the feature matrix, the channel index with its `--ins-track`
+> timeline and `.ins-bar` meters, its sticky `.ins-trackhead`, rule 4's mono-label counts on `/`,
+> and rules 5 and 6 as applied there. The **Guard** paragraph at the end of this section still
+> applies to `index.astro`, unchanged.
+
 The landing page and `/catalog` are the site's only two marketing pages. They share a
 page-scoped design system called `.ins` ("instrument"): every rule lives in a
 `<style is:global>` block at the bottom of each page, never in `global.css`, and every rule is
@@ -1061,7 +1131,8 @@ whose length is the subject's own height. Never put it on a `<section>`.
 
 **Guard.** `npm run check:marketing` fails if `src/styles/global.css` has moved, or if any of
 `rotate`, `perspective(`, `translateZ`, `matrix3d`, `preserve-3d` reappears in either
-marketing page's OWN CSS. That is no longer a ban on 3D — §14 lifted it on 2026-09-19 — it is a
+marketing page's source file (`index.astro`, `catalog.astro`; the grep reads the raw file, so a
+comment that names a token fails it too). That is no longer a ban on 3D — §14 lifted it on 2026-09-19 — it is a
 *location* rule: every 3D transform lives in `src/styles/depth.css`, and a page only ever applies
 the `d3-*` classes. The `git diff` half compares the working tree and index against `HEAD`, so it
 catches an uncommitted or staged edit; a PR-level gate against the merge base belongs in CI.
@@ -1650,22 +1721,43 @@ nothing leaks across a `ClientRouter` swap. Preact drives its own flips through 
 
 | Primitive | Effect | Where it lands |
 | --- | --- | --- |
-| `.d3-scene` | perspective container (one shared vanishing point) | catalog grids, option lists, hero, matrix |
-| `.d3-tilt` | pointer-follow tilt + glare, `--d3-max-rot` / `--d3-lift` tunable | `DomainCard tilt`, hero front tile, library rows (3°) |
-| `.d3-flip` / `__inner` / `__face` / `__front` / `__back` | two-face card, `[data-flipped="1"]` shows the back; faces share one grid cell so the height never changes; hidden face is `inert` + `aria-hidden` | landing demo options, practice options |
-| `.d3-lift` | hover: `translateZ` + shadow step | landing "03" cells |
-| `.d3-stack` / `__card` | fanned card stack, children carry `--i`; slow orbit, paused on hover | landing hero (five biggest domains) |
-| `.d3-shelf` / `__row` | depth = progress via `--d3-depth` 0..1 | /domain topic rows: each group's `ol.dm-rows` is the shelf, each `li.dm-row` (SubtopicCard) a row; `--d3-depth` 1 / 0.7 / 0.4 / 0 by mastery (§15.11) |
+| `.d3-scene` | perspective container (one shared vanishing point) | the landing hero showcase, demo options, library grids and tool strip (§15.13); the `/catalog` track grids (§15.14); practice option lists |
+| `.d3-tilt` | pointer-follow tilt + glare, `--d3-max-rot` / `--d3-lift` tunable | the landing domain panels, `a.lp-dom` (3°, 8px lift; the hero no longer tilts), and the `/catalog` panels, `DomainCard tilt` (2.5° on the wide panel) |
+| `.d3-flip` / `__inner` / `__face` / `__front` / `__back` | two-face card, `[data-flipped="1"]` shows the back; faces share one grid cell so the height never changes; hidden face is `inert` + `aria-hidden`; under reduced motion an instant face swap (see below) | landing demo options, practice options, the `/topic` flashcards deck |
+| `.d3-lift` | hover: `translateZ` + shadow step | the landing tool tiles, `.lp-tool` (was the "03" cells) |
+| `.d3-stack` / `__card` | fanned card stack, children carry `--i`; slow orbit, paused on hover | the landing palette showcase (`--i: 0`) plus three plain sheets (was the five biggest domains) |
+| `.d3-shelf` / `__row` | depth = progress via `--d3-depth` 0..1 | /domain topic rows: each group's `ol.dm-rows` is the shelf, each `li.dm-row` (SubtopicCard) a row (§15.11); `/progress` mastery cells: each domain's `ol.pg-cells` is the shelf, each `a.pg-cell` a row (§15.15). Both set `--d3-depth` 1 / 0.7 / 0.4 / 0 by mastery |
 | `.d3-enter` | one-shot `rotateX` entrance | available; results card uses its own keyframe |
 
 Surface recipes (also in `depth.css`, so no page CSS gains an `animation:`): study plates and
 callouts lift on hover inside a `.prose` scene (`.study-page .prose > figure.atl-plate`,
 `.study-page .prose blockquote.callout`); the think-prompt body turns up from the table
 (`d3-turn-up`) when a row opens; the onward card at the seam (`.study-page .sp-onward`) sits back
-in Z and comes forward on hover; practice option backs are styled by `[data-verdict]`;
-`/progress` mastery cells stand at a Z set by `[data-level]`. Every learning-page recipe is keyed
-on a current page class (`.study-page`, or the `.d3-shelf` primitives on `/domain`); none is
-keyed on `.atl`, which is deleted (§13). `/topic` wears no 3D (§15.12).
+in Z and comes forward on hover; practice option backs are styled by `[data-verdict]`; the
+landing demo's option backs by the card's `data-state` (`.landing-page .lp-optcard[data-state]`,
+§15.13). `/progress` mastery cells no longer have a recipe of their own: they stand at a Z set
+by the `.d3-shelf__row` primitive's `--d3-depth`, which the page writes from the mastery level
+(§15.15; the old `[data-level]` page rules with their own `perspective()` / `translateZ` are
+gone). Every learning-page recipe is keyed on a current page class (`.study-page`, or the
+`.d3-shelf` primitives on `/domain`); none is keyed on `.atl`, which is deleted (§13), and none
+on `.ins`, which is deleted (§12). `/topic` wears no 3D of its own (§15.12); its flashcards
+deck is the `.d3-flip` primitive.
+
+**The flip primitive's reduced-motion fix (Phase 3, Task 3.1).** Under reduced motion a flipped
+`.d3-flip` painted **blank** on every surface: the back face's pre-turn (`rotateY(180deg)`, and
+`rotateX` for `.d3-flip--x`) sat outside the motion gate while the inner card turns only inside
+it, so the back faced away and `backface-visibility: hidden` hid it, and the front was already
+`visibility: hidden`. Both pre-turns now live inside `@media (prefers-reduced-motion:
+no-preference)`, so the resting state is a true instant face swap (`visibility` only) and the
+animated turn is unchanged. `marketing-residue.test.ts` pins it: no rule outside the gate gives
+`.d3-flip__back` a `transform`. Measured in Task 3.4 on `/practice/system-design/caching-and-cdn`
+(Chromium, dev server, 1440px): with motion, an answered card's `.d3-flip__inner` passed through
+intermediate angles (23°, 47°, 69° … 180°) during the turn, the back face carried its
+`rotateY(180deg)`, and a hit test at the card's centre landed in the back face; under
+`prefers-reduced-motion: reduce` neither the inner card nor the back face had any transform, the
+back was `visibility: visible` and the front `hidden` on the first frame after the click, and on
+a wrong answer both the chosen card and the correct one painted their backs (`Not this one`,
+`Correct`). No console errors.
 
 **Per-option rationales.** `questions.yaml` gained an optional `rationales:` list (parallel to
 `options`, validated for length and blanks). `sync-content.mjs` strips it from the slim pool and
@@ -1673,7 +1765,9 @@ publishes it in `_explanations.json` under `<id>:r`; the practice island and the
 that key and fall back to the shared `explanation` when absent. Schema: `docs/content-schema.md`.
 
 **What changed in the gates.** `check:marketing` still freezes `global.css` and still greps the two
-marketing pages for transform tokens — as a *location* rule (§12 Guard). `atlas-css.test.ts` no
+marketing pages for transform tokens — as a *location* rule (§12 Guard), which
+`marketing-residue.test.ts` also runs inside `npm test`, and `card-css.test.ts` extends to
+`DomainCard.astro`. `atlas-css.test.ts` no
 longer asserts the zero-3D thesis. Since Phase 2 (Task 2.3) it applies the same location rule to
 the learning surfaces: no `rotate` / `perspective(` / `translateZ` / `matrix3d` / `preserve-3d` in
 the style blocks of `/study`, `/topic`, `/domain`, `SubtopicCard`, `RoutePanel`, `OutlineRail` or
@@ -1687,9 +1781,9 @@ the style blocks of `/study`, `/topic`, `/domain`, `SubtopicCard`, `RoutePanel`,
 **Decision (2026-12-15, the user).** The whole site moves to Direction C, "Command": a pro-tool
 look in the style of Linear or Raycast, with dense chrome, roomy prose and a ⌘K palette at the
 centre. It ships in four phases, and the site stays shippable after each one (spec D1, D2, D7).
-**Phase 0 is implemented:** the shell, the tokens, the palette and the depth restyle. This
-section is the contract for what Phase 0 ships and for how the later phases retire §12 and §13.
-Until a phase lands, the sections it supersedes stay authoritative for their pages.
+**All four phases are implemented** (§15.5): Phase 0's shell, tokens, palette and depth
+restyle, then every page on C. This section is the contract for all of it, and §12 and §13 are
+kept as superseded history (§12's Guard paragraph is still live).
 
 - Spec (decisions D1–D8, authoritative on intent):
   `docs/superpowers/specs/2026-12-15-web-redesign-command-design.md`.
@@ -1810,7 +1904,7 @@ Escape is not a character key, so it is outside 2.1.4; `tools.ts` uses it to lea
 | **0** (implemented) | Tokens (D3 re-baseline), the shell (glass header, rail, drawer), the lazy ⌘K palette, the depth restyle | §7 (rewritten above); §8's token values (old values kept in §8's table); BaseLayout's Pagefind modal and its `/` shortcut; §13.5's header figures (now `--hdr-h`) |
 | **1** (implemented) | `/study` and `/practice` on C; section quick checks; flashcards, timer, calculator; text size, zen, notes, saved; the prose re-baseline (18px body, a measured 75–80-character line). Wires up `stores.ts`, `boe.ts` and `quickcheck.ts` | §13.2's flush-right TOC and left-rail rejection (route left, outline right); §13.5's study layout (locator, spine, route drawer, folios), including the rail-margin fix above; §13.1 GRAFT 1's body and measure figures. Atlas CSS used only by study and practice is deleted |
 | **2** (implemented) | `/domain` and `/topic` on C (§15.11, §15.12); then the atlas cleanup (Task 2.3) | §13.3 and §13.4; then **all of §13** (marked fully superseded). Deleted: `AtlasFoundation.astro` (the whole `.atl` class, every `--atl-*` token, §13 rules 7–10) and `@lib/atlas`'s channel helpers (`atlasChannel`, `atlasChannelStyle`, `atlasChannelLabel`, `ATLAS_CHANNEL_FALLBACK`) with their 7 tests; `atlas.ts` keeps `atlasTrackPosition` / `atlasNextDomain` (§5). `atlas-css.test.ts` (62 foundation tests) became the 21-test no-atlas-residue guard: no `.atl` class, `--atl-*` token or AtlasFoundation import in live `src/` or `plugins/`, `atl-` names allowlisted to the four plate classes, plus the cross-surface WCAG 2.1.4, §14 location, honesty, reading-token and plate-bleed checks. `contract.test.ts` dropped its three foundation-number checks and re-pointed the plate rule at the study page |
-| **3** | Landing, `/catalog` and `/progress` on C | §12 (the `.ins` discipline); `--ins-*` is deleted, and `check:marketing`'s location rule and the marketing tests are updated |
+| **3** (implemented) | Landing, `/catalog` and `/progress` on C (§15.13, §15.14, §15.15); then the instrument cleanup (Task 3.4) | **All of §12** (marked fully superseded; its Guard paragraph stays live). Deleted: the `.ins` wrapper, every `.ins-*` class and every `--ins-*` token (the pages stopped using them in 3.1 and 3.2; 3.4 removed the last references), `@lib/channels`' per-track `token` field (Design's was `var(--ins-brand)`; nothing read it), depth.css's `.d3-tilt.card-interactive:hover, a.card.d3-tilt:hover` rule (it only kept the old `DomainCard`'s `.card` hover lift off its tilt) and `/progress`'s page-local raw-store parser (`storedTopics()`, replaced by `@lib/stores`' new `listTopics()`). `check:marketing` is unchanged: no path moved, and both halves stay (the `global.css` freeze, the location rule over `index.astro` and `catalog.astro`). The marketing tests became **`marketing-residue.test.ts`** (11 tests), the no-instrument-residue guard: no `--ins-*` token, `.ins` selector, `ins` / `ins-*` class or `ins-` name in live `src/` or `plugins/`, `@lib/channels` names no CSS value, plus the surviving invariants (the `check:marketing` grep run inside `npm test`, the landing's §14 placements, and the `.d3-flip` reduced-motion fix). Moved or converted: `card-css.test.ts`'s two per-file "reads no --ins-* token and wears no .ins class" tests (into the guard) and `channels.test.ts`' "uses only CSS custom-property tokens, never a hex literal" (now "carries no colour"). Re-baselined: one `progress-surface.test.ts` assertion (§15.15). §14's placement table records the Phase 3 placements and the flip fix |
 
 **Through every phase:** §13.2's honesty rule (never display state the app cannot compute, an
 em dash and never a fake 0), the WCAG 2.1.4 keyboard rule above, no serif, §11's reveal-UI
@@ -2411,3 +2505,372 @@ hydration, the manifest and its count gate, the `[hidden]` companion, the withdr
 the shell and flashcards hooks, 44px targets and 320px containment, numbering and landmarks).
 `atlas-css.test.ts` and `contract.test.ts` needed no change for this page: their topic checks
 (no `<kbd>`, no ROUTES map, no keydown, no `aria-keyshortcuts`) hold on the new markup.
+
+### 15.13 Landing (Phase 3, Task 3.1)
+
+`/` on C. It replaces the instrument landing (§12, now marked superseded for this page). One
+file, `src/pages/index.astro` (markup, its `<style is:global>` and three small module scripts),
+plus the landing recipes at the end of `src/styles/depth.css`. Every page rule names
+`.landing-page`, and it reads global tokens only (the gradient CTA's two white sheen stops are
+the same literals `/domain` uses). It reads no `--ins-*` token, and it does not use
+`TRACKS[].token` either: "one orange", and the Design track's `var(--ins-brand)` only resolves
+inside `.ins`.
+
+**Layout.** `BaseLayout layout="app"`, `activeNav="home"` (no progress pill, no shared footer),
+no crumbs. One centred column, `.lp-wrap` (`max-width: 72rem`, 24px side padding, 16px below
+640px). DOM order: the welcome-back banner, the hero, `01 Try one`, `02 The library`,
+`03 How it works`, the closing band, the page's own footer. Each section head is a mono
+numbered badge, a micro label and a hairline (`.lp-sechead`).
+
+**Hero.** Chips (`Practice library · Free`, accent; `No sign-up`; `Progress stays on your
+device`), the H1 "Interviews are won before you enter the room." (the second clause muted), the
+existing lede, then two CTAs, each at least 48px: **Start learning** (`a.lp-cta` to `/catalog`,
+`--grad-primary` + `--color-on-grad`) and **Search everything** (`button.lp-ghost` with
+`data-palette-open`, `aria-haspopup="dialog"`, `aria-keyshortcuts="Meta+K Control+K"` and the
+shared `.kc` span with `data-kc-mod`, never `<kbd>`; the keycap is hidden below 768px, like the
+header trigger's). Under them, "Free, no account." and a link to `#try-one`. Then the stats,
+`dl.lp-stats` (Domains, Topics, Practice questions). **Numbers:** the tiles use `ballpark()`
+and the copy uses `ballparkText()` (both in the page, unchanged: rounded down, 5,000 steps
+above 5K); a row or track uses `fmtRow()` from `@lib/figures`. The two page-total policies print
+the topic total differently ("450+" on the tile, "400+ topics" in the copy); that is inherited
+from the instrument page and was left as is. Two columns (copy | a 31rem showcase) from 1180px;
+one column below, because at 1024px the copy column fell to about 410px and the CTAs wrapped.
+
+**The palette showcase.** The hero's 3D object: `.d3-scene > .d3-stack`, whose front card
+(`--i: 0`) is a static rendering of the palette, with three plain sheets (`.lp-sheet`, `--i`
+1 to 3) behind it. It is `aria-hidden`, holds no link and no focus stop, has no hover state and
+no pointer tilt, so it claims nothing it cannot do; the real palette is the secondary CTA. Its
+rows are real: the "Go to" list built the way `/palette-index.json` builds it, ranked by
+`rankItems` for the fixed query `cach`, highlighted by `highlightSegments`, first five shown,
+and a footer count (`N matches · M domains`) from the same ranking.
+
+**The overflow fix (measured).** The instrument hero's stack widened the page by 28px at
+390px. Chromium's scrollable overflow counts the fanned sheets UN-projected: the full
+14px-per-sheet step to the right plus about 17px of corner spill from the third sheet's 6deg Z
+turn, not the smaller on-screen fan. The showcase column reserves that: `padding-right:
+3.25rem` at every width, on top of the wrap's gutter. Measured: `scrollWidth === clientWidth`
+from 320px to 1440px in 10px steps, with the orbit paused at 0s, -7s and -14s (both
+extremes), in both themes.
+
+**01 Try one.** The ids are unchanged (`#try-one`, `#demo-quiz`, `#demo-answer`,
+`#demo-result`), and so is the data: `caching-and-cdn-031` from the slim pool with its
+fallbacks, the explanation and the `<id>:r` rationales from `_explanations.json`. Each option is
+`.lp-optcard.d3-flip`: the front is `button[data-option].lp-opt.d3-flip__front`, the back
+`.lp-opt--back.d3-flip__back` (`inert`, `aria-hidden`), with the option's rationale and a
+`PASS`/`FAIL` tag. On an answer the script disables every option, writes `data-state`
+(`pass` / `fail` / `mute`) on each button and card, turns the chosen card and then the correct
+one (a 180ms stagger, none under reduced motion), swaps `inert` and `aria-hidden` on both
+faces, opens the `<details>` (its summary is hidden once the script owns it, `data-js="1"`)
+and moves focus to the chosen card's back (`tabIndex = -1`), because the button it left is now
+inert. With JS off the `<details>` is a plain disclosure. The back-face skins are the landing
+recipe in depth.css, keyed on `.landing-page .lp-optcard[data-state]`.
+
+**A fix to the `.d3-flip` primitive (§14).** Under reduced motion a flipped card painted
+**blank**, on every surface that uses the primitive: the back face's pre-turn
+(`rotateY(180deg)`, and `rotateX` for `.d3-flip--x`) sat outside the motion gate, the inner
+card stays unturned under reduced motion, so the back faced away and `backface-visibility:
+hidden` hid it, while the front was already `visibility: hidden`. Both pre-turns now live
+inside `@media (prefers-reduced-motion: no-preference)`, so the resting state is a true
+instant face swap. Measured: under reduced motion the landing demo and the `/topic` flashcards
+deck both paint the back face, and the animated turn under no-preference is unchanged. The
+practice option cards use the same primitive.
+
+**02 The library.** One `section.lp-track` per `TRACKS` entry, in order: an `nn` mono number,
+the `h3` label, `N domains · Q+ questions` (`fmtRow`), the blurb, then `ul.lp-domains`
+(`.d3-scene`, an `auto-fit` grid of `minmax(min(100%, 17.5rem), 1fr)`, so a two-domain track
+fills its row). Each domain is one link, `a.lp-dom.d3-tilt` (`--d3-max-rot: 3deg`,
+`--d3-lift: 8px`), to `/domain/<d>`: the slug line (hidden below 640px), `cardTitle()` (the
+full title as a tooltip where it differs), the `domainBlurb()` clamped to two lines, and
+`N topics · Q+ questions`. Its shadow is the tilt's own. There is **no sticky track head** any
+more; `header-css.test.ts` was re-baselined for that by Task 3.2 (§15.14). "Browse the full
+catalog" closes the section.
+
+**03 How it works.** The lede carries the retrieval-practice rationale. Four step panels:
+Study, Quick check, Practice, Close the gaps (shell sprite icons, plus the page's own
+`lp-i-check` symbol). Then **Built-in tools**, three `.lp-tool.d3-lift` tiles, each tile
+**one control**, so its hover lift promises exactly what a click does: Flashcards is a link to
+`/topic/system-design/caching-and-cdn` (that page's Flashcards button runs the deck); Interview
+timer and Back-of-envelope calculator are `button[data-lp-action]`, whose clicks one document
+listener (`__ipLandingTools`) turns into `ip:action` (`timer`, `calculator`), exactly as the
+rail does. They use `data-lp-action`, never `data-action` (BaseLayout's rail delegate owns it),
+and they are hidden under `@media (scripting: none)`. Then **Why it is built on questions**:
+the four findings, each a figure, the claim and its citation. The findings' long paragraphs
+and the six-item feature matrix were dropped; their claims live in the step copy.
+
+**Closing and footer.** The closing band (the page's one centred moment): the H2, the gradient
+"Browse the full catalog" CTA and `N domains · N topics · N questions · always free`. Then
+`footer.lp-foot` inside `<main>` (so not a `contentinfo` landmark): Catalog, Progress and
+`↑ Top`, each 44px. `html:has(.landing-page) { scroll-behavior: auto }` keeps `↑ Top` an
+instant jump.
+
+**Welcome-back.** `#welcome-back` ships `hidden`, with its `[hidden]` companion rule. The logic
+is kept: a returning learner (3 or more days since `ip:lastvisit:v1`) with missed answers, not
+dismissed this session, sees it, and `#welcome-back-cta` points at
+`/practice/<topMissedDomain()>?review=1` (or `/progress`). **Bug fixed:** the old script ran
+twice on a cold load (the direct call plus `astro:page-load`), wrote today's stamp on the first
+pass and hid the banner on the second, so it never showed. Measured before the fix: a seeded
+14-day gap plus one miss left it hidden. Now the decision reads the stamp as it was when the
+window first loaded (`window.__ipWelcomePrev`), so every pass agrees. Dismissing stores
+`ip:welcomeback:dismissed` in `sessionStorage` and moves focus to the H1 (`tabindex="-1"`).
+
+**3D and the location rule (§12 Guard, §14).** `index.astro` has no match for
+`check:marketing`'s grep (`rotate`, `perspective(`, `translateZ`, `matrix3d`, `preserve-3d`),
+comments included. The page wears `d3-scene`, `d3-stack` / `__card`, `d3-flip` and its faces,
+`d3-tilt` and `d3-lift`, and declares no animation of its own beyond the global `anim-fade-up`
+entrance and a reduced-motion-gated `fade-in` on the answer. §14's placement table should now
+read, for the landing: `.d3-tilt` on the domain panels (the hero front tile no longer tilts),
+`.d3-lift` on the tool tiles (was the "03" cells), and `.d3-stack` on the palette showcase plus
+three sheets (was the five biggest domains); `.d3-flip` on the demo options is unchanged.
+
+**Measured** (Chromium, dev server) at 1440, 1024, 390 and 320px, both themes, plus a reduced
+motion pass: no horizontal overflow (also swept in 10px steps, above); the header stays 56px;
+the demo flips (an instant swap under reduced motion); "Search everything" opens the palette
+with focus in its combobox, and Esc returns focus to the button; all 23 internal links on the
+page answer 200 and both fragment targets exist; the calculator and timer tiles open their
+dialogs, and Esc returns focus to the calculator tile; the banner shows for a seeded returning learner,
+survives two extra `astro:page-load` passes, and dismisses; after a ClientRouter round trip
+from `/catalog` the demo binds again and two `astro:page-load` passes leave `.landing-page`'s
+HTML byte-identical. No console errors.
+
+**Tests.** No landing assertion needed re-baselining: `contract.test.ts` pins only that
+`check:marketing` greps `index.astro` and that §12's Guard paragraph names the five tokens
+(both unchanged); `card-css.test.ts` reads only `/catalog`; `header-css.test.ts` was
+re-baselined by Task 3.2 for both pages.
+
+### 15.14 Catalog (Phase 3, Task 3.2)
+
+`/catalog` on C. It replaces the instrument inventory (§12, now marked superseded for this
+page). The page no longer copies the `.ins` foundation block, wears `.ins`, or reads any
+`--ins-*` token, and neither does `DomainCard.astro`. Every rule in either file names
+`.catalog-page`, and both use global tokens only (no colour literal). The `--ins-*` namespace
+itself is untouched: the controller deletes it in Task 3.4.
+
+| Piece | File | Ships |
+| --- | --- | --- |
+| Page: hero, track sections, the mastery hydrator | `src/pages/catalog.astro` | HTML + its `<style is:global>` + one bundled module script |
+| One domain panel | `src/components/DomainCard.astro` (the historical name is kept) | HTML + its own `<style is:global>`, no script |
+
+**Layout.** `BaseLayout layout="app"`, `activeNav="catalog"` and `crumbs` (Catalog). SEO is
+unchanged (`title` "Catalog" and the same description). One centred column, `.cg-wrap`
+(`max-width: 72rem`, 24px side padding, 16px below 640px).
+
+**Hero.** Chips (`The library`, accent; `7 tracks`), the H1 "Browse by domain", the existing
+lede, then the palette's front door: `button.cg-search` with `data-palette-open`,
+`aria-haspopup="dialog"`, `aria-keyshortcuts="Meta+K Control+K"`, the search icon, the label
+"Search domains, topics and sections" and the shared `.kc` keycap (`data-kc-mod`, so it reads
+`Ctrl K` off Apple). It is a button, not a field: the palette is the search. Then the totals,
+`dl.cg-totals` (Domains · Topics · Questions), whose 1px gaps are the dividers. **The figures
+stay exact** (20 / 460 / 28,064, `toLocaleString("en-US")`): the existing asymmetry with the
+landing page's rounded-down ballparks (`@lib/figures`, `ballparkText()`) is kept, because this
+page is the inventory and the landing page the promise.
+
+**Tracks.** One `section.cg-track` per `@lib/channels` track, in `TRACKS` order, with
+`id="track-<key>"` (the anchor `atlasTrackPosition().href` links to) and
+`scroll-margin-top: var(--hdr-h, 3.5rem)`. `assertTrackCoverage()` still runs on the list the
+page renders. The head, `.cg-trackhead` (mono number, the track name as the H2,
+`N domains · Q questions`), is **sticky at every width** (it was phones only), at
+`top: var(--hdr-h, 3.5rem)`: the header's own published height (§7), never a copy.
+`header-css.test.ts` asserts that. It is glass like the header (`--color-glass` under the same
+backdrop blur), `z-index: 2` (below the rail's 30 and the header's 40), and its negative
+margin equals the column padding, so a panel scrolling under it is covered edge to edge. When
+the row is too narrow, the meta wraps under the name instead of widening the page (a 58px head
+at 320px on four of the seven tracks). Then the track's one-line blurb, then
+`ul.cg-grid.d3-scene`: `repeat(auto-fill, minmax(min(100%, 20rem), 1fr))`, which is three
+columns at most in the 72rem column, two at 1024px, one on a phone. The coming-soon section is
+kept and renders nothing today (every manifest domain is authored). **There is no filter:**
+the page never had one, and the palette is its search.
+
+**The panel** (`DomainCard`, `article.cg-card`, props `domain`, `n`, `tilt`; the old `accent`
+prop is gone). It shows the track position as a mono number (`01`, the same within-track
+numbering as /domain's `domain nn of NN` chip), the `cardTitle()` short title (the full title
+in `title=`), `N topics · Q questions` (exact), the `domainBlurb` (3 lines, 4 on a wide panel)
+and the mastery summary, pinned to the panel's foot so a row's summaries line up. **One link
+per domain, the whole panel clickable:** the title is the link to `/domain/<d>`, and its
+`::before` covers the panel. The panel is never an `<a>` itself, because it holds other links.
+Its focus ring is drawn on the panel through `:has(.cg-card__link:focus-visible)`, inside
+`@supports selector(:has(a))`. A domain with more than one catalog group (today only
+system-design, with seven) renders **wide**: its grid cell spans the row (`.cg-cell--wide`), the
+panel splits into two columns at 768px and wider, and the right column is `nav.cg-groups`, one
+link per group to `/domain/<d>#group-<key>` (the ids /domain renders) with a mono number, the
+label and the topic count. Group links sit above the stretched link (`z-index: 1`), are 44px
+targets, and drop to 36px only under `(min-width: 1024px) and (pointer: fine)`. They run in two
+columns from 1280px: at 1024px the longest label ("Advanced & Expert Deep-Dives") wrapped.
+**One orange (§15.2):** the panel wears no track colour; `--color-primary` is its only accent.
+Its text colours are `--color-text`, `--color-text-muted` and `--color-primary`, never
+`--color-text-faint` (AA on the canvas only).
+
+**The mastery summary and the honesty gate** (§13.2, §15.5). Shipped markup is the unknown
+state: `data-state="unknown"`, `—/N mastered`, the meter hidden (`visibility`, so hydrating
+never shifts a row), an empty detail line and an empty screen-reader line. The visible half is
+`aria-hidden`; the `sr-only` line carries the sentence. After the store is read:
+
+| State | When | Count | Meter | Detail | Screen reader |
+| --- | --- | --- | --- | --- | --- |
+| `known` | at least one of the domain's topics has a record | `n/N mastered` | two segments: mastered (`--color-correct`), then practised but not mastered (orange at 55%) | `k of N practised` | `Mastery: n of N topics mastered, k practised.` |
+| `none` | the store holds nothing for any of its topics | `—/N mastered` | hidden | `No record` | `Mastery: no record.` |
+
+Never "not started" (the old card's resting `Not started yet` is gone) and never a fake 0: an
+empty map says nothing about another device. The meter's two quantities are both printed in
+words, so colour never carries them alone. Only the domain's own topics count: each panel
+carries `data-cg-slugs` (its topic slugs, space-separated), so a record for a topic the catalog
+no longer lists is ignored (the old hydrator counted any `<domain>/` key and could exceed the
+total).
+
+**The hydrator.** One bundled script. Each pass makes **one** `computeMastery()` call (one read
+of `ip:answers:v1`) and one loop over `[data-cg-card]`, and writes `data-state`, the
+`--cg-m` / `--cg-p` widths and three `textContent` values, all composed from that store plus
+the panel's build-time `data-domain`, `data-cg-total` and `data-cg-slugs`. Nothing is read back
+from rendered text, so a second pass paints the same page. It runs at module load and on
+`astro:page-load`; once per window (`__ipCatalogPage`) it also repaints on a cross-tab `storage`
+event for `ip:answers:v1` and on a bfcache `pageshow`. No key is bound (§15.4).
+
+**Depth (spec D5).** The §14 placements stay: every track grid is a `.d3-scene` and every
+authored panel a `.d3-tilt`. The wide panel sets `--d3-max-rot: 2.5deg` (the primitive's own
+tuning property), so a 1,100px panel leans no further at its edges than a 360px one does at 9°.
+Neither file declares a 3D transform or an animation, and the page's hover is paint only
+(`border-color`), because the tilt owns `transform`. The `check:marketing` grep still covers
+`catalog.astro`; `card-css.test.ts` extends the same location rule to `DomainCard.astro`.
+
+**One bug removed with the old CSS.** §12's L12 rule, `html:has(.ins-catalog) body > header > div
+{ max-width: 1392px }`, outlived its header: on the Command shell the header's only `div` child
+is the 2px `.hdr-progress` line, so above 1536px the rule had been capping that line.
+
+**Measured** (Chromium, dev server) at 1440, 1024, 390 and 320px in both themes:
+`scrollWidth === clientWidth` and no element past the client width; the header row is 56px;
+every track head, once stuck, has its top at exactly 56px, flush under the header's hairline
+(the last one or two tracks cannot scroll far enough to stick); 3 / 2 / 1 grid columns; the
+group labels hold one line at 1440px; the totals fit at 320px. All 20 domain links return 200,
+the seven group anchors exist on `/domain/system-design`, and a group link lands its group
+below the header. A click anywhere on a panel resolves to its domain link (hit-tested on all 20
+panels), and the group links stay on top, also mid-tilt. With `ip:answers:v1` seeded (docker:
+one topic mastered, two more practised, plus a record for a slug docker does not list;
+system-design: one topic mastered), docker read `1/16 mastered · 3 of 16 practised`,
+system-design `1/94 · 1 of 94 practised`, the other 18 `No record`; repeated `astro:page-load`
+passes left the page's HTML byte-identical, and a ClientRouter round trip through `/domain/docker`
+repainted the same values. The hero search opened the palette with the input focused, and focus
+returned to it on close. No console errors.
+
+**Re-baselined tests.** `card-css.test.ts` is rewritten around the C markup (23 tests in three
+groups: no instrument residue and token discipline with the WCAG arithmetic; the honesty gate
+and idempotent hydration; depth, anchors, figures and targets). Its old assertions, which read
+catalog.astro's `.ins` token block, are replaced as follows: "no `color:` is the channel"
+becomes "no `--ins-*` read and no `.ins` class"; "the channel is the 2px rule and the bar fill"
+becomes "every `var()` resolves" plus "no colour literal"; "the two strings are ink with a
+fallback" becomes "the panel's text colours are the three AA text tokens"; "the channel
+arithmetic on plane-1" becomes the same arithmetic for those tokens on `--color-surface`,
+`--color-surface-2` and `--color-bg-2` in both themes. `header-css.test.ts`'s per-page loop is
+split: `/catalog` asserts its sticky `.catalog-page .cg-trackhead` (`.ins .ins-trackhead`
+before) at every width; `/` (which Task 3.1 rebuilt with no sticky track head) and `/catalog`
+both assert that any sticky rule reads `var(--hdr-h…)` and that no literal header height
+remains. The literal-copy regex now matches the `top` property (and scroll offsets), not
+`padding-top`, and the header-height check is a rule scan of any selector naming `body > header`
+or `.app-hdr` (it was keyed on `html:has(.ins…)`). `contract.test.ts` needed no change: its
+`check:marketing` pin still lists `catalog.astro`, and §12's Guard sentence is intact.
+
+### 15.15 Progress page (Phase 3, Task 3.3)
+
+`/progress` on C. It replaces the pre-C dashboard: the Tailwind `card` stat strip, the per-domain
+`--accent-*` tints, the `.mastery-cell` grid with its page-local `perspective()` / `translateZ`
+rules, and the `🔁` due banner. One file, `src/pages/progress.astro` (markup, one
+`<style is:global>` block and one bundled script). Every rule names `.progress-page`, it uses
+global tokens only (no colour literal, one orange), and its CSS declares no animation and no 3D
+transform.
+
+**Shell.** `BaseLayout layout="app"`, `activeNav="progress"` (the rail and the header pill mark
+Progress) and `crumbs` (`Progress`). The content is one centred `.pg-wrap` (max 72rem), in this
+order: hero, stat tiles, empty state, review queue, study aids, mastery, reset.
+
+**Hero.** Chips `This browser only` (accent), `20 domains`, `460 topics`, `N questions` (build
+time, `@lib/catalog`), the H1 `Your progress`, and a lede that says every figure comes from this
+browser's storage.
+
+**Stat tiles** (`dl.pg-tiles`; 2 columns below 640px with the last tile spanning both, 3 from
+640px, 5 from 1024px). Every value ships `—`; the build-time caption says what the tile measures.
+
+| Tile | Source | After the read |
+| --- | --- | --- |
+| Streak | `readStreak()` + `displayStreak()` | `n` and `day(s) in a row · best n`; `—` and `No practice day recorded` when no streak was ever stored |
+| Answered | `readAnswers()` (distinct questions, latest attempt) | the count, `across N topics`; a real `0` with `None in this browser yet` |
+| Accuracy | the same map | `75%` and `24 of 32, latest attempt`; `—` with no answers (nothing to divide) |
+| Due | `dueIds()` | the count and `Ready to review now`, or `Next one in N days` (earliest future `srsOf().due`); `—` with no answers |
+| Mastered topics | `computeMastery()` over the catalog's topics | `n/460` and `f familiar · a attempted` |
+
+**Empty state.** `#pg-empty` ships `hidden` and is shown only once the answer store is read and
+holds nothing: what fills the page in, and the gradient `Open the catalog` CTA (`--grad-primary`
++ `--color-on-grad`).
+
+**Review queue.** `#pg-review` ships `hidden` and is shown when anything is due or missed. Two
+cards, each `hidden` until its total is above 0: `#pg-due` (`dueIds()`, the existing
+`/practice/<d>?due=1` route) and `#pg-missed` (answers whose latest outcome is wrong, the
+existing `/practice/<d>?review=1` route that `/domain` and `/topic` also use). Each card prints
+its total and one chip per domain: the existing banner's order (most first) and cap (6), ties in
+catalog order, and only domains the catalog knows. A chip's count is `aria-hidden`, with an
+`sr-only` `, N due` / `, N missed`.
+
+**Study aids** (`@lib/stores`, read only; they never reach `computeMastery()`, the SRS schedule
+or the streak). Three panels: **Self-ratings** (`ip:confidence:v1`: a tally of `Interview
+ready` / `Shaky` / `Needs review` with the `pg-g-ready|shaky|review` glyphs, then one row per
+topic with its per-rating counts, linking to `/topic/<d>/<s>`, whose manifest shows every mark),
+**Saved sections** (`ip:saved:v1`, `N saved`, linking to `/study/<d>/<s>`) and **Notes**
+(`ip:notes:v1`: the first non-empty line, cut at 90 characters, and the edit date, linking to
+`/study/<d>/<s>`). Counts ship `—`, rows are most recent first (the record's `ts`), the first 6
+are listed and the rest sit in a native `<details>` "Show N more", and an empty panel shows its
+hint (shipped `hidden`) saying where the mark is made. The script lists each store's topics
+through **`listTopics("confidence" | "saved" | "notes")`** (§5, added in Task 3.4: each topic
+key with its record's `ts`), then reads each payload through `readConfidence` / `readSaved` /
+`readNote`, so the coercion stays in `stores.ts` and the page never parses a raw store (it did
+until Task 3.4, through a page-local `storedTopics()`). Keys the catalog does not know are
+dropped. Rows are built with `createElement` and
+`textContent` (a note is user text and is never parsed as HTML).
+
+**Mastery.** One panel per domain (`.pg-doms`, `auto-fill` of `min(100%, 21rem)` columns;
+system-design, the one grouped domain, spans the row and labels its seven groups). The head links
+the title to `/domain/<d>` and prints `—/N mastered`; under it a mastered / familiar / attempted
+stacked bar ships `hidden` (an empty track before the read would picture a zero). Then one cell
+per topic, numbered from `getDomainSequence()` (as /domain, /topic and /study number it), each a
+44px link to `/topic/<d>/<s>`. The vocabulary and glyph drawings are §15.11's (`pg-g-*` copies the
+page's `dm-g-*`): `Mastered` (≥80% over `MASTERY_MIN_SEEN`+ seen), `Familiar`, `Attempted`, and
+`No record`, never "not started". A legend names all four. A cell ships `data-level="unknown"`:
+its number, no glyph, and an empty `sr-only` status span. The script writes `data-level`, the
+glyph `href`, the status span (`, Mastered · 92% of 12 seen`) and the hover `title`, composed from
+the cell's `data-key` / `data-title` / `data-n` and the store. **Depth (spec D5):** each cell
+list is a `.d3-shelf` and each cell a `.d3-shelf__row` with `--d3-depth` 1 / 0.7 / 0.4 / 0, so
+the §14 recipe "mastery cells stand at a Z set by the level" now runs on the shelf primitive in
+`depth.css` (flat below 768px) instead of page CSS; §14's placement table and surface-recipe
+sentence record it (updated in Task 3.4).
+
+**Reset.** `#reset-progress` (`resetProgress`) and `#reset-activity` (`resetActivity`), restyled
+as 44px danger buttons, each behind its original `confirm()` text, unchanged. A confirmed reset
+repaints the page from the stores and writes what it cleared into a `role="status"` line. Neither
+touches the study aids (the section says so).
+
+**Hydration.** One pass per `astro:page-load`: `computeMastery()`, `readAnswers()` and `dueIds()`
+once each (never per cell), `readStreak()` + `displayStreak()`, and the three study-aid stores as
+above. Every write is a whole value (`textContent =`, `dataset.level =`, `hidden =`,
+`replaceChildren`); nothing is read back from rendered text. Once per window (`__ipProgressPage`)
+it also listens for `astro:page-load`, a cross-tab `storage` event on any of the five stores, and
+a bfcache `pageshow`; each reset button binds once (`dataset.bound`). It binds no key and prints
+no keycap (§15.4). The header pill is BaseLayout's and is unchanged, so after a reset it updates
+on the next navigation, as before.
+
+**Measured** (Chromium, dev server, isolated context): an empty store, then seeded answers (32
+across 6 topics), a streak, ratings, saved sections and 8 notes (plus a stale key and an empty
+note, both dropped), at 1440, 1024, 390 and 320px in both themes. `scrollWidth === clientWidth`
+at every width, the header row stays 56px, every link and button is at least 44px tall at 390,
+and cells are 45–49px. Reset progress and Reset activity each cleared only their keys after the
+confirmation, and changed nothing when it was dismissed. Repeated `astro:page-load` passes left
+the page's HTML byte-identical, a Catalog → Progress round trip through ClientRouter re-hydrated
+with one binding per button, and the console had no errors.
+
+**Tests.** New `progress-surface.test.ts` (36 tests in nine groups: CSS discipline and the depth
+placement, honesty, the `[hidden]` companions, no keys, the store reads and no writes, idempotent
+hydration, the routes, the resets, and layout, 44px and 320px containment). No existing test
+pinned this page's markup, so nothing was re-baselined. **Task 3.4 re-baselined one of its
+assertions:** "reads the study aids through their @lib/stores accessors" pinned the single raw
+`localStorage.getItem` inside `storedTopics()`; it now asserts no `localStorage`, `JSON.parse`
+or `storedTopics` in the script and exactly one `listTopics("…")` call per store. Measured after
+the change (dev server): with seeded ratings, saved sections and notes (plus a stale key, an
+unparseable rating, an empty saved list, an empty note and a note with a corrupt `ts`), the three
+panels read `3 sections · 2 topics`, `2 sections · 1 topic` and `2 topics`, rows most recent
+first, the corrupt-`ts` note last with no date, and the stale, unparseable and empty records
+dropped.

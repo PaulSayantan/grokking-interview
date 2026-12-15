@@ -26,8 +26,8 @@
  * 44px, and the height itself is published as `--hdr-h` next to the header.
  *
  * What this file asserts is the SHAPE that keeps it true: one declaration, no
- * literal copies, no marketing rule reaching into the shared header. The pixel
- * measurements can only be taken in a browser, so they are recorded above.
+ * literal copies, no page rule reaching into the shared header. The pixel
+ * measurements can only be taken in a browser, so they are recorded here.
  *
  * RE-BASELINED for the Command shell (spec §3, plan Task 0.2): the header is now
  * one 56px row at every width, so `--hdr-h` is `3.5rem` (was `4.3125rem`, 69px)
@@ -36,6 +36,23 @@
  * 390, 1024 and 1440px, both themes, on /, /catalog, /progress, /domain, /topic,
  * /study and /practice: the header is 56px and every header item lies inside the
  * client width.
+ *
+ * RE-BASELINED for Phase 3 (plan Tasks 3.1 and 3.2): both marketing pages left the
+ * `.ins` system. The one per-page loop is split, because the two pages no longer
+ * stick the same thing:
+ *  - `/catalog` (§15.14) still has a sticky track head, now `.catalog-page
+ *    .cg-trackhead`, sticky at EVERY width (it was phones only). Measured in
+ *    Chromium on the dev server at 320, 390, 1024 and 1440px, both themes: every
+ *    stuck head's top is exactly 56px, the header's bottom edge.
+ *  - `/` (§15.13) has no sticky track head any more. What is asserted for it is
+ *    what still exists: no literal header-height copy, and ANY sticky rule it gains
+ *    must read `var(--hdr-h…)`.
+ * The literal-copy regex now matches the `top` property itself (and the
+ * `scroll-margin-top` / `scroll-padding-top` offsets), not `padding-top`: the new
+ * landing hero has an unrelated `padding-top: 3.5rem`, which `\btop:` matched.
+ * The "no page changes the header's height" check is now a rule scan: no page rule
+ * whose selector names the shared header (`body > header`, `.app-hdr`) may set a
+ * property that changes its height, replacing a regex keyed on `html:has(.ins…)`.
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -50,7 +67,17 @@ const index = read("../pages/index.astro");
 
 /** Comment-stripped, because these comments quote the very values asserted absent. */
 const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "");
-const pages = { catalog: strip(catalog), index: strip(index) } as const;
+/** Every `<style …>` block's body, comments stripped. */
+const styles = (src: string) =>
+  [...strip(src).matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n");
+/** `{ selector, body }` for every innermost rule (an `@media` wrapper is skipped). */
+const rules = (css: string) =>
+  [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    selector: m[1].trim(),
+    body: m[2],
+  }));
+
+const pages = { catalog: styles(catalog), index: styles(index) } as const;
 
 describe("the header's height is declared once, in BaseLayout", () => {
   it("publishes --hdr-h, and only one value for it", () => {
@@ -78,39 +105,58 @@ describe("the header's height is declared once, in BaseLayout", () => {
 });
 
 describe("the pages that stick below it consume the property, not the number", () => {
-  for (const [name, src] of Object.entries(pages)) {
-    it(`${name}: the sticky track head reads var(--hdr-h)`, () => {
-      expect(src).toMatch(
-        /\.ins \.ins-trackhead \{[^}]*position: sticky; top: var\(--hdr-h, 3\.5rem\)/,
-      );
+  it("catalog: the sticky track head reads var(--hdr-h)", () => {
+    const head = rules(pages.catalog).find((r) => r.selector === ".catalog-page .cg-trackhead");
+    expect(head, "no `.catalog-page .cg-trackhead` rule").toBeDefined();
+    expect(head!.body).toMatch(/position:\s*sticky;/);
+    expect(head!.body).toMatch(/top:\s*var\(--hdr-h, 3\.5rem\);/);
+  });
+
+  it("catalog: the track head is sticky at every width, not inside a media query", () => {
+    // Phones only, it used to be. The base rule (outside any @media) carries it now.
+    const base = pages.catalog.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+    expect(base).toMatch(/\.catalog-page \.cg-trackhead \{[^}]*position:\s*sticky/);
+  });
+
+  for (const [name, css] of Object.entries(pages)) {
+    it(`${name}: every sticky rule sticks at var(--hdr-h), never at a number`, () => {
+      for (const r of rules(css).filter((x) => /position:\s*sticky/.test(x.body))) {
+        expect(r.body, `${r.selector} sticks without --hdr-h`).toMatch(
+          /(?:^|[;\s])top:\s*(?:var\(--hdr-h[,)]|calc\([^;]*var\(--hdr-h)/,
+        );
+      }
     });
 
     it(`${name}: keeps no literal copy of the header height`, () => {
       // 6.3125rem was the hand-maintained 101px wrapped-header copy and 4.3125rem
       // the old 69px one-row height: neither may come back. The current one-row
       // height (3.5rem = 56px) may be an offset ONLY as the var() fallback; a bare
-      // `top: 3.5rem` / `top: 56px` is a second copy. (3.5rem is matched at `top:`
-      // only, because the landing page uses it as an unrelated min-height.)
-      expect(src).not.toContain("6.3125rem");
-      expect(src).not.toContain("4.3125rem");
-      expect(src, "a literal copy of the header height").not.toMatch(
-        /\btop:\s*(?:3\.5rem|56px)\b/,
+      // `top: 3.5rem` / `top: 56px` (or a scroll margin of it) is a second copy.
+      // `padding-top` / `margin-top` are not offsets under the header and are not
+      // matched: the landing hero's `padding-top: 3.5rem` is unrelated.
+      expect(css).not.toContain("6.3125rem");
+      expect(css).not.toContain("4.3125rem");
+      expect(css, "a literal copy of the header height").not.toMatch(
+        /(?:^|[^\w-])(?:scroll-margin-|scroll-padding-)?top:\s*(?:3\.5rem|56px)\b/m,
       );
     });
   }
 
   /**
-   * L12's `max-width: 1392px` on the header's inner div still reaches shared chrome
-   * above 1536px — it widens the content box and cannot change the row height. What
-   * may not come back is a rule that makes the header TALLER on a page whose sticky
-   * offset assumes one row.
+   * The shared header is BaseLayout's. A page may not restyle it in any way that
+   * changes its height, because every sticky offset on every page assumes the one
+   * `--hdr-h` row. (Phase 3 also deleted /catalog's L12 rule, `html:has(.ins-catalog)
+   * body > header > div { max-width: 1392px }`: on the Command shell the header's
+   * only `div` child is the 2px progress line, so it had been widening that.)
    */
-  it("no marketing page can change the shared header's HEIGHT any more", () => {
-    for (const [name, src] of Object.entries(pages)) {
-      expect(src, `${name} restyles shared chrome`).not.toMatch(
-        /html:has\(\.ins[\w-]*\) body > header > div \{[^}]*(flex-wrap|row-gap|padding|min-height|height)/,
-      );
-      expect(src, `${name} still wraps the shared header`).not.toContain(
+  it("no marketing page can change the shared header's HEIGHT", () => {
+    for (const [name, css] of Object.entries(pages)) {
+      for (const r of rules(css).filter((x) => /body\s*>\s*header|\.app-hdr\b/.test(x.selector))) {
+        expect(r.body, `${name} restyles the shared header: ${r.selector}`).not.toMatch(
+          /(?:^|[;\s])(?:height|min-height|max-height|padding(?:-top|-bottom|-block)?|flex-wrap|row-gap|line-height|font-size)\s*:/,
+        );
+      }
+      expect(css, `${name} still wraps the shared header`).not.toContain(
         "flex-wrap: wrap; row-gap",
       );
     }

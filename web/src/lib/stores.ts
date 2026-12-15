@@ -252,6 +252,38 @@ export function writeNote(topicKey: string, text: string): void {
   updateTopic(NOTES_KEY, coerceNote, topicKey, () => (next === "" ? null : next));
 }
 
+// --- enumerating the topic-keyed stores ------------------------------------
+
+/** A topic-keyed store, by the name a caller uses for it. */
+export type TopicStoreName = "confidence" | "saved" | "notes";
+
+/** One topic a topic-keyed store holds: its `<domain>/<slug>` key and when it was touched. */
+export interface StoredTopic {
+  key: string;
+  /** epoch ms of the record's last write; 0 when the stored `ts` is missing or corrupt. */
+  ts: number;
+}
+
+/**
+ * The topics one of the three topic-keyed stores holds, most recently touched
+ * first (ties keep the stored order). Only records whose payload survives the
+ * store's own coercion are listed, so every key here reads back non-empty through
+ * `readConfidence` / `readSaved` / `readNote`. The caller reads each payload
+ * through those accessors; this only enumerates. Never throws; `[]` without
+ * storage.
+ */
+export function listTopics(store: TopicStoreName): StoredTopic[] {
+  const t =
+    store === "confidence"
+      ? readTopics(CONFIDENCE_KEY, coerceConfidence).t
+      : store === "saved"
+        ? readTopics(SAVED_KEY, coerceSaved).t
+        : readTopics(NOTES_KEY, coerceNote).t;
+  return Object.keys(t)
+    .map((key) => ({ key, ts: t[key].ts }))
+    .sort((a, b) => b.ts - a.ts);
+}
+
 // --- flashcards ------------------------------------------------------------
 
 type FlashRecord = { ok: number; again: number; last: number };

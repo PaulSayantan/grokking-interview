@@ -1,27 +1,35 @@
 /**
- * Guards A11Y-4: the catalog card may wear its channel colour, but never as TEXT.
+ * /catalog and its domain panel (`DomainCard.astro`) on Direction C "Command"
+ * (CONTRACT.md §15.14, plan Task 3.2).
  *
- * The rule is the marketing foundation's own (CONTRACT.md §13 rule 9, and the same
- * arithmetic `atlas-css.test.ts` ran for `.atl` until Phase 2 deleted that
- * foundation): a channel colour is legal as TEXT
- * on the PAGE GROUND only, and legal as a GRAPHIC (>=3:1) on the raised planes.
- * `DomainCard` sits on `--ins-row-bg`, which is plane-1 in BOTH themes, and it used
- * to paint two strings — the mastery `%` numeral and the `Browse` label — in
- * `var(--ins-ch)`. Computed below: the Craft & Data channel is 4.49:1 there in dark
- * theme, an AA failure on two of the twenty cards, and light theme's worst channel
- * clears by 0.07. Nothing in the card's own render can detect that, and no other
- * test in this suite reads the `.ins` token block, so it went unnoticed.
+ * RE-BASELINED for Phase 3. This file used to guard A11Y-4 on the instrument card:
+ * a TRACK COLOUR (`--ins-ch`) could be the card's 2px top rule and its bar fill but
+ * never its text, because the card sat on `--ins-row-bg` (plane-1) where the Craft &
+ * Data channel measured 4.49:1. Its three groups were the `--ins-ch`-never-as-text
+ * shape, the two ink strings (`.mastery-pct`, `.browse`) with their fallbacks, and the
+ * channel-on-plane-1 arithmetic read out of catalog.astro's `.ins` token block.
+ * Phase 3 retired the whole premise: the panel wears NO track colour (one orange,
+ * §15.2), and catalog.astro no longer declares an `.ins` block to read. Named
+ * re-baselines, old -> new:
+ *  - "no `color:` in the card is the channel"        -> no `--ins-*` read and no `.ins`
+ *    class in either file (the channel is gone, not just kept off text);
+ *  - "the channel carries the track as the rule and the bar fill" -> every `var()`
+ *    resolves to a global token (§8), the shell, depth.css or the page's own `--cg-*`,
+ *    and no colour literal appears in either style block;
+ *  - "the two strings are ink with a token fallback"  -> every text colour on the panel
+ *    is `--color-text`, `--color-text-muted` or `--color-primary` (never
+ *    `--color-text-faint`, which is AA on the canvas only);
+ *  - "the numbers behind rule 9, on plane-1"           -> the same WCAG arithmetic, run
+ *    for those three tokens on the grounds the panel paints (`--color-surface`, its
+ *    `--color-surface-2` hover, the coming-soon `--color-bg-2`), in both themes.
+ * Added for the C page: the honesty gate and idempotent hydration of the mastery
+ * summary, the depth placements and the location rule, the anchors the page and its
+ * panels link to, the exact totals, and the 44px group targets.
  *
- * What is asserted, therefore, is the SHAPE that cannot regress silently:
- *  1. `--ins-ch` appears in DomainCard only in graphic properties (border / bar
- *     fill), never in a `color:`.
- *  2. The two strings resolve to the ink tokens, with a fallback, like every other
- *     value in that component.
- *  3. The arithmetic that makes rule 9 true — recorded here so the next person does
- *     not have to trust the prose.
- *
- * The token values come from `catalog.astro`'s `.ins` block and from `global.css`'s
- * accents, which is where the card actually resolves them.
+ * CONVERTED in Task 3.4: the two per-file tests "<file>: reads no --ins-* token and
+ * wears no .ins class" (catalog.astro, DomainCard.astro) left this file for the
+ * tree-wide "no instrument residue" guard in `marketing-residue.test.ts`, which
+ * covers both files and every other live source.
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -33,17 +41,33 @@ const read = (rel: string) =>
 
 const card = read("../components/DomainCard.astro");
 const catalog = read("../pages/catalog.astro");
-const globalRaw = read("../styles/global.css");
+const domainPage = read("../pages/domain/[domain].astro");
+const globalCss = read("../styles/global.css").replace(/\/\*[\s\S]*?\*\//g, "");
+const depthCss = read("../styles/depth.css");
+const baseLayout = read("../layouts/BaseLayout.astro");
 
-/** The card's `<style>` body, comments stripped — the prose names the very
- *  properties this file asserts are absent. */
-const cardCss = (() => {
-  const open = card.lastIndexOf("<style>");
-  expect(open, "DomainCard must carry a <style> block").toBeGreaterThan(-1);
-  return card.slice(open, card.lastIndexOf("</style>")).replace(/\/\*[\s\S]*?\*\//g, "");
-})();
+/** Block comments, Astro `{/* … *\/}` comments and line comments, removed. */
+const strip = (src: string) =>
+  src
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+/** Every `<style …>` block's body, comments stripped. */
+const styles = (src: string) =>
+  [...strip(src).matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n");
+/** The page's bundled `<script>` (the hydrator), comments stripped. */
+const script = (src: string) =>
+  [...strip(src).matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
+/** `{ selector, body }` for every innermost rule (an `@media` wrapper is skipped). */
+const rules = (css: string) =>
+  [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].trim(), body: m[2] }));
 
-// --- WCAG arithmetic (the same four functions atlas-css.test.ts uses) -------
+const files = { "catalog.astro": catalog, "DomainCard.astro": card } as const;
+const cardCss = styles(card);
+const pageCss = styles(catalog);
+const hydrator = script(catalog);
+
+// --- WCAG arithmetic (the same functions tokens-contrast.test.ts uses) ------
 
 function hex(h: string): number[] {
   const s = h.replace("#", "");
@@ -60,109 +84,175 @@ function contrast(a: string, b: string): number {
   const [hi, lo] = [luminance(hex(a)), luminance(hex(b))].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 }
-
-/** A `{ … }` block body, by the selector that opens it. */
-function block(src: string, selector: string): string {
-  const at = src.indexOf(selector);
-  expect(at, `no ${selector} block`).toBeGreaterThan(-1);
-  const open = src.indexOf("{", at);
-  return src.slice(open, src.indexOf("}", open));
+function themeBlock(selector: string): Map<string, string> {
+  const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = globalCss.match(new RegExp(`^${esc}\\s*\\{([^}]*)\\}`, "m"));
+  if (!m) throw new Error(`theme block not found in global.css: ${selector}`);
+  return new Map([...m[1].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((x) => [x[1], x[2].trim()]));
 }
-const insBlock = {
-  dark: block(catalog, "\n  .ins {"),
-  light: block(catalog, '[data-theme="light"] .ins {'),
+const THEMES = {
+  dark: themeBlock(':root,\n[data-theme="dark"]'),
+  light: themeBlock('[data-theme="light"]'),
 } as const;
-
-function insToken(theme: "dark" | "light", name: string): string {
-  const m = insBlock[theme].match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`));
-  if (!m) throw new Error(`${name} is not a 6-digit hex in the ${theme} .ins block`);
-  return m[1];
-}
-/** A `--accent-*` value out of global.css, per theme. */
-function globalToken(theme: "dark" | "light", name: string): string {
-  const cut = globalRaw.indexOf('[data-theme="light"]');
-  const region = theme === "dark" ? globalRaw.slice(0, cut) : globalRaw.slice(cut);
-  const m = region.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`));
-  if (!m) throw new Error(`${name} not found in the ${theme} half of global.css`);
-  return m[1];
-}
-function channelValue(theme: "dark" | "light", token: string): string {
-  const name = token.slice("var(".length, -1);
-  return name.startsWith("--ins-") ? insToken(theme, name) : globalToken(theme, name);
+function color(theme: keyof typeof THEMES, name: string): string {
+  const v = THEMES[theme].get(name);
+  expect(v, `${name} must be a 6-digit hex in the ${theme} block`).toMatch(/^#[0-9a-fA-F]{6}$/);
+  return v!;
 }
 
-const THEMES = ["dark", "light"] as const;
+// --- 1. one orange, global tokens only ------------------------------------
+// (The "no instrument residue" pair that opened this group moved to the tree-wide
+// guard, `marketing-residue.test.ts`, in Task 3.4.)
 
-// --- 1. the shape ---------------------------------------------------------
-
-describe("DomainCard wears its channel as a graphic, never as text", () => {
-  it("no `color:` in the card is the channel", () => {
-    const offenders = [...cardCss.matchAll(/([\w-]+)\s*:\s*var\(--ins-ch[^;]*;/g)]
-      .map((m) => m[1])
-      .filter((prop) => /(^|-)color$/.test(prop) && prop !== "border-color" && prop !== "border-top-color");
-    expect(offenders, `--ins-ch used as text in: ${offenders.join(", ")}`).toEqual([]);
-  });
-
-  it("the channel still carries the card's track, as the 2px rule and the bar fill", () => {
-    expect(cardCss).toMatch(/border-top:\s*2px solid var\(--ins-ch/);
-    expect(cardCss).toMatch(/\.mastery-bar\s*\{[^}]*background:\s*var\(--ins-ch/);
-  });
-
-  it("the two former channel-as-text strings are ink, with a token fallback", () => {
-    for (const sel of [".mastery-pct", ".browse"]) {
-      const body = block(cardCss, sel + " {");
-      expect(body, `${sel} lost its ink colour`).toMatch(
-        /color:\s*var\(--ins-ink,\s*var\(--color-text\)\)/,
-      );
-    }
-  });
-});
-
-// --- 2. the arithmetic that makes the rule true ---------------------------
-
-describe("the numbers behind rule 9, on the ground this card actually sits on", () => {
-  /** The card's own background: `.ins .domain-card { background-color: --ins-row-bg }`. */
-  it("the card's ground is plane-1 in both themes", () => {
-    expect(catalog).toMatch(/\.ins \.domain-card \{[^}]*background-color:\s*var\(--ins-row-bg\)/);
-    for (const theme of THEMES) {
-      expect(insBlock[theme]).toMatch(/--ins-row-bg:\s*var\(--ins-plane-1\)/);
+describe("/catalog and DomainCard: one orange, global tokens only (§15.2)", () => {
+  it("every page and panel selector names .catalog-page (no rule can leak to another page)", () => {
+    for (const css of [pageCss, cardCss]) {
+      expect(rules(css).length, "the rule scan found nothing to check").toBeGreaterThan(10);
+      for (const r of rules(css)) {
+        for (const part of r.selector.split(",")) {
+          expect(part, `unscoped selector: ${part.trim()}`).toContain(".catalog-page");
+        }
+      }
     }
   });
 
-  it("dark: at least one channel FAILS 4.5:1 as text on plane-1 — the whole reason", () => {
-    const plane1 = insToken("dark", "--ins-plane-1");
-    const worst = Math.min(
-      ...TRACKS.map((t) => contrast(channelValue("dark", t.token), plane1)),
-    );
-    // Craft & Data, `--accent-violet` #8B5CF6 on #101010: 4.49:1.
-    expect(worst).toBeLessThan(4.5);
+  it("every var() resolves to a global token, the shell, depth.css or the page's own --cg-*", () => {
+    const declared = new Set<string>();
+    for (const src of [globalCss, depthCss, baseLayout, pageCss, cardCss]) {
+      for (const m of src.matchAll(/(--[\w-]+)\s*:/g)) declared.add(m[1]);
+    }
+    // The meter's two widths are written by the hydrator (and read with a 0% fallback).
+    for (const m of hydrator.matchAll(/setProperty\("(--[\w-]+)"/g)) declared.add(m[1]);
+    expect(declared.has("--cg-m") && declared.has("--cg-p")).toBe(true);
+    for (const css of [pageCss, cardCss]) {
+      for (const m of css.matchAll(/var\(\s*(--[\w-]+)/g)) {
+        expect(declared.has(m[1]), `${m[1]} is declared nowhere`).toBe(true);
+      }
+    }
   });
 
-  it("light: no channel clears 4.5:1 by more than a hair either", () => {
-    const plane1 = insToken("light", "--ins-plane-1");
-    const worst = Math.min(
-      ...TRACKS.map((t) => contrast(channelValue("light", t.token), plane1)),
-    );
-    expect(worst).toBeLessThan(4.7); // amber #9a6700 on #f6f8fa: 4.57:1
+  it("no colour literal in either style block: tokens only, so both themes apply", () => {
+    for (const css of [pageCss, cardCss]) {
+      expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(css).not.toMatch(/\b(?:rgba?|hsla?)\(/);
+    }
   });
 
-  for (const theme of THEMES) {
-    it(`${theme}: ink clears 4.5:1 as text on plane-1, by a wide margin`, () => {
-      const plane1 = insToken(theme, "--ins-plane-1");
-      expect(contrast(insToken(theme, "--ins-ink"), plane1)).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(insToken(theme, "--ins-ink-2"), plane1)).toBeGreaterThanOrEqual(4.5);
-    });
+  it("the panel's text colours are the three AA text tokens, never --color-text-faint", () => {
+    const used = new Set(
+      [...cardCss.matchAll(/(?:^|[;{\s])color:\s*var\((--[\w-]+)/g)].map((m) => m[1]),
+    );
+    expect([...used].sort()).toEqual(["--color-primary", "--color-text", "--color-text-muted"]);
+    expect(cardCss + pageCss).not.toContain("--color-text-faint");
+  });
 
-    it(`${theme}: every channel still clears 3:1 as a GRAPHIC on plane-1`, () => {
-      const plane1 = insToken(theme, "--ins-plane-1");
-      for (const t of TRACKS) {
-        const value = channelValue(theme, t.token);
-        const ratio = contrast(value, plane1);
-        expect(
-          ratio,
-          `${t.label} (${value}) on plane-1 in ${theme} is ${ratio.toFixed(2)}:1`,
-        ).toBeGreaterThanOrEqual(3);
+  for (const theme of ["dark", "light"] as const) {
+    it(`${theme}: each of them clears 4.5:1 on every ground the panel paints`, () => {
+      for (const ground of ["--color-surface", "--color-surface-2", "--color-bg-2"]) {
+        for (const text of ["--color-text", "--color-text-muted", "--color-primary"]) {
+          const ratio = contrast(color(theme, text), color(theme, ground));
+          expect(ratio, `${text} on ${ground} in ${theme}: ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+        }
       }
     });
   }
+});
+
+// --- 2. the honesty gate and idempotent hydration --------------------------
+
+describe("the mastery summary claims nothing it cannot compute (§13.2, §15.5)", () => {
+  it("ships the unknown state: an em dash, an empty detail and an empty screen-reader line", () => {
+    expect(card).toMatch(/data-cg-mastery data-state="unknown"/);
+    expect(card).toMatch(/data-cg-mastered>—</);
+    expect(card).toMatch(/data-cg-detail><\/span>/);
+    expect(card).toMatch(/data-cg-sr><\/span>/);
+  });
+
+  it("hides the meter until the store has a record (an empty bar would read as 0)", () => {
+    expect(card).toMatch(/class="cg-meter" aria-hidden="true"/);
+    expect(cardCss).toMatch(
+      /\[data-state="unknown"\] \.cg-meter,\s*\.catalog-page \.cg-mastery\[data-state="none"\] \.cg-meter \{\s*visibility: hidden;/,
+    );
+  });
+
+  it("uses the C vocabulary, and never 'not started'", () => {
+    expect(hydrator).toContain('"No record"');
+    expect(hydrator).toMatch(/practised/);
+    for (const src of [card, catalog]) expect(strip(src)).not.toMatch(/not started|Not started/);
+  });
+
+  it("makes one computeMastery() call per pass and reads no other store", () => {
+    expect(hydrator.match(/computeMastery\(\)/g)).toHaveLength(1);
+    expect(hydrator).not.toMatch(/localStorage|readStore|readAnswers|readConfidence/);
+  });
+
+  it("counts only the domain's own topics, from build-time attributes", () => {
+    expect(card).toMatch(/data-cg-slugs=\{slugs\}/);
+    expect(hydrator).toMatch(/card\.dataset\.cgSlugs/);
+    expect(hydrator).toMatch(/mastery\[`\$\{domain\}\/\$\{slug\}`\]/);
+  });
+
+  it("never reads the DOM it wrote: every textContent is an assignment, no innerHTML", () => {
+    const all = hydrator.match(/\.textContent\b/g) ?? [];
+    const writes = hydrator.match(/\.textContent\s*=/g) ?? [];
+    expect(all.length).toBeGreaterThan(0);
+    expect(writes.length, "a textContent read").toBe(all.length);
+    expect(hydrator).not.toMatch(/innerHTML|innerText|getAttribute\(/);
+  });
+
+  it("binds its window listeners once, and repaints on page-load, storage and bfcache", () => {
+    expect(hydrator).toMatch(/addEventListener\("astro:page-load", hydrateCatalog\)/);
+    expect(hydrator).toMatch(/__ipCatalogPage/);
+    expect(hydrator).toMatch(/e\.key === ANSWERS_KEY/);
+    expect(hydrator).toMatch(/e\.persisted/);
+  });
+
+  it("binds no key at all (§15.4: Cmd/Ctrl+K is the palette loader's)", () => {
+    for (const src of [catalog, card]) expect(strip(src)).not.toMatch(/keydown|keyup|keypress/);
+  });
+});
+
+// --- 3. structure: depth, links, figures, targets --------------------------
+
+describe("the page keeps its depth placements, its anchors and its figures", () => {
+  it("keeps the §14 placements: .d3-scene grids and the DomainCard tilt", () => {
+    expect(catalog).toMatch(/class="cg-grid d3-scene"/);
+    expect(catalog).toMatch(/<DomainCard domain=\{d\} n=\{i \+ 1\} tilt \/>/);
+    expect(card).toMatch(/tilt && "d3-tilt"/);
+  });
+
+  it("declares no 3D transform in either file (the location rule, extended to the card)", () => {
+    for (const [name, src] of Object.entries(files)) {
+      expect(src, `${name} carries a transform token`).not.toMatch(
+        /rotate|perspective\(|translateZ|matrix3d|preserve-3d/,
+      );
+    }
+  });
+
+  it("renders the #track-<key> anchor @lib/atlas links to, for every track", () => {
+    expect(catalog).toMatch(/id=\{`track-\$\{t\.key\}`\}/);
+    expect(TRACKS.length).toBeGreaterThan(0);
+  });
+
+  it("links each group to the section /domain renders for it", () => {
+    expect(card).toMatch(/href=\{`\/domain\/\$\{slug\}#group-\$\{g\.key\}`\}/);
+    expect(domainPage).toMatch(/anchor: `group-\$\{g\.key\}`/);
+  });
+
+  it("keeps the inventory's figures EXACT (no landing-page ballpark rounding)", () => {
+    expect(strip(catalog)).not.toMatch(/@lib\/figures|fmtRow|rowCount|ballpark/);
+    expect(catalog).toMatch(/totalQuestions\.toLocaleString\("en-US"\)/);
+  });
+
+  it("opens the palette from the hero search, with the shared keycap", () => {
+    expect(catalog).toMatch(/class="cg-search"\s+data-palette-open/);
+    expect(catalog).toMatch(/<span class="kc" data-kc-mod aria-hidden="true">⌘K<\/span>/);
+  });
+
+  it("group links are 44px targets except under a fine pointer at >=1024px", () => {
+    expect(cardCss).toMatch(/\.catalog-page \.cg-grp \{[^}]*min-height: 44px/);
+    expect(cardCss).toMatch(
+      /@media \(min-width: 1024px\) and \(pointer: fine\) \{\s*\.catalog-page \.cg-grp \{\s*min-height: 36px;/,
+    );
+  });
 });

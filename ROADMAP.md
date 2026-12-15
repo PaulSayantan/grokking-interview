@@ -40,6 +40,10 @@ fact; corrected 2026-08-23 against disk._
 - [x] Deep-link "Learn more" from a question → study page heading anchor.
 - [x] Deploy: static `dist/` to Netlify/Vercel.
 - [x] Tests / smoke checks for the sync pipeline + practice logic.
+- [x] **Direction C "Command" redesign (2026-12-15), whole site, 4 phases, all on `main`:**
+      shell + tokens + ⌘K palette (`1d7912c`) → study + practice + learner tools (`5894095`) →
+      /domain + /topic, atlas retired (`88e19f1`) → landing + /catalog + /progress, instrument
+      retired (phase 3 commit). Spec/plan/mock: `docs/superpowers/{specs,plans}/2026-12-15-*`.
 
 ### Phase 3 — Polish (later)
 
@@ -117,6 +121,25 @@ and 5 new domains added; counts below reflect the current READMEs.
 <!-- CONTENT-PROGRESS-END -->
 
 ## Session log
+
+- **Session 50 (2026-12-15) — whole-site redesign in Direction C "Command", 4 phases pushed to
+  `main` (`1d7912c`, `5894095`, `88e19f1` + the phase-3 commit).** Chosen by the user from four
+  real-content mocks (A Workspace / B Editorial / C Command / D Atlas+) scored against an external
+  critique (flat black void, syllabus on the wrong side, stacked bars, long lines, no recall).
+  - **Shell:** zinc/orange tokens (light theme now orange, not blue), glass 56px header, icon rail,
+    lazy ⌘K palette (actions, 480 domains+topics, page headings, Pagefind full text) replacing the
+    Pagefind modal and the single-key `/` shortcut (WCAG 2.1.4).
+  - **Study:** route LEFT / outline RIGHT (CONTRACT §13.2 overridden by the user), 18px prose at a
+    measured 77 chars/line, numbered headings, code Copy, section quick checks (build-time
+    placeholders, existing MCQs, self-rating), notes/saved/zen/text size.
+  - **Tools:** flashcards from MCQs, interview timer, back-of-envelope calculator.
+  - **Practice** restyled with logic diffed identical; fixed inert flip faces, stuck picker counts and
+    a quiz crash on 26 unquoted-YAML options that parse as objects (content fix still owed).
+  - **Retired:** atlas (§13) and instrument (§12) namespaces, AtlasFoundation; `global.css` freeze
+    re-baselined (D3), 3D layer kept and restyled (D5). Tests 486 → 590 across phases.
+  - **Content follow-ups (not web work):** explanations cite options 0-based ("Options 0, 1, and 3")
+    while the UI numbers 1–4; quote the 26 object-parsing options; one mermaid diagram on
+    scalability-and-load-balancing fails to parse.
 
 - **Session 49 (2026-09-19) — 3D "showpiece" depth layer across every surface; §12's zero-3D ban
   lifted by product decision.** Branch `feat/web-3d-showpiece`. Three competing proposals

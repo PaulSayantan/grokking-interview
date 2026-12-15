@@ -1,24 +1,17 @@
 /**
- * The seven tracks ("channels") that group the 20 authored domains on the two
- * marketing pages. Build-time only — nothing here ships to the client.
+ * The seven tracks ("channels") that group the 20 authored domains on the
+ * landing page and on `/catalog`, and that `@lib/atlas` walks for the named
+ * route onward. Build-time only — nothing here ships to the client.
  *
- * Why seven and not twenty: twenty domains mapped to twenty colours is noise;
- * twenty mapped to seven tracks is information. The grouping is the editorial
- * spine of `04 / The library` on `/` and of the `/catalog` grid.
+ * Why seven and not twenty: twenty domains in one list is noise; twenty in
+ * seven named tracks is information. The grouping is the editorial spine of
+ * `02 The library` on `/` and of the `/catalog` sections.
  *
- * TOKEN DISCIPLINE (see CONTRACT.md §12): `token` is ALWAYS a `var(--…)`
- * reference and NEVER a hex literal, so the light theme's deepened accent
- * values apply automatically — `--accent-amber` is #F59E0B in dark but #9a6700
- * in light, and only the token form picks that up. The six accents used here are
- * exactly the six that have verified `[data-theme="light"]` overrides;
- * `--accent-orange/-purple/-red/-pink` have none and are deliberately avoided.
- * `--ins-brand` resolves only inside a `.ins` wrapper, which is where these
- * values are consumed.
- *
- * A channel colour is only ever a thin rule / tick / bar fill — never a
- * background wash and never behind text — so no text contrast depends on it,
- * and every row also carries its full name in words (nothing is conveyed by
- * colour alone).
+ * A TRACK CARRIES NO COLOUR. Until Phase 3 each track had a `token`, a CSS
+ * custom-property reference that the instrument pages (CONTRACT §12) drew as a
+ * hairline. Direction C has one orange (§15.2), so nothing read it any more,
+ * and Task 3.4 deleted the field with the rest of the instrument system. A
+ * track is named in words everywhere it appears.
  *
  * Import from "@lib/channels".
  */
@@ -31,8 +24,6 @@ export interface Track {
   label: string;
   /** One short sentence. Replaces the truncated blurb column. */
   blurb: string;
-  /** A CSS custom-property reference, e.g. "var(--accent-green)". Never a hex. */
-  token: string;
   /** Domain slugs, in display order. */
   domains: string[];
 }
@@ -41,28 +32,24 @@ export const TRACKS: Track[] = [
   {
     key: "design",
     label: "Design",
-    token: "var(--ins-brand)",
     blurb: "Architecture, trade-offs and the whiteboard round.",
     domains: ["system-design", "lld-and-ood", "system-design-case-studies"],
   },
   {
     key: "frameworks",
     label: "Frameworks",
-    token: "var(--accent-green)",
     blurb: "The Spring and JPA stack, end to end.",
     domains: ["spring-boot", "spring-core", "hibernate-jpa"],
   },
   {
     key: "interfaces",
     label: "Interfaces",
-    token: "var(--accent-teal)",
     blurb: "How services talk — HTTP, gRPC, the wire.",
     domains: ["rest-api-design", "grpc", "networking"],
   },
   {
     key: "platform",
     label: "Platform & Ops",
-    token: "var(--accent-amber)",
     blurb: "Ship it, run it, keep it up.",
     domains: [
       "docker",
@@ -75,21 +62,18 @@ export const TRACKS: Track[] = [
   {
     key: "runtime",
     label: "Language & Runtime",
-    token: "var(--accent-blue)",
     blurb: "The JVM, and the code you write on it.",
     domains: ["java-jvm", "dsa-coding"],
   },
   {
     key: "assurance",
     label: "Assurance",
-    token: "var(--accent-rose)",
     blurb: "Proving it works, and proving it's safe.",
     domains: ["testing", "security"],
   },
   {
     key: "craft",
     label: "Craft & Data",
-    token: "var(--accent-violet)",
     blurb: "Storage, queues, and the human round.",
     domains: ["interview-craft", "messaging-databases"],
   },
