@@ -1,24 +1,33 @@
 name: Deploy
 
-# Publish the static site to Netlify on every push to main — but ONLY after the
+# Publish the static site to Vercel on every push to main — but ONLY after the
 # content and web gates pass. This repo's premise is that quality is enforced by
 # gates rather than intentions, so a push that breaks the 28,064-ref anchor
 # integrity, the frozen reading contract, or the unit tests must not ship.
+# (Netlify was the host until 2026-12-16, when its deploy token began returning 403.)
 #
-# Why a workflow instead of Netlify's native Git integration: native builds start
-# on push regardless of whether CI succeeded, so a failing validator would still
-# reach production. Gating requires the deploy to be a job that `needs:` the others.
+# Why a workflow instead of Vercel's Git integration: Git builds start on push
+# regardless of whether CI succeeded, so a failing validator would still reach
+# production. Gating requires the deploy to be a job that `needs:` the others —
+# keep the Vercel project's automatic Git deployments OFF.
 #
-# HEADERS, and why the deploy DIRECTORY is the whole story:
+# HEADERS, and why we upload a PREBUILT output:
 #   `npm run build` ends in scripts/gen-csp-headers.mjs, which hashes the built
-#   inline scripts and writes dist/_headers. Netlify reads _headers from INSIDE the
-#   published directory and merges it with the [[headers]] blocks in the root
-#   netlify.toml. So publishing `web/dist` carries the CSP with it. Do not
-#   "optimise" this by publishing a subdirectory or skipping the post-build step.
+#   inline scripts into the CSP in dist/vercel.json. scripts/vercel-output.mjs then
+#   packages dist/ as Vercel's Build Output API (.vercel/output: static files +
+#   config.json routes carrying every security header), and `vercel deploy
+#   --prebuilt` uploads exactly that, so Vercel never rebuilds (a rebuild could
+#   emit inline scripts the CSP does not hash). `--archive=tgz` turns the
+#   ~2,800-file / ~220 MB site into one ~60 MB upload.
 #
 # REQUIRED REPOSITORY SECRETS (Settings -> Secrets and variables -> Actions):
-#   NETLIFY_AUTH_TOKEN  personal access token (Netlify: User settings -> Applications)
-#   NETLIFY_SITE_ID     the target site's API ID (Site configuration -> General)
+#   VERCEL_TOKEN       Vercel access token (Account Settings -> Tokens), scoped to
+#                      the team/account that owns the project
+#   VERCEL_ORG_ID      team or user id   ("orgId" in .vercel/project.json after `vercel link`)
+#   VERCEL_PROJECT_ID  project id        ("projectId" in the same file)
+# OPTIONAL REPOSITORY VARIABLE (Settings -> Secrets and variables -> Actions -> Variables):
+#   PRODUCTION_URL     the production domain the smoke test checks
+#                      (default https://grokking-interview.vercel.app)
 
 on:
   push:
@@ -76,26 +85,38 @@ jobs:
 
   # ---------------------------------------------------------------- deploy
   deploy:
-    name: Build + deploy to Netlify
+    name: Build + deploy to Vercel
     needs: [gate-content, gate-web]
     runs-on: ubuntu-latest
     environment:
       name: production
-      url: ${{ steps.deploy.outputs.url }}
+      url: ${{ steps.smoke.outputs.url }}
+    env:
+      # The Vercel CLI reads these to target the project without `vercel link`.
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      VERCEL_TELEMETRY_DISABLED: "1"
+      PRODUCTION_URL: ${{ vars.PRODUCTION_URL || 'https://grokking-interview.vercel.app' }}
+      # Pinned major: a CLI release that changes --prebuilt behaviour must be a
+      # deliberate bump, not a surprise in a production deploy.
+      VERCEL_CLI: vercel@69
     steps:
       - uses: actions/checkout@v4
 
       - name: Fail early if the deploy secrets are missing
         env:
-          TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-          SITE: ${{ secrets.NETLIFY_SITE_ID }}
+          TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
-          if [ -z "$TOKEN" ] || [ -z "$SITE" ]; then
-            echo "::error::NETLIFY_AUTH_TOKEN and/or NETLIFY_SITE_ID is not set."
-            echo "::error::Add both under Settings -> Secrets and variables -> Actions."
+          missing=""
+          [ -n "$TOKEN" ]             || missing="$missing VERCEL_TOKEN"
+          [ -n "$VERCEL_ORG_ID" ]     || missing="$missing VERCEL_ORG_ID"
+          [ -n "$VERCEL_PROJECT_ID" ] || missing="$missing VERCEL_PROJECT_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secret(s):$missing"
+            echo "::error::Add them under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-          echo "Both deploy secrets are present."
+          echo "All three Vercel deploy secrets are present."
 
       - uses: actions/setup-node@v4
         with:
@@ -107,18 +128,18 @@ jobs:
         working-directory: web
         run: npm ci
 
-      # Runs sync-content -> astro build -> pagefind -> gen-csp-headers, so the
-      # CSP in dist/_headers matches the inline scripts THIS build produced.
+      # Runs sync-content -> font packs -> astro build -> pagefind -> gen-csp-headers,
+      # so the CSP in dist/vercel.json matches the inline scripts THIS build produced.
       - name: Build the static site
         working-directory: web
         run: npm run build
 
       - name: Verify the build emitted what we are about to publish
         run: |
-          test -f web/dist/index.html || { echo "::error::no index.html in web/dist"; exit 1; }
-          test -f web/dist/_headers   || { echo "::error::gen-csp-headers did not write dist/_headers"; exit 1; }
-          grep -q 'Content-Security-Policy' web/dist/_headers \
-            || { echo "::error::dist/_headers carries no CSP"; exit 1; }
+          test -f web/dist/index.html  || { echo "::error::no index.html in web/dist"; exit 1; }
+          test -f web/dist/vercel.json || { echo "::error::no dist/vercel.json (public/vercel.json not copied?)"; exit 1; }
+          grep -q 'Content-Security-Policy' web/dist/vercel.json \
+            || { echo "::error::dist/vercel.json carries no CSP"; exit 1; }
           pages=$(find web/dist -name index.html | wc -l)
           echo "index.html files: $pages"
           # A healthy build is ~1,400 pages. A collapse to a handful means the
@@ -152,39 +173,86 @@ jobs:
           # A rendered study page is tens of KB; a stub is well under 2 KB.
           [ "$bytes" -ge 10000 ] || { echo "::error::sample study page is only ${bytes}B — looks empty"; exit 1; }
 
-      - name: Deploy to Netlify
-        id: deploy
-        env:
-          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
-        run: |
-          npx --yes netlify-cli@17 deploy \
-            --dir=web/dist \
-            --site="$NETLIFY_SITE_ID" \
-            --auth="$NETLIFY_AUTH_TOKEN" \
-            --prod \
-            --message "${GITHUB_SHA::7} ${GITHUB_REF_NAME}" \
-            --json > deploy.json
-          url=$(node -e "const d=require('./deploy.json');process.stdout.write(d.ssl_url||d.url||d.deploy_url||'')")
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          echo "Deployed: $url"
+      # dist/ -> .vercel/output (Build Output API v3). Stamps static/version.txt with
+      # this commit so the smoke test can prove production serves THIS deploy.
+      - name: Package the Vercel Build Output
+        working-directory: web
+        run: node scripts/vercel-output.mjs --version "$GITHUB_SHA"
 
-      - name: Smoke-test the live deployment
+      - name: Deploy to Vercel (production)
+        id: deploy
+        working-directory: web
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
-          url="${{ steps.deploy.outputs.url }}"
-          [ -n "$url" ] || { echo "::error::no deploy URL returned"; exit 1; }
-          for path in "/" "/catalog/"; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' --retry 3 --retry-delay 5 "$url$path")
-            echo "$path -> $code"
-            [ "$code" = "200" ] || { echo "::error::$path returned $code"; exit 1; }
+          # stdout is the deployment URL; progress goes to stderr (kept in the log).
+          url=$(npx --yes "$VERCEL_CLI" deploy --prebuilt --prod --archive=tgz --yes --token "$VERCEL_TOKEN")
+          [ -n "$url" ] || { echo "::error::vercel deploy returned no URL"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployment: $url"
+
+      # Checks the PUBLIC production domain anonymously (the site is a public
+      # learning library; Deployment Protection must not cover the production domain).
+      - name: Smoke-test production
+        id: smoke
+        run: |
+          base="${PRODUCTION_URL%/}"
+          echo "url=$base" >> "$GITHUB_OUTPUT"
+          # 1. Wait for the domain to serve THIS deploy (alias swap is near-instant).
+          for i in $(seq 1 24); do
+            served=$(curl -fsS --max-time 10 "$base/version.txt" 2>/dev/null | tr -d '[:space:]' || true)
+            [ "$served" = "$GITHUB_SHA" ] && break
+            echo "waiting for $base to serve ${GITHUB_SHA::7} (got '${served::7}') ..."; sleep 5
           done
+          [ "$served" = "$GITHUB_SHA" ] || { echo "::error::$base never served ${GITHUB_SHA::7}"; exit 1; }
+
+          check() { # path expected-status
+            code=$(curl -s -o /dev/null -w '%{http_code}' --retry 2 --retry-delay 3 --max-time 20 "$base$1")
+            echo "$1 -> $code (want $2)"
+            [ "$code" = "$2" ] || { echo "::error::$1 returned $code, expected $2"; exit 1; }
+          }
+          check "/" 200
+          check "/catalog/" 200
+          check "/catalog" 308
+          check "/study/system-design/fundamentals-and-framework/" 200
+          check "/fonts/redhat.css" 200
+          check "/vercel.json" 404
+          check "/this-page-does-not-exist-${GITHUB_SHA::7}/" 404
+
+          # 2. The security headers (incl. the generated CSP) reach real responses.
+          hdrs=$(curl -sI --max-time 20 "$base/")
+          for h in content-security-policy strict-transport-security x-frame-options \
+                   x-content-type-options referrer-policy cross-origin-opener-policy; do
+            echo "$hdrs" | grep -qi "^$h:" || { echo "::error::response is missing $h"; exit 1; }
+          done
+          echo "$hdrs" | grep -i '^content-security-policy:' | grep -q "script-src 'self'" \
+            || { echo "::error::CSP is present but not the generated policy"; exit 1; }
+
+          # 3. A study page carries real prose (not a stub) on the live domain.
+          bytes=$(curl -s --max-time 20 "$base/study/system-design/fundamentals-and-framework/" | wc -c | tr -d ' ')
+          echo "live study page: ${bytes}B"
+          [ "$bytes" -ge 10000 ] || { echo "::error::live study page is only ${bytes}B"; exit 1; }
+
+      # A failed smoke test after a successful deploy means production is broken:
+      # put the previous production deployment back, then fail the run.
+      - name: Roll back production on a failed smoke test
+        if: failure() && steps.deploy.outcome == 'success'
+        working-directory: web
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          echo "::warning::Smoke test failed; rolling production back to the previous deployment."
+          # No argument = back to the previous production deployment (works on Hobby).
+          npx --yes "$VERCEL_CLI" rollback --token "$VERCEL_TOKEN" --timeout 3m
 
       - name: Summary
+        if: success()
         run: |
           {
-            echo "### Deployed to Netlify"
+            echo "### Deployed to Vercel"
             echo ""
-            echo "- URL: ${{ steps.deploy.outputs.url }}"
-            echo "- Commit: \`${GITHUB_SHA::7}\`"
+            echo "- Production: ${{ steps.smoke.outputs.url }}"
+            echo "- Deployment: ${{ steps.deploy.outputs.url }}"
+            echo "- Commit: \`${GITHUB_SHA::7}\` (verified via /version.txt)"
             echo "- Gates: content integrity + type-check/tests/guards passed before this ran."
           } >> "$GITHUB_STEP_SUMMARY"

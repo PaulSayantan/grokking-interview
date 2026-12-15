@@ -67,13 +67,15 @@ web/
   astro.config.mjs         Astro + integrations + markdown pipeline
   tailwind.config.mjs      Tailwind (selector dark mode, fonts, prose max-width)
   tsconfig.json            strict + @/ and @lib/ aliases
-  ../netlify.toml          (repo root) base=web, build=npm run build, publish=web/dist
+  public/vercel.json       the site's response headers (CSP added post-build); see §9 Deploy
   package.json             scripts: sync | dev | build | preview
   .gitignore               ignores all generated artifacts (see §9)
   CONTRACT.md              this file
   scripts/
     sync-content.mjs       reads ../topics -> generates all data (§3)
     build-font-packs.mjs   self-hosts the reader font packs into public/fonts/ (§16.7)
+    gen-csp-headers.mjs    post-build: hashes inline scripts into the CSP in dist/vercel.json
+    vercel-output.mjs      deploy: packages dist/ as Vercel's Build Output API (§9 Deploy)
   plugins/                 markdown pipeline plugins, registered in astro.config.mjs (§1)
     rehype-mermaid.mjs  rehype-callouts.mjs  rehype-lede.mjs  rehype-prompts.mjs
     rehype-section-checks.mjs   the quick-check placeholders (§15.6)
@@ -937,9 +939,16 @@ because long bare URLs pushed `/study` 270–339px past a 320–390px viewport.
 - `npm run build` — sync, fonts, then `astro build` -> static `dist/`. **Verified green.**
   (`npm run check` runs sync and fonts before `astro check` too.)
 - `npm run preview` — serve `dist/`.
-- **Deploy:** `netlify.toml` sets `base = "web"`, build `npm run build`, publish `web/dist`.
-  Vercel: Root Directory `web`, Build `npm run build`, Output `dist`. Set `SITE_URL` env for a
-  correct canonical `site` (defaults to a placeholder).
+- **Deploy (Vercel, since 2026-12-16; Netlify retired):** `.github/workflows/deploy.yml` runs the
+  content + web gates, then `npm run build` → `node scripts/vercel-output.mjs` (packages `dist/`
+  as the Build Output API in `web/.vercel/output`: static files + `config.json` routes carrying
+  every header from `dist/vercel.json`, incl. the generated CSP; a trailing-slash 308; stamps
+  `version.txt` with the commit) → `vercel deploy --prebuilt --prod --archive=tgz` → an anonymous
+  smoke test of the production domain (serves this commit's `version.txt`, key pages 200,
+  `/catalog` 308, unknown paths 404, security headers present) that runs `vercel rollback` on
+  failure. Secrets: `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`; optional variable
+  `PRODUCTION_URL`. The Vercel project's automatic Git deployments must stay OFF (they would skip
+  the gates). `SITE_URL` env sets the canonical `site` (defaults to grokking-interview.vercel.app).
 - **Gitignored (generated, never commit):** `src/content/concepts/`, `public/questions/`,
   `src/data/catalog.json`, `src/data/question-refs.json`, `public/fonts/*` (except the committed
   `README.md` and `SymbolsNerdFont-subset.woff2`, re-included with `!`), plus `node_modules/`,
@@ -1634,7 +1643,7 @@ anchors and nothing more**. GRAFT 3's `R`/`P`/`D` accelerators were withdrawn (�
 so this page binds **no `keydown` at all** and prints no keycap; `topic-surface.test.ts` §6 asserts
 the anchors survive as links and that nothing keyed is layered back over them. Astro **inlines** an
 import-free script into the HTML, so this page's position hydrator is a CSP hash rather than a
-bundle — verified present in `dist/_headers`.
+bundle — verified present in the generated CSP (then `dist/_headers`; now `dist/vercel.json`).
 
 **One departure from the mock beyond the degradations.** `.tp-route__go` is `--atl-ink`, not the
 channel. It would be legal here (its ground is plane-0, and rule 9 permits channel-as-text

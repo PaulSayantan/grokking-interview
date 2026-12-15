@@ -110,6 +110,7 @@ export default defineConfig({
   // spec a hash in `style-src` makes `'unsafe-inline'` be IGNORED — which would
   // block the many inline style="" design-token attributes across the pages AND
   // the styles mermaid/Pagefind inject at runtime, visually breaking the site.
-  // Instead the CSP is delivered as a real response header (netlify.toml /
-  // public/vercel.json) where we control every directive precisely. See there.
+  // Instead the CSP is delivered as a real response header (public/vercel.json,
+  // packaged by scripts/vercel-output.mjs) where we control every directive
+  // precisely. See there.
 });
