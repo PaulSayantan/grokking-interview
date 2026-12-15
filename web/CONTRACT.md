@@ -97,6 +97,8 @@ web/
       DomainSidebar.astro      the practice page's learning-order list (§15.9)
       SubtopicCard.astro       one /domain topic row, a `.d3-shelf__row` (§15.11)
       DomainCard.astro         one /catalog domain panel (§15.14)
+      CatalogDrawer.astro      the /catalog syllabus slide-over <dialog> (§15.14)
+      CatalogIcons.astro       inline SVG sprite: one icon per catalog domain (§15.14)
     scripts/
       palette-loader.ts        Cmd/Ctrl+K + `[data-palette-open]`; loads the palette (§15)
       tools.ts                 the learner tools' shell script (§15.7)
@@ -451,6 +453,76 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
 - **`figures.ts`** — `rowCount()` / `fmtRow()`, the per-row inventory rounding for the marketing
   pages, and `EXACT_ROW_COUNTS` (the sign-off flag). Two rounding policies coexist deliberately:
   per-row is two significant figures, page totals are 5,000-increments in `index.astro`.
+- **`insights.ts`** — the honest metrics of the /catalog + /progress v2 spec (2026-12-15, §2).
+  Pure: callers pass `readAnswers()`, `computeMastery()`, `catalog` and `now`; it reads no
+  storage and no clock. `domainBreakdown` / `catalogBreakdown` (`LevelCounts`), `learningOrder`
+  (groups in catalog order, subtopics in array order, 1-based `index`), `topicActivity` /
+  `recentActivity`, `upNext` (`continue | next | start | done`), `weakestDomain` (≥ 10 domain
+  answers, ≥ 3 topic answers; accuracy compared exactly, then more answers, then catalog order),
+  `practisedWithin` (both edges inclusive; "practised this week", never "velocity"),
+  `overallAccuracy`, `coverage`, `dueSummary` and `relativeTime`. "Catalog topics" are authored
+  domains' subtopics: a record for any other topic never counts toward coverage, recency, Up
+  next or the weakest domain. The three functions that take no catalog count every well-formed
+  record, and `dueSummary` reads `due` through `srsOf()`, so its total equals the `dueIds()`
+  review pool. `upNext`'s reason has no relative time because it takes no `now`; append
+  `relativeTime(topicActivity(…).get(key).last, now)` if you need one. `relativeTime` uses
+  local dates in fixed English month names, adds the year for another calendar year, and
+  returns `"unknown"` for a missing `ts`. `insights.test.ts` pins every branch and boundary.
+- **`backup.ts`** — export and import of every `ip:*` key (spec §3.5), against a `Storage`
+  passed in. `collectBackup(storage, now?)` → `Backup` (`{ app: "grokking-interview", v: 1,
+  exportedAt, data }`, raw strings, keys sorted; a key that fails `BACKUP_KEY_PATTERN` is left
+  out so an export always re-imports). `validateBackup(input)` and `parseBackup(text)` never
+  throw and return `{ ok: true, backup, keys } | { ok: false, error }`, with `error` a sentence
+  for the learner (render it as text). They check app, `v === 1`, the export date, the key
+  pattern, string values, `BACKUP_MAX_BYTES` (5,000,000 UTF-8 bytes, keys included), and that a
+  value starting with `{`, `[` or `"` parses. They also refuse an **empty** backup, which
+  restores nothing and would wipe progress in replace mode. `applyBackup(backup, storage,
+  mode = "replace")` returns `{ written, removed }`, where `removed` counts the `ip:` keys that
+  are gone afterwards. It writes only pattern-matching keys, never touches a non-`ip:` key, and
+  is all-or-nothing: a failed write rolls storage back to its snapshot, then throws.
+  `backupFilename(now?)` → `grokking-interview-progress-YYYY-MM-DD.json` (local day).
+- **`bento.ts`** — /catalog's zero-orphan bento (§15.14). Pure. `bentoSpans(n)` gives each
+  of `n` cards a column span out of `BENTO_COLS` (6, the grid at ≥1024px): 1 card is the full
+  row, 2 are halves, 3 are thirds, 4 are two rows of halves, otherwise rows of three thirds with a
+  remainder of two in halves and a remainder of one as the full row (5 → 3 + 2, 7 → 3 + 3 + 1).
+  `bentoSpansMd(n)` does the same out of `BENTO_COLS_MD` (2, from 640px): pairs, a last odd card
+  full. `bentoLayout(n)` pairs them per card as `{ l, m }`. The page calls it at build time for
+  each track's full count (so the no-script page is orphan-free) and in the browser for the
+  cards a filter leaves visible. `bento.test.ts` proves every row is exactly full for 1–30 cards.
+- **`catalog-filters.ts`** — /catalog's filter state (§15.14). Pure, import-free (it ships to
+  the browser). `CatalogFilters` (`{ q, status, track, view }`), `STATUSES` (`all |
+  in-progress | no-record | mastered`), `VIEWS` (`grouped | flat`), `DEFAULT_FILTERS` and
+  `MAX_QUERY` (80). `parseFilters(search, trackKeys)` reads `?q=&status=&track=&view=` field by
+  field and falls back to the default for any unknown value; `serializeFilters(f)` writes only
+  the non-default fields (`""` for none) and round-trips through `parseFilters`;
+  `sameFilters`, `normalizeQuery` (trim, collapse whitespace, cap). `domainStatus(levelCounts)`
+  maps `@lib/insights`' `domainBreakdown` to `mastered` (every topic), `in-progress` (any
+  touched) or `no-record` (never "not started", §13.2), and `statusMatches(filter, status)`.
+  `searchDomain(doc, q)` matches a `SearchDoc` (`title`, `blurb`, `groups`, `topics`): every
+  term must appear somewhere in the domain (`hit`), and `topics` lists the indices of the topic
+  titles that hold every term. Text is folded by `foldText` (lowercase, accents stripped,
+  punctuation as spaces) and `queryTerms` lightly stems words of five or more letters (`cache`
+  finds `Caching`). `catalog-filters.test.ts` pins the URL junk paths and the round trip.
+- **`progress-view.ts`** — /progress's view helpers (§15.15). Pure apart from the two prefs
+  accessors, and it imports only types, so it ships to the browser without `catalog.json` (the
+  page passes rows built from its build-time `data-*` facts). Filter and sort: `DomainRow`
+  (counts by level, `seen` / `correct`, `last`, `order`), `matchesQuery` (every token, in the
+  title or track label, case- and accent-folded), `filterDomains(rows, track, query)`
+  (`ALL_TRACKS` = `"all"`), `sortDomains(rows, sort)` with `SortKey` `order | most | least |
+  recent | az` and `SORT_OPTIONS` (the select's labels; progress compared exactly as mastered,
+  then familiar, then attempted share; a never-practised domain sorts last by recency; ties in
+  learning order), `viewDomains` (filter, then sort) and `activityByDomain` (per-domain `seen`,
+  `correct`, `last` from `topicActivity()`). Numbers: `percentOf` (`null` with nothing to divide
+  by), `segmentWidths`, `pillTone`, `heatColumns(n)` (`ceil(n / 2)`: one cell per topic in a
+  fixed two-row footprint) and `topDue(byTopic, order, limit = 3)` (catalog topics only). Levels:
+  `LEVEL_LABEL` (`No record`, never "not started"), `LEVEL_FILTERS`, `levelOf`, `countByLevel`,
+  `filterByLevel` and `cellLabel(title, level, pct)` (`"<title>: Mastered, 92%"`, no % for No
+  record). The one stored value is a VIEW preference, never learner evidence: `UI_KEY`
+  (`ip:ui:v1`), `ProgressViewPrefs` (`sort`, `view` `grid | list`, `track`),
+  `DEFAULT_VIEW_PREFS`, `coerceViewPrefs(raw, tracks)` (field by field; a stale track reads as
+  `all`), `readViewPrefs(tracks, storage?)` and `writeViewPrefs(p, storage?)`, which replaces
+  only the `progress` sub-object and keeps any other page's fields. Both never throw.
+  `progress-view.test.ts` pins all of it.
 - **`reading.ts`** (§11) and **`progress.ts`** (§11, `ip:answers:v1`) are the only two durable
   stores that pages read today (`stores.ts` adds six more in Phase 1), and §13.2 governs what a
   learning surface may claim from them.
@@ -1726,7 +1798,7 @@ nothing leaks across a `ClientRouter` swap. Preact drives its own flips through 
 | `.d3-flip` / `__inner` / `__face` / `__front` / `__back` | two-face card, `[data-flipped="1"]` shows the back; faces share one grid cell so the height never changes; hidden face is `inert` + `aria-hidden`; under reduced motion an instant face swap (see below) | landing demo options, practice options, the `/topic` flashcards deck |
 | `.d3-lift` | hover: `translateZ` + shadow step | the landing tool tiles, `.lp-tool` (was the "03" cells) |
 | `.d3-stack` / `__card` | fanned card stack, children carry `--i`; slow orbit, paused on hover | the landing palette showcase (`--i: 0`) plus three plain sheets (was the five biggest domains) |
-| `.d3-shelf` / `__row` | depth = progress via `--d3-depth` 0..1 | /domain topic rows: each group's `ol.dm-rows` is the shelf, each `li.dm-row` (SubtopicCard) a row (§15.11); `/progress` mastery cells: each domain's `ol.pg-cells` is the shelf, each `a.pg-cell` a row (§15.15). Both set `--d3-depth` 1 / 0.7 / 0.4 / 0 by mastery |
+| `.d3-shelf` / `__row` | depth = progress via `--d3-depth` 0..1 | /domain topic rows: each group's `ol.dm-rows` is the shelf, each `li.dm-row` (SubtopicCard) a row (§15.11); `/progress` (v2): only the System Design tile matrix is a shelf (§15.15). Both set `--d3-depth` 1 / 0.7 / 0.4 / 0 by mastery |
 | `.d3-enter` | one-shot `rotateX` entrance | available; results card uses its own keyframe |
 
 Surface recipes (also in `depth.css`, so no page CSS gains an `animation:`): study plates and
@@ -2637,240 +2709,393 @@ HTML byte-identical. No console errors.
 (both unchanged); `card-css.test.ts` reads only `/catalog`; `header-css.test.ts` was
 re-baselined by Task 3.2 for both pages.
 
-### 15.14 Catalog (Phase 3, Task 3.2)
+### 15.14 Catalog (Phase 3, Task 3.2; v2, 2026-12-15)
 
-`/catalog` on C. It replaces the instrument inventory (§12, now marked superseded for this
-page). The page no longer copies the `.ins` foundation block, wears `.ins`, or reads any
-`--ins-*` token, and neither does `DomainCard.astro`. Every rule in either file names
-`.catalog-page`, and both use global tokens only (no colour literal). The `--ins-*` namespace
-itself is untouched: the controller deletes it in Task 3.4.
+`/catalog` on C, rebuilt as **v2** from the user's prototype (spec
+`docs/superpowers/specs/2026-12-15-catalog-progress-v2-design.md`, §1 catalog rows and §3
+additions 1–4 and 7). The prototype was reference only: its fake data, its "Simulate Progress"
+toggle and its CDN dependencies (Tailwind, lucide, Google Fonts) were not copied. Every value is
+a global token, and every icon is an inline SVG symbol. Every rule in the four files below names
+`.catalog-page`, and none of them has a colour literal.
 
 | Piece | File | Ships |
 | --- | --- | --- |
-| Page: hero, track sections, the mastery hydrator | `src/pages/catalog.astro` | HTML + its `<style is:global>` + one bundled module script |
+| Page: hero, command bar, tracks, empty state, the data JSON, the hydrator | `src/pages/catalog.astro` | HTML + `<style is:global>` + one bundled module script + one `<script type="application/json" id="cg-data">` |
 | One domain panel | `src/components/DomainCard.astro` (the historical name is kept) | HTML + its own `<style is:global>`, no script |
+| The syllabus drawer | `src/components/CatalogDrawer.astro` | one `<dialog id="cg-drawer">` shell + its styles; the page's script fills it |
+| The icon sprite | `src/components/CatalogIcons.astro` | `<symbol>`s: `#cgi-<slug>` per domain, `#cg-g-<level>` glyphs, `#cg-v-grouped`, `#cg-arrow` |
 
 **Layout.** `BaseLayout layout="app"`, `activeNav="catalog"` and `crumbs` (Catalog). SEO is
-unchanged (`title` "Catalog" and the same description). One centred column, `.cg-wrap`
-(`max-width: 72rem`, 24px side padding, 16px below 640px).
+unchanged. One centred column, `.cg-wrap` (`max-width: 76rem`, 24px side padding, 16px below 640px).
 
-**Hero.** Chips (`The library`, accent; `7 tracks`), the H1 "Browse by domain", the existing
-lede, then the palette's front door: `button.cg-search` with `data-palette-open`,
-`aria-haspopup="dialog"`, `aria-keyshortcuts="Meta+K Control+K"`, the search icon, the label
-"Search domains, topics and sections" and the shared `.kc` keycap (`data-kc-mod`, so it reads
-`Ctrl K` off Apple). It is a button, not a field: the palette is the search. Then the totals,
-`dl.cg-totals` (Domains · Topics · Questions), whose 1px gaps are the dividers. **The figures
-stay exact** (20 / 460 / 28,064, `toLocaleString("en-US")`): the existing asymmetry with the
-landing page's rounded-down ballparks (`@lib/figures`, `ballparkText()`) is kept, because this
-page is the inventory and the landing page the promise.
+**Hero (split).** On the left: the chips (`The library`, accent; `7 tracks`), the H1 "Browse by
+domain" and the lede. On the right from 1024px (stacked below it): `dl.cg-totals`, a glass stat
+cluster (`--color-glass` under the header's blur, hairline dividers; two by two below 560px).
+It shows Domains · Topics · Questions, **exact** (20 / 460 / 28,064, `toLocaleString("en-US")`;
+the asymmetry with the landing page's rounded-down ballparks is kept). The fourth cell is **Your
+coverage `n/460`**: topics with at least one answer (`@lib/insights`' `coverage`). It ships an
+em dash and an empty sr-only line. With no record it stays an em dash ("No record in this browser."
+to screen readers), never a fake 0. The old palette button left the hero: the page's search is now
+its own live filter, and ⌘K is still in the header.
 
-**Tracks.** One `section.cg-track` per `@lib/channels` track, in `TRACKS` order, with
-`id="track-<key>"` (the anchor `atlasTrackPosition().href` links to) and
-`scroll-margin-top: var(--hdr-h, 3.5rem)`. `assertTrackCoverage()` still runs on the list the
-page renders. The head, `.cg-trackhead` (mono number, the track name as the H2,
-`N domains · Q questions`), is **sticky at every width** (it was phones only), at
-`top: var(--hdr-h, 3.5rem)`: the header's own published height (§7), never a copy.
-`header-css.test.ts` asserts that. It is glass like the header (`--color-glass` under the same
-backdrop blur), `z-index: 2` (below the rail's 30 and the header's 40), and its negative
-margin equals the column padding, so a panel scrolling under it is covered edge to edge. When
-the row is too narrow, the meta wraps under the name instead of widening the page (a 58px head
-at 320px on four of the seven tracks). Then the track's one-line blurb, then
-`ul.cg-grid.d3-scene`: `repeat(auto-fill, minmax(min(100%, 20rem), 1fr))`, which is three
-columns at most in the 72rem column, two at 1024px, one on a phone. The coming-soon section is
-kept and renders nothing today (every manifest domain is authored). **There is no filter:**
-the page never had one, and the palette is its search.
+**The command bar** (`form.cg-bar`, `role="search"`). It is **sticky at every width** at
+`top: var(--hdr-h, 3.5rem)`. It is the page's only sticky rule (the track heads no longer stick:
+two stacked sticky elements would need a copy of the bar's height). It is glass, `z-index: 3`, and
+its negative margin equals the column padding. Its controls are all native:
+- a `type="search"` input (`maxlength` = `MAX_QUERY`, 80);
+- **Status**, a radio group drawn as a segmented control: All · In progress · **No record** ·
+  Mastered (never "Not started": §13.2; `domainStatus()` over `domainBreakdown()`. In progress
+  means any topic touched and not all mastered);
+- **View**, Grouped · Flat (icons only below 640px, the words kept for screen readers);
+- **Track**, radio pills with live counts (All + the seven tracks). Each count is the number of
+  domains that pass the search and the status filter in that track.
 
-**The panel** (`DomainCard`, `article.cg-card`, props `domain`, `n`, `tilt`; the old `accent`
-prop is gone). It shows the track position as a mono number (`01`, the same within-track
-numbering as /domain's `domain nn of NN` chip), the `cardTitle()` short title (the full title
-in `title=`), `N topics · Q questions` (exact), the `domainBlurb` (3 lines, 4 on a wide panel)
-and the mastery summary, pinned to the panel's foot so a row's summaries line up. **One link
-per domain, the whole panel clickable:** the title is the link to `/domain/<d>`, and its
-`::before` covers the panel. The panel is never an `<a>` itself, because it holds other links.
-Its focus ring is drawn on the panel through `:has(.cg-card__link:focus-visible)`, inside
-`@supports selector(:has(a))`. A domain with more than one catalog group (today only
-system-design, with seven) renders **wide**: its grid cell spans the row (`.cg-cell--wide`), the
-panel splits into two columns at 768px and wider, and the right column is `nav.cg-groups`, one
-link per group to `/domain/<d>#group-<key>` (the ids /domain renders) with a mono number, the
-label and the topic count. Group links sit above the stretched link (`z-index: 1`), are 44px
-targets, and drop to 36px only under `(min-width: 1024px) and (pointer: fine)`. They run in two
-columns from 1280px: at 1024px the longest label ("Advanced & Expert Deep-Dives") wrapped.
-**One orange (§15.2):** the panel wears no track colour; `--color-primary` is its only accent.
-Its text colours are `--color-text`, `--color-text-muted` and `--color-primary`, never
-`--color-text-faint` (AA on the canvas only).
+The real `<input>` covers each option (transparent, on top), so a click, a tap, the arrow keys
+and the checked state are the browser's. Layout: one row of search + status + view above the pills
+at ≥1024px (the pills wrap there). Below 1024px the pills are one horizontal scroller; below 640px
+the search and the view toggle share row 1, status takes row 2 and the pills row 3 (178px tall at
+390px). Every control is a 44px target, and 32–36px only under `(min-width: 1024px) and
+(pointer: fine)`. Below the bar, `p.cg-result` (`role="status"`) reads `N domains · M topics`,
+or `N domains · M matching topics` with a query (announced once typing pauses, 400ms). Beside it is
+a "Clear filters" button, shown whenever the state is not the default.
 
-**The mastery summary and the honesty gate** (§13.2, §15.5). Shipped markup is the unknown
-state: `data-state="unknown"`, `—/N mastered`, the meter hidden (`visibility`, so hydrating
-never shifts a row), an empty detail line and an empty screen-reader line. The visible half is
-`aria-hidden`; the `sr-only` line carries the sentence. After the store is read:
+**URL state** (`@lib/catalog-filters`, §5). `?q=&status=&track=&view=`, only the non-default
+fields, written with `history.replaceState(history.state, …)` (ClientRouter keeps its own state
+there; debounced 250ms; a replaceState rate-limit error is swallowed). It is read on the first pass
+for each rendered root: the initial load, a reload, a ClientRouter visit, back/forward. A junk
+value falls back per field. **The search** matches domain titles (short and full), blurbs, group
+labels and topic titles: every term must appear somewhere in the domain, words of five or more
+letters are lightly stemmed (`cache` finds `Caching`), and a card whose topic titles match shows
+**`Matches`**: up to three linked chips (`/topic/<d>/<s>`) plus `+k more`, in place of its sample
+chips. No match at all shows `div.cg-empty`: "No domain matches these filters", **Clear filters**,
+and **Search the full text** (`data-palette-open` with the shared `.kc` keycap; the palette's
+Pagefind runs on built sites).
+
+**Grouped view.** One `section.cg-track` per `@lib/channels` track, in `TRACKS` order, with
+`id="track-<key>"` (the anchor `atlasTrackPosition().href` links to) and `scroll-margin-top:
+calc(var(--hdr-h, 3.5rem) + var(--cg-bar-h))` (`--cg-bar-h` is 10.5rem, or 7rem from 1024px).
+`assertTrackCoverage()` still runs on the list the page renders. The head `.cg-trackhead` holds the
+mono number, the track name as the H2, `—`, the blurb, and `N domains · Q questions`. On a phone
+the blurb and the meta each take their own line. A filter rewrites the meta for what is shown and
+hides a section with nothing left. Then `ul.cg-grid.d3-scene`: **a zero-orphan bento**, one column
+on a phone, 2 columns from 640px and 6 from 1024px. Each `li.cg-cell` carries `data-l` (span of 6)
+and `data-m` (span of 2), computed **at build time** by `@lib/bento`'s `bentoLayout(count)`: 1 card
+is the full row, 2 are halves, 3 are thirds, 4 are 2×2, and 5 is 3 + 2 (today's tracks are
+3/3/3/5/2/2/2). The flagship takes its whole row (`6/2`) and the rest of its track is laid out
+without it. The browser recomputes the spans with the same helper for the cards a filter leaves
+visible, so a filtered track has no orphan either.
+
+**Flat view** (`data-cg-view="flat"` on the root). The same panels in one uniform grid, 3 / 2 / 1
+columns. The sections and lists step aside (`display: contents`), the heads are hidden, every
+`data-l` span is reset, and the flagship drops its group column and reads as an ordinary panel.
+Nothing is rendered twice.
+
+**The panel** (`DomainCard`, `article.cg-card`, props `domain`, `tilt`; the mono `n` prop is
+gone, the icon replaced it). From top to bottom:
+- the icon tile (`#cgi-<slug>`: a distinct drawing per domain in `CatalogIcons.astro`, with a
+  fallback grid for any slug without one, so the tile is never empty; one orange);
+- the `cardTitle()` short title (the full one in `title=`) and `N topics · Q questions`, exact;
+- the `domainBlurb` (2 lines, 3 on the flagship);
+- the first four topics in learning order (`learningOrder()`) as chips linking to
+  `/topic/<d>/<s>` (the Matches row replaces them during a search);
+- the mastery summary;
+- the foot: a **Syllabus** button (`data-cg-open`, `aria-haspopup="dialog"`, named "Syllabus for
+  <domain>"), then either "Open →" or, once the domain is in progress, **Continue · <topic>**.
+
+**One link per domain, the whole panel clickable:** the title is the link to `/domain/<d>`, and
+its `::before` covers the panel. "Open →" and the flagship's orange "Explore →" are that link's
+visible affordance (`aria-hidden`), not second links. Every other control sits above it
+(`z-index: 1`). The focus ring is drawn on the panel through `:has(.cg-card__link:focus-visible)`.
+**The flagship** is any domain with more than one catalog group (today system-design, seven). It
+is two columns from 768px: the left holds the info, chips, mastery and Explore; the right lists
+its groups (two columns from 1280px). Each group row is a **button** that opens the drawer
+scrolled to that group, plus an arrow **link** to `/domain/<d>#group-<key>` (the ids /domain
+renders). The panel's text colours are `--color-text`, `--color-text-muted` and
+`--color-primary`. `--color-primary-contrast` is used only for the label on Explore's
+`--color-primary` fill. `--color-text-faint` is never used.
+
+**The mastery summary and the honesty gate** (§13.2, §15.5). The shipped markup is the unknown
+state: `data-state="unknown"`, `—/N mastered`, the meter hidden (`visibility`, so hydrating never
+shifts a row), an empty detail line and an empty sr-only line. The Continue link and the Matches
+row ship `hidden`. After the store is read:
 
 | State | When | Count | Meter | Detail | Screen reader |
 | --- | --- | --- | --- | --- | --- |
-| `known` | at least one of the domain's topics has a record | `n/N mastered` | two segments: mastered (`--color-correct`), then practised but not mastered (orange at 55%) | `k of N practised` | `Mastery: n of N topics mastered, k practised.` |
+| `known` | at least one of the domain's topics has a record | `n/N mastered` | three segments: mastered (`--color-correct`), familiar (`--color-primary`), attempted (`--color-warn`), the /domain glyph colours | `k of N practised` | `Mastery: n of N topics mastered, f familiar, a attempted.` |
 | `none` | the store holds nothing for any of its topics | `—/N mastered` | hidden | `No record` | `Mastery: no record.` |
 
-Never "not started" (the old card's resting `Not started yet` is gone) and never a fake 0: an
-empty map says nothing about another device. The meter's two quantities are both printed in
-words, so colour never carries them alone. Only the domain's own topics count: each panel
-carries `data-cg-slugs` (its topic slugs, space-separated), so a record for a topic the catalog
-no longer lists is ignored (the old hydrator counted any `<domain>/` key and could exceed the
-total).
+**Continue** is the domain's own Up next: `upNext(answers, { domains: [domain] }, mastery)`. It
+shows only for an in-progress domain, as a `continue` (the most recently practised unmastered
+topic) or a `next` (the first unmastered topic in learning order) result, and links to
+`/topic/<d>/<s>`. Only the catalog's own topics count: a record for a slug the domain does not list
+is ignored (`domainBreakdown`).
 
-**The hydrator.** One bundled script. Each pass makes **one** `computeMastery()` call (one read
-of `ip:answers:v1`) and one loop over `[data-cg-card]`, and writes `data-state`, the
-`--cg-m` / `--cg-p` widths and three `textContent` values, all composed from that store plus
-the panel's build-time `data-domain`, `data-cg-total` and `data-cg-slugs`. Nothing is read back
-from rendered text, so a second pass paints the same page. It runs at module load and on
-`astro:page-load`; once per window (`__ipCatalogPage`) it also repaints on a cross-tab `storage`
-event for `ip:answers:v1` and on a bfcache `pageshow`. No key is bound (§15.4).
+**The syllabus drawer** (`CatalogDrawer.astro`). It is one native modal `<dialog id="cg-drawer"
+aria-labelledby="cg-dr-t">` inside the page wrapper: a right slide-over (`min(34rem, 100vw)`) from
+640px and a full-screen sheet below it. It opens from any `[data-cg-open]` and is filled for that
+domain from `#cg-data` plus the last pass's store read. It shows:
+- the track eyebrow, the full title, `N topics · Q questions[ · G groups]` and the blurb;
+- a summary box ("Your mastery", `n/N mastered`, a three-segment bar, and a legend that counts
+  each level in words with its glyph, or "No record for any of its N topics", plus "Progress is
+  kept in this browser only.");
+- the **full topic list** by group. A group head is an H3 with its number, label and count. Each
+  row has its within-group number, the title (a link to `/topic/<d>/<s>`), a status glyph with its
+  word (Mastered · Familiar · Attempted · No record) and its question count, and 44px **Study**
+  (`/study/<d>/<s>`) and **Practice** (`/practice/<d>/<s>`) icon links;
+- a footer with **Open domain** (`/domain/<d>`) and **Practice domain** (`/practice/<d>`).
 
-**Depth (spec D5).** The §14 placements stay: every track grid is a `.d3-scene` and every
-authored panel a `.d3-tilt`. The wide panel sets `--d3-max-rot: 2.5deg` (the primitive's own
-tuning property), so a 1,100px panel leans no further at its edges than a 360px one does at 9°.
-Neither file declares a 3D transform or an animation, and the page's hover is paint only
-(`border-color`), because the tilt owns `transform`. The `check:marketing` grep still covers
-`catalog.astro`; `card-css.test.ts` extends the same location rule to `DomainCard.astro`.
+A group button scrolls the drawer to that group and focuses its heading (`tabindex="-1"`).
+Otherwise the close button takes focus. Esc (the dialog's own `cancel`), the close button and a
+click on the backdrop close it, and focus returns to the opener. Leaving the page
+(`astro:before-preparation`) closes it without handing focus back. `html:has(.catalog-page
+.cg-drawer[open])` locks the page scroll. The slide runs only under `prefers-reduced-motion:
+no-preference`. Every node is built with `createElement` and `textContent`: nothing is injected as
+HTML.
 
-**One bug removed with the old CSS.** §12's L12 rule, `html:has(.ins-catalog) body > header > div
-{ max-width: 1392px }`, outlived its header: on the Command shell the header's only `div` child
-is the 2px `.hdr-progress` line, so above 1536px the rule had been capping that line.
+**The data JSON** (`#cg-data`, `is:inline`, `<` escaped as `\u003c`). It is the one build-time
+fact sheet the browser reads, compact on purpose. `tracks: [{ k, l }]`. `domains` has one entry per
+authored domain, in track order: `s` slug, `t` short title, `T` full title, `k` track, `b` blurb,
+`q` questions, and `g`, the groups as `[key, label, [[slug, title, questions], …]]`. The script
+rebuilds `CatalogDomain`s from it once per rendered root (a `WeakMap`), and the search, the
+breakdowns, Continue and the drawer all read that. The panels repeat only what a no-script page
+must show.
 
-**Measured** (Chromium, dev server) at 1440, 1024, 390 and 320px in both themes:
-`scrollWidth === clientWidth` and no element past the client width; the header row is 56px;
-every track head, once stuck, has its top at exactly 56px, flush under the header's hairline
-(the last one or two tracks cannot scroll far enough to stick); 3 / 2 / 1 grid columns; the
-group labels hold one line at 1440px; the totals fit at 320px. All 20 domain links return 200,
-the seven group anchors exist on `/domain/system-design`, and a group link lands its group
-below the header. A click anywhere on a panel resolves to its domain link (hit-tested on all 20
-panels), and the group links stay on top, also mid-tilt. With `ip:answers:v1` seeded (docker:
-one topic mastered, two more practised, plus a record for a slug docker does not list;
-system-design: one topic mastered), docker read `1/16 mastered · 3 of 16 practised`,
-system-design `1/94 · 1 of 94 practised`, the other 18 `No record`; repeated `astro:page-load`
-passes left the page's HTML byte-identical, and a ClientRouter round trip through `/domain/docker`
-repainted the same values. The hero search opened the palette with the input focused, and focus
-returned to it on close. No console errors.
+**The hydrator.** One bundled script, idempotent. Each pass makes **one** `computeMastery()` and
+**one** `readAnswers()` call (the same `ip:answers:v1`; Continue needs the answer times), computes
+every domain's `domainBreakdown`, status and Up next, and writes whole values only. These are
+`data-state`, the `--cg-m` / `--cg-f` / `--cg-a` widths, `textContent`, `href`, `hidden`,
+`data-l` / `data-m`, `data-cg-view` and the control states. Nothing is read back from rendered
+text: the only `textContent` read is the JSON's. A second pass paints the same page (verified
+byte-identical). The controls bind once per rendered root (`data-cg-bound`). It runs at module load
+and on `astro:page-load`. Once per window (`__ipCatalogPage`) it also repaints on a cross-tab
+`storage` event for `ip:answers:v1` and on a bfcache `pageshow`. **No key is bound** (§15.4).
 
-**Re-baselined tests.** `card-css.test.ts` is rewritten around the C markup (23 tests in three
-groups: no instrument residue and token discipline with the WCAG arithmetic; the honesty gate
-and idempotent hydration; depth, anchors, figures and targets). Its old assertions, which read
-catalog.astro's `.ins` token block, are replaced as follows: "no `color:` is the channel"
-becomes "no `--ins-*` read and no `.ins` class"; "the channel is the 2px rule and the bar fill"
-becomes "every `var()` resolves" plus "no colour literal"; "the two strings are ink with a
-fallback" becomes "the panel's text colours are the three AA text tokens"; "the channel
-arithmetic on plane-1" becomes the same arithmetic for those tokens on `--color-surface`,
-`--color-surface-2` and `--color-bg-2` in both themes. `header-css.test.ts`'s per-page loop is
-split: `/catalog` asserts its sticky `.catalog-page .cg-trackhead` (`.ins .ins-trackhead`
-before) at every width; `/` (which Task 3.1 rebuilt with no sticky track head) and `/catalog`
-both assert that any sticky rule reads `var(--hdr-h…)` and that no literal header height
-remains. The literal-copy regex now matches the `top` property (and scroll offsets), not
-`padding-top`, and the header-height check is a rule scan of any selector naming `body > header`
-or `.app-hdr` (it was keyed on `html:has(.ins…)`). `contract.test.ts` needed no change: its
-`check:marketing` pin still lists `catalog.astro`, and §12's Guard sentence is intact.
+**Depth (spec D5).** The §14 placements stay: every track grid is a `.d3-scene` and every authored
+panel a `.d3-tilt`. The flagship sets `--d3-max-rot: 2.5deg`. None of the four files declares a 3D
+transform. The drawer's slide is a 2D `translateX` / `translateY` keyframe. The page's hovers are
+paint only. The `check:marketing` grep still covers `catalog.astro`, and `card-css.test.ts` extends
+the same location rule to the other three files.
 
-### 15.15 Progress page (Phase 3, Task 3.3)
+**Size.** The page is about 140 KB of HTML (production-equivalent: the dev response minus
+dev-only style injections and source attributes; gzip ≈ 32 KB). It was 65 KB (67.5 KB in the
+last built `dist/`). Of that, 42.6 KB is the JSON: 460 topics, each listed once, never repeated as
+markup.
 
-`/progress` on C. It replaces the pre-C dashboard: the Tailwind `card` stat strip, the per-domain
-`--accent-*` tints, the `.mastery-cell` grid with its page-local `perspective()` / `translateZ`
-rules, and the `🔁` due banner. One file, `src/pages/progress.astro` (markup, one
-`<style is:global>` block and one bundled script). Every rule names `.progress-page`, it uses
-global tokens only (no colour literal, one orange), and its CSS declares no animation and no 3D
-transform.
+**Measured** (Chromium, dev server) at 1440, 1024, 390 and 320px (the phones with touch
+emulation) in both themes:
+- `scrollWidth === clientWidth`, with no element past the client width outside the two
+  scrollers; the header row is 56px; the stuck bar's top is exactly 56px;
+- the bar is 110px tall at ≥1024px and 178px on phones;
+- the grid is 6 / 6 / 1 columns, and the five Platform & Ops cards are 3 + 2;
+- every touch target is ≥44px at 390 and 320; the drawer is a 320×640 sheet at 320px;
+- "cache" shows 9 domains and 11 matching topics with their chips, and a single surviving card
+  re-spans to the full row;
+- status, track and view combine, write `?q=observ&status=no-record&track=platform&view=flat`,
+  and survive a reload and a ClientRouter round trip through `/domain/docker`;
+- every one of the 1,420 URLs the cards, groups and drawers link to returns 200, and the group
+  anchors exist on `/domain/system-design`;
+- the drawer opens from the cards and the group buttons (scrolled to and focusing "06 AWS System
+  Design"), and Esc and the backdrop return focus to the opener; following a drawer link leaves
+  no open dialog and no scroll lock; under reduced motion the drawer does not animate.
 
-**Shell.** `BaseLayout layout="app"`, `activeNav="progress"` (the rail and the header pill mark
-Progress) and `crumbs` (`Progress`). The content is one centred `.pg-wrap` (max 72rem), in this
-order: hero, stat tiles, empty state, review queue, study aids, mastery, reset.
+With `ip:answers:v1` seeded:
+- docker (one topic mastered, one familiar, one attempted, plus a record for a slug docker does
+  not list) read `1/16 mastered · 3 of 16 practised`, three equal 6.25% segments, and Continue to
+  the most recent unmastered topic;
+- system-design (one topic mastered) read `1/94` with Continue to the next topic in learning
+  order;
+- testing (all 16 mastered) read `16/16` with no Continue and passed only the Mastered filter;
+- the other 17 domains read `No record`; coverage read `20/460`.
 
-**Hero.** Chips `This browser only` (accent), `20 domains`, `460 topics`, `N questions` (build
-time, `@lib/catalog`), the H1 `Your progress`, and a lede that says every figure comes from this
-browser's storage.
+No console errors from the page.
 
-**Stat tiles** (`dl.pg-tiles`; 2 columns below 640px with the last tile spanning both, 3 from
-640px, 5 from 1024px). Every value ships `—`; the build-time caption says what the tile measures.
+**Re-baselined tests** (old → new, named in `card-css.test.ts`'s header). `card-css.test.ts`
+went from 23 to 32 tests:
+- token discipline over all four style blocks;
+- the AA text tokens plus the on-orange label, with its ratio;
+- the unknown state for the three-segment meter, the coverage cell, Continue and Matches;
+- one `computeMastery()` + one `readAnswers()`;
+- `domainBreakdown` over the JSON;
+- "the only `textContent` read is the JSON's";
+- new groups for the command bar and URL, and for the drawer;
+- the palette front door moved to the empty state;
+- 44px targets over every control.
+
+`header-css.test.ts`: "the sticky track head reads var(--hdr-h)" became "the sticky command bar
+reads var(--hdr-h)", and "the track head is sticky at every width" became "the command bar is
+sticky at every width, and it is the page's only sticky rule". Added: `bento.test.ts` (9) and
+`catalog-filters.test.ts` (24). `contract.test.ts` and `marketing-residue.test.ts` needed no change.
+
+**v1 history (Phase 3).** v1 had no filter (the hero button opened the palette), a sticky track
+head, a three-column `auto-fill` grid with empty cells, a mono number per panel, and a
+two-segment meter. It also removed §12's L12 rule, `html:has(.ins-catalog) body > header > div
+{ max-width: 1392px }`, which had been capping the header's 2px `.hdr-progress` line above 1536px.
+
+### 15.15 Progress page (Phase 3, Task 3.3; v2, 2026-12-15)
+
+`/progress` on C, rebuilt as **v2** from the user's prototype (spec
+`docs/superpowers/specs/2026-12-15-catalog-progress-v2-design.md`: §1's progress rows, §2's
+honest metrics, and §3 additions 1, 5, 6 and 7). The prototype was reference only. Not copied:
+its fake data, "Simulate Progress", the "Readiness score", "Weekly velocity vs last week" (an
+answer keeps only its last time, so last week cannot be rebuilt), the lossy 24-cell heatmap
+bucketing, and its CDN dependencies (Tailwind, lucide, Google Fonts). One file,
+`src/pages/progress.astro` (markup, one `<style is:global>` block and one bundled module script),
+plus the pure `@lib/progress-view` (§5). Every rule names `.progress-page`. It uses global tokens
+only (no colour literal, one orange; the drawer's `::backdrop` uses BaseLayout's `rgb()` scrims),
+every icon is an inline `<symbol>` (`pg-g-*` glyphs, `pg-i-*` icons) or a shell `si-*`, and its
+CSS declares no animation and no 3D transform. Every transition sits inside
+`prefers-reduced-motion: no-preference`.
+
+**Shell.** `BaseLayout layout="app"`, `activeNav="progress"`, `crumbs` (`Progress`). One centred
+`.pg-wrap` (max 72rem), in this order: hero, KPI tiles, empty state, Up next, focus cards, review
+queue, mastery by domain, study aids, reset. The inspect drawer is a sibling of `.pg-wrap`.
+
+**Facts, never `catalog.json` in the client.** The script must not import `@lib/catalog` or
+`@lib/channels` (both pull `catalog.json`). It rebuilds a `Catalog` for `@lib/insights` from
+build-time attributes: each domain element (`[data-pg-dom]`, `data-pg-dom-title`, `data-order`,
+`data-track`, `data-track-label`; `data-pg-featured` on System Design) and each topic cell
+(`[data-pg-topic]`: `data-key`, `data-title`, `data-n` from `getDomainSequence()`, `data-q`,
+`data-group`, `data-group-label`). Domains are sorted by `data-order`, so a sorted grid reads the
+same. The facts are cached per rendered root (a `WeakMap`).
+
+**Hero.** Chips (`This browser only` accent, `20 domains`, `460 topics`, `N questions`), the H1,
+a lede (this browser's storage, nothing sent, a backup file is how to move it), and two 44px
+buttons. **Export backup**: `collectBackup(localStorage, now)` → `JSON.stringify(…, null, 2)` →
+a `Blob` download named `backupFilename(now)`; with no `ip:*` key it downloads nothing and says
+so. **Import backup**: a real button clicks a `hidden` file input; files over 12 MB are refused
+unread; `parseBackup(text)`. An error goes, as text with the file name, into
+`p.pg-io__err[role="alert"]`. A valid file opens `#pg-confirm` (shipped `hidden`, focused): the
+file name, the key count and the export date, what **Replace** does (clears everything this site
+saved here, then writes the backup's) and what **Merge** does (writes the backup's keys over the
+same keys, keeps the rest), "Neither can be undone", and Replace / Merge / Cancel.
+`applyBackup(backup, localStorage, mode)` runs only on Replace or Merge. Its result (or its
+thrown message) is announced in `role="status"` / `role="alert"`. The page then re-reads
+`ip:ui:v1` and repaints.
+
+**KPI tiles** (`dl.pg-tiles`; 2 columns below 640px with Accuracy spanning both, 3 from 640px, 5
+from 1024px). Every value ships `—` with a build-time caption.
 
 | Tile | Source | After the read |
 | --- | --- | --- |
-| Streak | `readStreak()` + `displayStreak()` | `n` and `day(s) in a row · best n`; `—` and `No practice day recorded` when no streak was ever stored |
-| Answered | `readAnswers()` (distinct questions, latest attempt) | the count, `across N topics`; a real `0` with `None in this browser yet` |
-| Accuracy | the same map | `75%` and `24 of 32, latest attempt`; `—` with no answers (nothing to divide) |
-| Due | `dueIds()` | the count and `Ready to review now`, or `Next one in N days` (earliest future `srsOf().due`); `—` with no answers |
-| Mastered topics | `computeMastery()` over the catalog's topics | `n/460` and `f familiar · a attempted` |
+| Coverage | `coverage(answers, catalog)` | `n/460`, `x% of topics have an answer`, a bar (ships `hidden`) |
+| Topics mastered | `catalogBreakdown(catalog, mastery)` | `n/460`, `f familiar · a attempted` |
+| Streak | `readStreak()` + `displayStreak()` | `n`, `days in a row · best N days`; `—` when never recorded |
+| This week | `practisedWithin(answers, now, 7)` | `N`, `questions across M topics` (never "velocity") |
+| Accuracy | `overallAccuracy(answers)` | `68%`, `on N answered, latest attempt`; `—` with no answers |
 
-**Empty state.** `#pg-empty` ships `hidden` and is shown only once the answer store is read and
-holds nothing: what fills the page in, and the gradient `Open the catalog` CTA (`--grad-primary`
-+ `--color-on-grad`).
+**Empty state.** `#pg-empty` ships `hidden` and shows once the store is read and holds nothing,
+with the gradient `Open the catalog` CTA.
 
-**Review queue.** `#pg-review` ships `hidden` and is shown when anything is due or missed. Two
-cards, each `hidden` until its total is above 0: `#pg-due` (`dueIds()`, the existing
-`/practice/<d>?due=1` route) and `#pg-missed` (answers whose latest outcome is wrong, the
-existing `/practice/<d>?review=1` route that `/domain` and `/topic` also use). Each card prints
-its total and one chip per domain: the existing banner's order (most first) and cap (6), ties in
-catalog order, and only domains the catalog knows. A chip's count is `aria-hidden`, with an
-`sr-only` `, N due` / `, N missed`.
+**Up next** (`#pg-next`, ships `hidden`). `upNext(answers, catalog, mastery)`: topic title,
+`<Domain> · topic NN`, the lib's reason (plus `last answered <relativeTime>` for `continue`), and
+a gradient CTA to `/study/<d>/<s>`: "Continue learning" for `continue` / `next`, "Start" for
+`start`, with an sr-only `: <title>`. For `done` the CTA is hidden, the icon becomes the mastered
+glyph and the title says every topic is mastered in this browser.
 
-**Study aids** (`@lib/stores`, read only; they never reach `computeMastery()`, the SRS schedule
-or the streak). Three panels: **Self-ratings** (`ip:confidence:v1`: a tally of `Interview
-ready` / `Shaky` / `Needs review` with the `pg-g-ready|shaky|review` glyphs, then one row per
-topic with its per-rating counts, linking to `/topic/<d>/<s>`, whose manifest shows every mark),
-**Saved sections** (`ip:saved:v1`, `N saved`, linking to `/study/<d>/<s>`) and **Notes**
-(`ip:notes:v1`: the first non-empty line, cut at 90 characters, and the edit date, linking to
-`/study/<d>/<s>`). Counts ship `—`, rows are most recent first (the record's `ts`), the first 6
-are listed and the rest sit in a native `<details>` "Show N more", and an empty panel shows its
-hint (shipped `hidden`) saying where the mark is made. The script lists each store's topics
-through **`listTopics("confidence" | "saved" | "notes")`** (§5, added in Task 3.4: each topic
-key with its record's `ts`), then reads each payload through `readConfidence` / `readSaved` /
-`readNote`, so the coercion stays in `stores.ts` and the page never parses a raw store (it did
-until Task 3.4, through a page-local `storedTopics()`). Keys the catalog does not know are
-dropped. Rows are built with `createElement` and
-`textContent` (a note is user text and is never parsed as HTML).
+**Focus cards** (`.pg-focus`: one column, three equal-height columns from 860px; footers pinned
+with `margin-top: auto`). Each has an empty state, shipped `hidden`.
+- **Due today**: `dueSummary(answers, now)`. The total (`—` before any answer), the top 3
+  topics by due count (`topDue`, catalog topics only), each linking to
+  `/practice/<d>/<s>?due=1`, and a footer CTA to the top domain's existing `/practice/<d>?due=1`.
+  With nothing due it says when the next review is (the earliest future `srsOf().due`).
+- **Weakest domain**: `weakestDomain(answers, catalog)` (≥ 10 answers): its accuracy, a bar, its
+  weakest topic (≥ 3 answers), and a CTA to `/practice/<d>/<s>` (or `/practice/<d>`). The verdict
+  is relative, so a "weakest" domain at 100% shows "No weak spot" instead.
+- **Recent activity**: `recentActivity(answers, catalog, 4)`. Each row links to `/topic/<d>/<s>`
+  and shows `<Domain> · pct% of seen` and `relativeTime(last, now)`.
 
-**Mastery.** One panel per domain (`.pg-doms`, `auto-fill` of `min(100%, 21rem)` columns;
-system-design, the one grouped domain, spans the row and labels its seven groups). The head links
-the title to `/domain/<d>` and prints `—/N mastered`; under it a mastered / familiar / attempted
-stacked bar ships `hidden` (an empty track before the read would picture a zero). Then one cell
-per topic, numbered from `getDomainSequence()` (as /domain, /topic and /study number it), each a
-44px link to `/topic/<d>/<s>`. The vocabulary and glyph drawings are §15.11's (`pg-g-*` copies the
-page's `dm-g-*`): `Mastered` (≥80% over `MASTERY_MIN_SEEN`+ seen), `Familiar`, `Attempted`, and
-`No record`, never "not started". A legend names all four. A cell ships `data-level="unknown"`:
-its number, no glyph, and an empty `sr-only` status span. The script writes `data-level`, the
-glyph `href`, the status span (`, Mastered · 92% of 12 seen`) and the hover `title`, composed from
-the cell's `data-key` / `data-title` / `data-n` and the store. **Depth (spec D5):** each cell
-list is a `.d3-shelf` and each cell a `.d3-shelf__row` with `--d3-depth` 1 / 0.7 / 0.4 / 0, so
-the §14 recipe "mastery cells stand at a Z set by the level" now runs on the shelf primitive in
-`depth.css` (flat below 768px) instead of page CSS; §14's placement table and surface-recipe
-sentence record it (updated in Task 3.4).
+**Review queue.** Kept as before: `#pg-review` ships `hidden` and shows when anything is due or
+missed. `#pg-due` (now fed by `dueSummary().byDomain`, the same pool as `dueIds()`, existing
+`/practice/<d>?due=1`) and `#pg-missed` (latest answer wrong, `/practice/<d>?review=1`) list one
+chip per known domain, most first, capped at 6, ties in catalog order.
 
-**Reset.** `#reset-progress` (`resetProgress`) and `#reset-activity` (`resetActivity`), restyled
-as 44px danger buttons, each behind its original `confirm()` text, unchanged. A confirmed reset
-repaints the page from the stores and writes what it cleared into a `role="status"` line. Neither
-touches the study aids (the section says so).
+**Mastery by domain.** A legend names all four levels with the §15.11 glyph shapes. Then:
+- **The featured System Design card** (`section.pg-feat`): a `Flagship` tag, the track, `94
+  topics · 7 groups`, the title (→ `/domain/system-design`), a mastered-share pill
+  (`pillTone`; sr-only "of topics mastered"), `m mastered · f familiar · a attempted`, `n/94
+  mastered`, a segmented bar, and an **Expand matrix** button (`aria-expanded`,
+  `aria-controls="pg-matrix"`; its state is the script's `matrixOpen`, never read back from the
+  DOM). Below: 7 group pills (each `m/N` + a mini bar; each opens the drawer scoped to its
+  group) and an 8th "Inspect all 94 topics" tile (4 columns from 1180px, 2 from 640px, 1 below).
+  `#pg-matrix` ships `hidden`. It is the full one-cell-per-topic matrix by group (h4 per
+  group, `m/N mastered`). Each cell is a 44px link to `/topic/<d>/<s>` whose accessible name ships
+  as the title alone and is replaced whole by `cellLabel()` (`<title>: Mastered, 92%`, or
+  `<title>: No record`). It ships `data-level="unknown"` (number, no glyph). **Depth (spec D5):**
+  each group's `ol.pg-cells` is a `.d3-shelf` and each cell a `.d3-shelf__row`, with `--d3-depth`
+  1 / 0.7 / 0.4 / 0. The placement now lives on this matrix only; the uniform cards' heatmaps
+  are flat.
+- **The toolbar** (`role="group"`): track tabs as a native radio group (`All` plus every TRACK
+  with a grid domain; a fieldset with `min-inline-size: 0`, scrolling sideways below 640px), a
+  search field (every token in the title or track label), a sort `<select>` from `SORT_OPTIONS`
+  (Learning order / Most mastered / Least mastered / Recently active / A–Z), a Grid/List radio
+  segmented control, and a `role="status"` count ("Showing 5 of 19 domains"). Sort, view and
+  tab persist in **`ip:ui:v1`** through `writeViewPrefs` (the query does not). They are re-read
+  on every page load and after a restore.
+- **Grid** (`ul.pg-grid`; 1 column, 2 from 640px, 3 from 1180px): 19 uniform cards (every domain
+  but the featured one). Each has the track micro-label, the pill, the title (→ `/domain/<d>`),
+  `n/N`, a segmented bar (ships `hidden`), the heatmap and a footer (`N topics · last active
+  <relativeTime>` or `· No record`, and an `Inspect` button). The heatmap is one cell per topic
+  in a fixed two-row footprint (`--pg-cols: heatColumns(n)`), `aria-hidden`. The fill height
+  carries the level (hollow, a third, two thirds, full), and colour is the second carrier.
+- **List**: the same domains as a table in a scrolling `role="region"` (`tabindex="0"`,
+  `position: relative` so its sr-only spans are clipped too): domain + track, Mastered `n/N`,
+  Familiar, Attempted, No record, Accuracy (`—` with no answers), Last active, Inspect.
+- Filtering hides cards and rows with the attribute. Sorting reorders them with
+  `replaceChildren`, but only when the order changed (a repaint never moves, and so never blurs,
+  a focused card). With nothing left, `.pg-none` offers "Reset filters".
 
-**Hydration.** One pass per `astro:page-load`: `computeMastery()`, `readAnswers()` and `dueIds()`
-once each (never per cell), `readStreak()` + `displayStreak()`, and the three study-aid stores as
-above. Every write is a whole value (`textContent =`, `dataset.level =`, `hidden =`,
-`replaceChildren`); nothing is read back from rendered text. Once per window (`__ipProgressPage`)
-it also listens for `astro:page-load`, a cross-tab `storage` event on any of the five stores, and
-a bfcache `pageshow`; each reset button binds once (`dataset.bound`). It binds no key and prints
-no keycap (§15.4). The header pill is BaseLayout's and is unchanged, so after a reset it updates
-on the next navigation, as before.
+**The inspect drawer** (`dialog#pg-drawer`, one shared native modal, `aria-labelledby` its h2;
+`width: min(34rem, 100%)`, full height on the right; it slides in through `@starting-style` only
+without reduced motion; `html:has(… [open])` locks page scroll). Openers are every
+`[data-pg-inspect]` (one delegated click listener on the root; `aria-haspopup="dialog"`). It
+shows the track and scope, the title (domain or group), the last activity, `x%` and `m/N
+mastered`, a segmented bar, `f familiar · a attempted · n no record · y% accuracy on N answered`,
+level filter chips (native radios, All / Mastered / Familiar / Attempted / No record, each with
+its count), the tile grid (44px links to `/topic/<d>/<s>`, named by `cellLabel()`), and the real
+**syllabus**. Each syllabus row has its number, title, level glyph and `Mastered · 92% of 12 seen`
+(or `No record`), its group (when unscoped), `N questions`, and Study (`/study/<d>/<s>`) and
+Practice (`/practice/<d>/<s>`) links. The foot links `/domain/<d>` and `/practice/<d>`
+(`?group=<key>` when scoped). Esc is the dialog's own, a click on the backdrop (`e.target ===
+dlg`) or the close button closes it, focus returns to the opener, and a storage repaint
+re-renders it while it is open.
 
-**Measured** (Chromium, dev server, isolated context): an empty store, then seeded answers (32
-across 6 topics), a streak, ratings, saved sections and 8 notes (plus a stale key and an empty
-note, both dropped), at 1440, 1024, 390 and 320px in both themes. `scrollWidth === clientWidth`
-at every width, the header row stays 56px, every link and button is at least 44px tall at 390,
-and cells are 45–49px. Reset progress and Reset activity each cleared only their keys after the
-confirmation, and changed nothing when it was dismissed. Repeated `astro:page-load` passes left
-the page's HTML byte-identical, a Catalog → Progress round trip through ClientRouter re-hydrated
-with one binding per button, and the console had no errors.
+**Study aids** and **Reset** are unchanged from Task 3.3/3.4 (§5 `listTopics`): three panels
+read through `readConfidence` / `readSaved` / `readNote`, and `#reset-progress` / `#reset-activity`
+behind their original `confirm()` text.
 
-**Tests.** New `progress-surface.test.ts` (36 tests in nine groups: CSS discipline and the depth
-placement, honesty, the `[hidden]` companions, no keys, the store reads and no writes, idempotent
-hydration, the routes, the resets, and layout, 44px and 320px containment). No existing test
-pinned this page's markup, so nothing was re-baselined. **Task 3.4 re-baselined one of its
-assertions:** "reads the study aids through their @lib/stores accessors" pinned the single raw
-`localStorage.getItem` inside `storedTopics()`; it now asserts no `localStorage`, `JSON.parse`
-or `storedTopics` in the script and exactly one `listTopics("…")` call per store. Measured after
-the change (dev server): with seeded ratings, saved sections and notes (plus a stale key, an
-unparseable rating, an empty saved list, an empty note and a note with a corrupt `ts`), the three
-panels read `3 sections · 2 topics`, `2 sections · 1 topic` and `2 topics`, rows most recent
-first, the corrupt-`ts` note last with no date, and the stale, unparseable and empty records
-dropped.
+**Hydration.** One pass: `computeMastery()` and `readAnswers()` once each (never per cell);
+then `topicActivity`, `domainBreakdown` per domain, `catalogBreakdown`, `coverage`,
+`practisedWithin`, `overallAccuracy`, `upNext`, `dueSummary`, `weakestDomain` and
+`recentActivity` over that one map. Then `readStreak()` + `displayStreak()` and the three
+study-aid stores. Every write is a whole value. Nothing is read back from rendered text. Once per
+window (`__ipProgressPage`) it listens for `astro:page-load`, a cross-tab `storage` event on the
+five stores, and a bfcache `pageshow`. Each control binds once (`dataset.bound`). It binds no key
+and prints no keycap (§15.4). **The page writes only** through the two resets, `applyBackup`
+behind its Replace / Merge confirmation, and `writeViewPrefs` (`ip:ui:v1`, a view preference).
+
+**Measured** (Chromium, dev server, isolated context, both themes): an empty store, then 191
+seeded answers across 26 topics in 5 domains (3 weeks of `ts`, 140 due, 61 wrong), a streak,
+ratings, saved sections and notes (one with markup, rendered as text), at 1440, 1024, 390 and
+320px. `scrollWidth === clientWidth` at every width in Grid and List, with the matrix and the
+drawer open. No visible link or control is under 44px. Tiles read 26/460, 9/460, 5 (best 12),
+113 across 16 topics, and 68% on 191. The weakest domain was Kubernetes at 33% of 15. Up next
+was `continue` on the most recent unmastered topic. Seeding every topic as mastered showed
+`done`. Sort, filter, tab, search and Grid/List worked and persisted across a reload. The drawer
+opened from a card, a row and a group pill; its filters, Esc, the backdrop and the close button
+worked, and focus returned to the opener. Export downloaded a 6-key file. Importing that file
+after `localStorage.clear()` with Replace restored the 6 values byte for byte; Merge kept an
+extra key; a damaged value and a non-JSON file were refused in the alert region. Resets dismissed
+changed nothing. Repeated `astro:page-load` passes and a storage event left the page's HTML
+byte-identical. A Catalog → Progress ClientRouter round trip kept one binding per control. The
+console had no errors.
+
+**Tests.** `progress-surface.test.ts` (56 tests in eleven groups: CSS discipline, the depth
+placement and the reduced-motion gate; honesty, including none of the prototype's invented
+figures and one heat cell per topic; the `[hidden]` companions; no keys; the reads and the
+writes; idempotent hydration; the routes; the resets; backup and restore; the drawer and the
+view; layout, 44px and 320px containment). **Re-baselined in v2:** the tile ids (coverage,
+mastered, streak, week, accuracy); a cell's label ships its title, not an empty span; the answer
+store is read twice (`dueSummary` replaces `dueIds`); `localStorage` appears exactly twice, as
+the `Storage` passed to `collectBackup` and `applyBackup`; `.pg-doms` became `.pg-grid`; the
+facts come from `cell.dataset.*` / `domEl.dataset.*`. New: `progress-view.test.ts` (29 tests:
+filter, sort, numbers, levels and the `ip:ui:v1` round trip).

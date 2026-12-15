@@ -137,6 +137,14 @@ and 5 new domains added; counts below reflect the current READMEs.
     a quiz crash on 26 unquoted-YAML options that parse as objects (content fix still owed).
   - **Retired:** atlas (§13) and instrument (§12) namespaces, AtlasFoundation; `global.css` freeze
     re-baselined (D3), 3D layer kept and restyled (D5). Tests 486 → 590 across phases.
+  - **Follow-up: /catalog + /progress v2** (from two user prototypes, spec
+    `docs/superpowers/specs/2026-12-15-catalog-progress-v2-design.md`): catalog command bar (live
+    topic-level search, status/track filters, Grouped/Flat, URL-synced), zero-orphan bento, icons,
+    topic chips, Continue chips, syllabus drawer; progress dashboard (honest KPIs, Up next, Due /
+    Weakest / Recent cards, System Design matrix, sort/filter/Grid-List, inspect drawer, JSON
+    backup export/import). New pure libs `insights.ts`, `backup.ts`, `bento.ts`,
+    `catalog-filters.ts`, `progress-view.ts`. Prototype fakes (simulate toggle, readiness score,
+    week-over-week velocity, bucketed heatmap) deliberately NOT copied. Tests 776.
   - **Content follow-ups (not web work):** explanations cite options 0-based ("Options 0, 1, and 3")
     while the UI numbers 1–4; quote the 26 object-parsing options; one mermaid diagram on
     scalability-and-load-balancing fails to parse.

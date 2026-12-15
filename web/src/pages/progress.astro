@@ -1,90 +1,111 @@
 ---
 /**
- * /progress — THE LEARNER'S DASHBOARD, on Direction C "Command" (CONTRACT.md §15.15).
+ * /progress — THE LEARNER'S DASHBOARD, on Direction C "Command" (CONTRACT.md §15.15),
+ * v2 after the user's prototype (spec 2026-12-15-catalog-progress-v2-design.md).
  *
  * One centred column in the app shell (`layout="app"`, the rail on Progress):
  *
- *  1. HERO — what this page reads (this browser's storage, nothing else) and the
- *     catalog's size as chips.
- *  2. STAT TILES — streak, answered, accuracy, due, mastered topics.
+ *  1. HERO — "This browser only", the catalog's size, and Export / Import backup
+ *     (`@lib/backup`): an import is parsed, summarised, and applied only after an
+ *     explicit Replace or Merge.
+ *  2. KPI TILES — coverage, topics mastered, streak, practised this week, accuracy.
  *  3. EMPTY STATE — shown only once the answer store is read and holds nothing.
- *  4. REVIEW QUEUE — the existing due-for-review CTAs (`/practice/<d>?due=1`) and the
- *     review-missed CTAs (`/practice/<d>?review=1`), per domain, most first.
- *  5. STUDY AIDS — self-ratings, saved sections and notes from `@lib/stores`, one row
- *     per topic, linking to the topic.
- *  6. MASTERY — one panel per domain: a cell per topic (`computeMastery()`), each a
- *     link to `/topic/<d>/<s>`, with the /domain glyph vocabulary.
- *  7. RESET — `resetProgress` / `resetActivity`, each behind its confirmation.
+ *  4. UP NEXT — `upNext()`: continue / next / start, or a note when all is mastered.
+ *  5. FOCUS — three equal-height cards: due today, weakest domain, recent activity.
+ *  6. REVIEW QUEUE — the existing `/practice/<d>?due=1` and `?review=1` CTAs.
+ *  7. MASTERY BY DOMAIN — a legend; the featured System Design card (group pills, a
+ *     segmented bar, an expandable one-cell-per-topic matrix); a toolbar (track tabs,
+ *     search, sort, Grid/List); uniform domain cards or a dense table; one shared
+ *     inspect drawer (a `<dialog>`) with level filters, tiles and the real syllabus.
+ *  8. STUDY AIDS — self-ratings, saved sections and notes from `@lib/stores`.
+ *  9. RESET — `resetProgress` / `resetActivity`, each behind its confirmation.
  *
  * HONESTY (§13.2, §15.5: never display state the app cannot compute). Everything the
  * page says about the reader is hydrated client-side from the stores. Before they are
  * read (with JS off, forever) every figure is an em dash, every cell is
- * `data-level="unknown"` (a number, no glyph, an empty screen-reader label), the
- * empty state and the review queue ship `hidden`, and the lists are empty. After the
- * read, a real zero the app knows (0 answered) shows as 0; a figure with no basis
- * (accuracy over nothing, a streak never started) stays an em dash. A topic with no
- * answers says `No record`, never "not started": the store is per browser.
+ * `data-level="unknown"` (its number and title, no glyph, no status), the bars, the
+ * banner, the empty state and the review queue ship `hidden`, and the lists are
+ * empty. After the read, a real count the app knows (0 topics touched) shows as 0; a
+ * figure with no basis (accuracy over nothing, a streak never started) stays an em
+ * dash. A topic with no answers says `No record`, never "not started": the store is
+ * per browser. No metric here is invented: there is no readiness score, no velocity
+ * and no week-over-week delta (an answer keeps only its LAST time), and the domain
+ * heatmaps show one cell per topic, never a bucketed approximation.
+ *
+ * FACTS. The client never imports `@lib/catalog` or `@lib/channels` (they would bundle
+ * `catalog.json`). The script rebuilds a `Catalog` for `@lib/insights` from the
+ * build-time `data-*` attributes on the domain elements and their topic cells.
  *
  * ISOLATION. Self-ratings, saved sections and notes are the learner's opinion, not
  * retrieval (`stores.ts` header). This page only READS them, and nothing it reads from
  * `@lib/stores` reaches `computeMastery()`, the SRS schedule or the streak.
  *
- * NO KEYS. Every route is an ordinary link and every control a button; the page binds
- * no `keydown` (§15.4).
+ * NO KEYS. Every route is an ordinary link and every control a native button, radio,
+ * select or search field; the drawer's Esc is the `<dialog>`'s own. The page binds no
+ * `keydown` (§15.4).
  */
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import { getAuthoredDomains, getDomainSequence } from "@lib/catalog";
+import { TRACKS, trackFor } from "@lib/channels";
+import { WEAK_DOMAIN_MIN_SEEN } from "@lib/insights";
 import { MASTERY_MIN_SEEN } from "@lib/progress";
+import { SORT_OPTIONS, heatColumns } from "@lib/progress-view";
+
+/** The flagship domain: rendered as the featured card, not in the grid. */
+const FEATURED = "system-design";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const plural = (n: number, one: string, many = `${one}s`) =>
   `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /**
- * Every authored domain, its catalog groups in order, and each group's topics in the
- * domain's flattened learning order. Numbers come from `getDomainSequence()`, never
- * from `subtopic.position` (1-based within its group), so they match /domain, /topic
- * and /study.
+ * Every authored domain with its track and its topics in the domain's flattened
+ * learning order. Numbers come from `getDomainSequence()`, never from
+ * `subtopic.position` (1-based within its group), so they match /domain, /topic and
+ * /study. `order` is the catalog order: the client sorts its facts by it, so moving
+ * a card (a sort) never changes what the script reads.
  */
 const authored = getAuthoredDomains();
-const domains = authored.map((d) => {
+const domains = authored.map((d, order) => {
   const sequence = getDomainSequence(d.slug);
-  const indexOf = new Map(sequence.map((e, i) => [e.subtopic.slug, i + 1]));
-  const groups = d.groups.map((g) => ({
-    key: g.key,
-    label: g.label || "All topics",
-    cells: sequence
-      .filter((e) => e.group.key === g.key)
-      .map((e) => ({
-        slug: e.subtopic.slug,
-        title: e.subtopic.title,
-        n: pad(indexOf.get(e.subtopic.slug) ?? 0),
-      })),
+  const track = trackFor(d.slug);
+  const topics = sequence.map((e, i) => ({
+    slug: e.subtopic.slug,
+    title: e.subtopic.title,
+    q: e.subtopic.questionCount,
+    n: pad(i + 1),
+    group: e.group.key,
+    groupLabel: e.group.label,
   }));
+  const groups = d.groups
+    .map((g) => ({ key: g.key, label: g.label || "All topics", topics: topics.filter((t) => t.group === g.key) }))
+    .filter((g) => g.topics.length > 0);
   return {
     slug: d.slug,
     title: d.title,
-    total: sequence.length,
-    grouped: groups.length > 1,
+    order,
+    track: track?.key ?? "",
+    trackLabel: track?.label ?? "",
+    total: topics.length,
+    topics,
     groups,
+    grouped: groups.length > 1,
   };
 });
+const featured = domains.find((d) => d.slug === FEATURED && d.grouped);
+const others = domains.filter((d) => d !== featured);
 const totalTopics = domains.reduce((n, d) => n + d.total, 0);
 const totalQuestions = authored.reduce((n, d) => n + d.questionCount, 0);
+/** The track tabs: only tracks with a domain in the grid. */
+const trackTabs = TRACKS.filter((t) => others.some((d) => d.track === t.key));
 
-/** The stat tiles. Every value ships as an em dash; the caption says what it measures. */
+/** The KPI tiles. Every value ships as an em dash; the caption says what it measures. */
 const TILES = [
-  { id: "streak", label: "Streak", icon: "si-flame", of: "", caption: "Days in a row with practice" },
-  { id: "answered", label: "Answered", icon: "si-target", of: "", caption: "Questions, latest attempt each" },
-  { id: "accuracy", label: "Accuracy", icon: "si-trend", of: "", caption: "Latest attempt per question" },
-  { id: "due", label: "Due", icon: "si-timer", of: "", caption: "Spaced-repetition reviews" },
-  {
-    id: "mastered",
-    label: "Mastered topics",
-    icon: "si-chart",
-    of: `/${totalTopics}`,
-    caption: `≥80% over ${MASTERY_MIN_SEEN}+ seen`,
-  },
+  { id: "coverage", label: "Coverage", icon: "#si-grid", of: `/${totalTopics}`, caption: "Topics with at least one answer", bar: true },
+  { id: "mastered", label: "Topics mastered", icon: "#si-chart", of: `/${totalTopics}`, caption: `≥80% over ${MASTERY_MIN_SEEN}+ seen`, bar: false },
+  { id: "streak", label: "Streak", icon: "#si-flame", of: "", caption: "Days in a row with practice", bar: false },
+  { id: "week", label: "This week", icon: "#pg-i-cal", of: "", caption: "Questions practised in the last 7 days", bar: false },
+  { id: "accuracy", label: "Accuracy", icon: "#si-target", of: "", caption: "Latest attempt per question", bar: false },
 ] as const;
 
 /** The mastery legend, in words: the glyph shape AND its name, never colour alone. */
@@ -93,6 +114,15 @@ const LEGEND = [
   ["familiar", "Familiar", "50–79%"],
   ["attempted", "Attempted", "<50%"],
   ["none", "No record", ""],
+] as const;
+
+/** The drawer's level filters (native radios). */
+const DRAWER_FILTERS = [
+  ["all", "All"],
+  ["mastered", "Mastered"],
+  ["familiar", "Familiar"],
+  ["attempted", "Attempted"],
+  ["none", "No record"],
 ] as const;
 
 /** Spec §5's self-rating words (user-set, `ip:confidence:v1`). */
@@ -127,18 +157,18 @@ const AIDS = [
 
 <BaseLayout
   title="Your progress"
-  description="Your streak, accuracy, review queue, study aids and a mastery grid for every topic, read from this browser's storage."
+  description="Your coverage, streak, accuracy, review queue, study aids and a mastery map for every topic, read from this browser's storage, with backup and restore."
   activeNav="progress"
   layout="app"
   crumbs={[{ label: "Progress" }]}
 >
   {/*
     The OUTERMOST wrapper carries the script's hooks (BaseLayout owns <main>). The
-    cells' and panels' build-time `data-*` attributes are the script's only source of
-    catalog facts; nothing is read back from rendered text.
+    domain elements' and topic cells' build-time `data-*` attributes are the script's
+    only source of catalog facts; nothing is read back from rendered text.
   */}
   <div class="progress-page" data-pg-root>
-    {/* The page's glyphs: four mastery levels, three self-ratings, the CTA mark. */}
+    {/* The page's glyphs (four mastery levels, three self-ratings) and its icons. */}
     <svg class="pg-sprite" aria-hidden="true" focusable="false" width="0" height="0">
       <symbol id="pg-g-mastered" viewBox="0 0 16 16">
         <circle cx="8" cy="8" r="6.5" fill="currentColor" stroke="none"></circle>
@@ -168,11 +198,18 @@ const AIDS = [
         <path d="M8 4.9v3.7M8 10.9v.2" stroke-width="1.8"></path>
       </symbol>
       <symbol id="pg-i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z"></path></symbol>
+      <symbol id="pg-i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"></path></symbol>
+      <symbol id="pg-i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></symbol>
+      <symbol id="pg-i-up" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"></path></symbol>
+      <symbol id="pg-i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"></path></symbol>
+      <symbol id="pg-i-cal" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"></rect><path d="M4 10h16M9 3v4M15 3v4"></path></symbol>
+      <symbol id="pg-i-matrix" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"></rect><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"></rect><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"></rect><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"></rect></symbol>
+      <symbol id="pg-i-open" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"></path></symbol>
     </svg>
 
     <div class="pg-wrap">
       {/* ---------------------------------------------------------------- */}
-      {/* 1. HERO                                                           */}
+      {/* 1. HERO + backup / restore                                        */}
       {/* ---------------------------------------------------------------- */}
       <header class="pg-hero">
         <div class="pg-chips">
@@ -184,24 +221,69 @@ const AIDS = [
           <span class="pg-chip">{plural(totalTopics, "topic")}</span>
           <span class="pg-chip">{plural(totalQuestions, "question")}</span>
         </div>
-        <h1 class="pg-title">Your progress</h1>
-        <p class="pg-lead">
-          Your answers, streak, self-ratings, saved sections and notes, read from this
-          browser's storage. Nothing is sent to a server, so another browser or device
-          keeps its own record.
-        </p>
+        <div class="pg-hero__row">
+          <div class="pg-hero__text">
+            <h1 class="pg-title">Your progress</h1>
+            <p class="pg-lead">
+              Your answers, streak, self-ratings, saved sections and notes, read from this
+              browser's storage. Nothing is sent to a server, so another browser or device
+              keeps its own record. A backup file is how you move it or keep it.
+            </p>
+          </div>
+          <div class="pg-hero__acts">
+            <button type="button" class="pg-btn" id="pg-export">
+              <svg class="si" aria-hidden="true"><use href="#pg-i-down"></use></svg>
+              Export backup
+            </button>
+            <button type="button" class="pg-btn" id="pg-import" aria-controls="pg-confirm">
+              <svg class="si" aria-hidden="true"><use href="#pg-i-up"></use></svg>
+              Import backup
+            </button>
+            {/* Driven by #pg-import (a real button); never focused or shown itself. */}
+            <input type="file" id="pg-import-file" accept=".json,application/json" hidden />
+          </div>
+        </div>
+
+        <div class="pg-io">
+          <p class="pg-io__status" role="status" aria-live="polite" data-pg-io-status></p>
+          <p class="pg-io__err" role="alert" data-pg-io-error></p>
+          <section class="pg-confirm" id="pg-confirm" aria-labelledby="pg-confirm-h" tabindex="-1" hidden>
+            <h2 class="pg-confirm__t" id="pg-confirm-h">Restore this backup?</h2>
+            <p class="pg-confirm__sum" data-pg-confirm-sum></p>
+            <ul class="pg-confirm__modes">
+              <li>
+                <strong>Replace</strong> clears everything this site saved in this browser
+                (answers, streak, self-ratings, saved sections, notes and settings), then
+                writes the backup's.
+              </li>
+              <li>
+                <strong>Merge</strong> writes the backup's saved keys over the same keys here
+                and keeps the rest.
+              </li>
+            </ul>
+            <p class="pg-confirm__warn">
+              Neither can be undone. If this browser holds progress you may want back,
+              export it first.
+            </p>
+            <div class="pg-confirm__acts">
+              <button type="button" class="pg-danger" data-pg-apply="replace">Replace this browser's data</button>
+              <button type="button" class="pg-btn" data-pg-apply="merge">Merge into this browser</button>
+              <button type="button" class="pg-btn pg-btn--ghost" data-pg-apply="cancel">Cancel</button>
+            </div>
+          </section>
+        </div>
       </header>
 
       {/* ---------------------------------------------------------------- */}
-      {/* 2. STAT TILES                                                     */}
+      {/* 2. KPI TILES                                                      */}
       {/* ---------------------------------------------------------------- */}
-      <section class="pg-sec" aria-labelledby="pg-stats-h">
+      <section class="pg-sec pg-sec--tight" aria-labelledby="pg-stats-h">
         <h2 class="sr-only" id="pg-stats-h">At a glance</h2>
         <dl class="pg-tiles">
           {TILES.map((t) => (
             <div class={`pg-tile pg-tile--${t.id}`}>
               <dt class="pg-tile__l">
-                <svg class="si" aria-hidden="true"><use href={`#${t.icon}`}></use></svg>
+                <svg class="si" aria-hidden="true"><use href={t.icon}></use></svg>
                 {t.label}
               </dt>
               <dd class="pg-tile__v">
@@ -209,6 +291,11 @@ const AIDS = [
                 <span data-pg-v={t.id}>—</span>{t.of && <span class="pg-tile__of">{t.of}</span>}
               </dd>
               <dd class="pg-tile__c" data-pg-c={t.id}>{t.caption}</dd>
+              {t.bar && (
+                <dd class="pg-tile__bar" data-pg-tile-bar={t.id} aria-hidden="true" hidden>
+                  <span class="pg-tile__fill" data-pg-tile-fill></span>
+                </dd>
+              )}
             </div>
           ))}
         </dl>
@@ -222,7 +309,7 @@ const AIDS = [
           <h2 class="pg-empty__t" id="pg-empty-h">No answers in this browser yet</h2>
           <p class="pg-empty__s">
             Answer a quick check on a study page, or run a practice round, and this page
-            fills in: your accuracy, a review queue, and a mastery glyph for every topic you touch.
+            fills in: your accuracy, a review queue, and a mastery mark for every topic you touch.
           </p>
         </div>
         <a class="pg-cta" href="/catalog">
@@ -232,7 +319,99 @@ const AIDS = [
       </section>
 
       {/* ---------------------------------------------------------------- */}
-      {/* 4. REVIEW QUEUE — due (?due=1) and missed (?review=1), per domain */}
+      {/* 4. UP NEXT                                                        */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-next" id="pg-next" aria-labelledby="pg-next-h" hidden>
+        <span class="pg-next__icon" aria-hidden="true">
+          <svg class="pg-next__glyph"><use href="#pg-i-play" data-pg-next-icon></use></svg>
+        </span>
+        <div class="pg-next__text">
+          <div class="pg-next__line">
+            <h2 class="pg-next__k" id="pg-next-h">Up next</h2>
+            <span class="pg-next__meta" data-pg-next-meta></span>
+          </div>
+          <p class="pg-next__t" data-pg-next-title></p>
+          <p class="pg-next__why" data-pg-next-reason></p>
+        </div>
+        <a class="pg-cta" href="/catalog" data-pg-next-cta>
+          <span data-pg-next-label>Continue learning</span>
+          <span class="sr-only" data-pg-next-sr></span>
+          <svg class="pg-cta__arrow" aria-hidden="true"><use href="#pg-i-arrow"></use></svg>
+        </a>
+      </section>
+
+      {/* ---------------------------------------------------------------- */}
+      {/* 5. FOCUS — three equal-height cards                               */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-sec pg-sec--tight" aria-labelledby="pg-focus-h">
+        <h2 class="sr-only" id="pg-focus-h">Focus</h2>
+        <div class="pg-focus">
+          <section class="pg-fc" aria-labelledby="pg-fc-due-h" data-pg-fc="due">
+            <div class="pg-fc__head">
+              <h3 class="pg-fc__t" id="pg-fc-due-h"><span class="pg-fc__dot" aria-hidden="true"></span>Due today</h3>
+              <span class="pg-fc__n"><span data-pg-due-n>—</span> due</span>
+            </div>
+            <p class="pg-fc__s">Spaced repetition brings each question back when its interval runs out. Most due first.</p>
+            <ol class="pg-fc__list" data-pg-due-list></ol>
+            <p class="pg-fc__empty" data-pg-due-empty hidden></p>
+            <div class="pg-fc__foot">
+              <span class="pg-fc__note" data-pg-due-note>Reviews, this browser</span>
+              <a class="pg-fc__cta" href="/catalog" data-pg-due-cta hidden>
+                <span data-pg-due-cta-l>Review</span>
+                <svg class="si" aria-hidden="true"><use href="#pg-i-arrow"></use></svg>
+              </a>
+            </div>
+          </section>
+
+          <section class="pg-fc" aria-labelledby="pg-fc-weak-h" data-pg-fc="weak">
+            <div class="pg-fc__head">
+              <h3 class="pg-fc__t" id="pg-fc-weak-h"><span class="pg-fc__dot pg-fc__dot--warn" aria-hidden="true"></span>Weakest domain</h3>
+              <span class="pg-fc__n" data-pg-weak-pct>—</span>
+            </div>
+            <p class="pg-fc__s">The lowest accuracy among domains with {WEAK_DOMAIN_MIN_SEEN} or more answers.</p>
+            <div class="pg-weak" data-pg-weak hidden>
+              <p class="pg-weak__row">
+                <span class="pg-weak__t" data-pg-weak-name></span>
+                <span class="pg-weak__n" data-pg-weak-seen></span>
+              </p>
+              <div class="pg-meter" aria-hidden="true"><span class="pg-meter__fill" data-pg-weak-fill></span></div>
+              <p class="pg-weak__topic" data-pg-weak-topic></p>
+            </div>
+            <p class="pg-fc__empty" data-pg-weak-empty hidden>
+              Not enough answers yet. A domain needs {WEAK_DOMAIN_MIN_SEEN} answered questions
+              before it can be called the weakest.
+            </p>
+            <p class="pg-fc__empty" data-pg-weak-perfect hidden>
+              No weak spot: every domain with {WEAK_DOMAIN_MIN_SEEN}+ answers is at 100% accuracy.
+            </p>
+            <div class="pg-fc__foot">
+              <span class="pg-fc__note">Latest attempt per question</span>
+              <a class="pg-fc__cta" href="/catalog" data-pg-weak-cta hidden>
+                <span data-pg-weak-cta-l>Practise</span>
+                <svg class="si" aria-hidden="true"><use href="#pg-i-arrow"></use></svg>
+              </a>
+            </div>
+          </section>
+
+          <section class="pg-fc" aria-labelledby="pg-fc-recent-h" data-pg-fc="recent">
+            <div class="pg-fc__head">
+              <h3 class="pg-fc__t" id="pg-fc-recent-h"><span class="pg-fc__dot pg-fc__dot--ok" aria-hidden="true"></span>Recent activity</h3>
+              <span class="pg-fc__n">Last answer</span>
+            </div>
+            <p class="pg-fc__s">Topics by their latest answer, with your accuracy there.</p>
+            <ol class="pg-fc__list" data-pg-recent-list></ol>
+            <p class="pg-fc__empty" data-pg-recent-empty hidden>
+              No answers yet. Topics you practise appear here, most recent first.
+            </p>
+            <div class="pg-fc__foot">
+              <span class="pg-fc__note">From this browser's answers</span>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      {/* ---------------------------------------------------------------- */}
+      {/* 6. REVIEW QUEUE — due (?due=1) and missed (?review=1), per domain */}
       {/* ---------------------------------------------------------------- */}
       <section class="pg-sec pg-review" id="pg-review" aria-labelledby="pg-review-h" hidden>
         <div class="pg-sec__head">
@@ -263,7 +442,277 @@ const AIDS = [
       </section>
 
       {/* ---------------------------------------------------------------- */}
-      {/* 5. STUDY AIDS — @lib/stores, read only                            */}
+      {/* 7. MASTERY BY DOMAIN                                              */}
+      {/* ---------------------------------------------------------------- */}
+      <section class="pg-sec" aria-labelledby="pg-mastery-h">
+        <div class="pg-sec__head pg-sec__head--row">
+          <div>
+            <h2 class="pg-h2" id="pg-mastery-h">Mastery by domain</h2>
+            <p class="pg-sec__sub">Accuracy over the questions you have answered in each topic. One cell per topic, in learning order.</p>
+          </div>
+          <ul class="pg-legend">
+            {LEGEND.map(([level, name, rule]) => (
+              <li data-level={level}>
+                <svg class="pg-g" aria-hidden="true"><use href={`#pg-g-${level}`}></use></svg>
+                {name}
+                {rule && <span class="pg-legend__rule">{rule}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {featured && (
+          <section
+            class="pg-feat"
+            aria-labelledby="pg-feat-h"
+            data-pg-dom={featured.slug}
+            data-pg-dom-title={featured.title}
+            data-pg-featured
+            data-order={featured.order}
+            data-track={featured.track}
+            data-track-label={featured.trackLabel}
+          >
+            <div class="pg-feat__top">
+              <div class="pg-feat__id">
+                <p class="pg-feat__kick">
+                  <span class="pg-tag">Flagship</span>
+                  <span>{featured.trackLabel} · {plural(featured.total, "topic")} · {plural(featured.groups.length, "group")}</span>
+                </p>
+                <div class="pg-feat__titlerow">
+                  <h3 class="pg-feat__t" id="pg-feat-h"><a href={`/domain/${featured.slug}`}>{featured.title}</a></h3>
+                  <span class="pg-pill" data-pg-pill data-tone="none"><span data-pg-pill-v>—</span><span class="sr-only"> of topics mastered</span></span>
+                </div>
+              </div>
+              <div class="pg-feat__meter">
+                <p class="pg-feat__break">
+                  <span data-pg-break>—</span>
+                  <span><span data-pg-dom-mastered>—</span>{`/${featured.total} mastered`}</span>
+                </p>
+                <div class="pg-bar pg-bar--lg" data-pg-bar hidden aria-hidden="true">
+                  <span class="pg-bar__seg" data-seg="mastered"></span>
+                  <span class="pg-bar__seg" data-seg="familiar"></span>
+                  <span class="pg-bar__seg" data-seg="attempted"></span>
+                </div>
+              </div>
+              <div class="pg-feat__acts">
+                <button type="button" class="pg-btn" data-pg-expand aria-expanded="false" aria-controls="pg-matrix">
+                  <svg class="si" aria-hidden="true"><use href="#pg-i-matrix"></use></svg>
+                  <span data-pg-expand-label>Expand matrix</span>
+                </button>
+              </div>
+            </div>
+
+            <ul class="pg-pills">
+              {featured.groups.map((g) => (
+                <li>
+                  <button type="button" class="pg-gp" data-pg-inspect={featured.slug} data-group={g.key} aria-haspopup="dialog">
+                    <span class="pg-gp__row">
+                      <span class="pg-gp__t">{g.label}</span>
+                      <span class="pg-gp__n"><span data-pg-gp-m={g.key}>—</span>{`/${g.topics.length}`}<span class="sr-only"> mastered</span></span>
+                    </span>
+                    <span class="pg-bar pg-bar--sm" data-pg-gp-bar={g.key} hidden aria-hidden="true">
+                      <span class="pg-bar__seg" data-seg="mastered"></span>
+                      <span class="pg-bar__seg" data-seg="familiar"></span>
+                      <span class="pg-bar__seg" data-seg="attempted"></span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+              <li>
+                <button type="button" class="pg-gp pg-gp--all" data-pg-inspect={featured.slug} aria-haspopup="dialog">
+                  <span class="pg-gp__t">Inspect all {featured.total} topics</span>
+                  <span class="pg-gp__sub">Filters, tiles and the full syllabus</span>
+                </button>
+              </li>
+            </ul>
+
+            {/* The full matrix: one cell per topic, by group. A cell's accessible name
+                is its sr-only label, which ships as the title alone and is replaced
+                whole (`<title>: Mastered, 92%`); the script also sets the hover
+                `title`. Both are composed from the cell's `data-*` and the store. */}
+            <div class="pg-matrix" id="pg-matrix" hidden>
+              {featured.groups.map((g) => (
+                <div class="pg-mx">
+                  <div class="pg-mx__head">
+                    <h4 class="pg-mx__t">{g.label}</h4>
+                    <span class="pg-mx__n"><span data-pg-gm={g.key}>—</span>{`/${g.topics.length} mastered`}</span>
+                  </div>
+                  <ol class="pg-cells d3-shelf">
+                    {g.topics.map((c) => (
+                      <li
+                        class="pg-cell d3-shelf__row"
+                        data-pg-topic
+                        data-key={`${featured.slug}/${c.slug}`}
+                        data-title={c.title}
+                        data-n={c.n}
+                        data-q={c.q}
+                        data-group={c.group}
+                        data-group-label={c.groupLabel || undefined}
+                      >
+                        <a
+                          class="pg-cell__a"
+                          href={`/topic/${featured.slug}/${c.slug}`}
+                          data-pg-slot
+                          data-level="unknown"
+                        >
+                          <span class="pg-cell__n" aria-hidden="true">{c.n}</span>
+                          <svg class="pg-g" aria-hidden="true"><use href="#pg-g-none" data-pg-glyph></use></svg>
+                          <span class="sr-only" data-pg-cell-label>{c.title}</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* The toolbar: native radios (track, view), a search field and a select. */}
+        <div class="pg-tools" role="group" aria-label="Filter and arrange the domains">
+          <fieldset class="pg-tabs">
+            <legend class="sr-only">Track</legend>
+            <label class="pg-tab">
+              <input class="pg-radio" type="radio" name="pg-track" value="all" checked autocomplete="off" />
+              All
+            </label>
+            {trackTabs.map((t) => (
+              <label class="pg-tab">
+                <input class="pg-radio" type="radio" name="pg-track" value={t.key} autocomplete="off" />
+                {t.label}
+              </label>
+            ))}
+          </fieldset>
+          <div class="pg-tools__row">
+            <label class="pg-search">
+              <span class="sr-only">Filter domains by name or track</span>
+              <svg class="si" aria-hidden="true"><use href="#si-search"></use></svg>
+              <input type="search" name="pg-q" data-pg-q placeholder="Filter domains" autocomplete="off" spellcheck="false" />
+            </label>
+            <label class="pg-sort">
+              <span class="pg-sort__l">Sort</span>
+              <select name="pg-sort" data-pg-sort autocomplete="off">
+                {SORT_OPTIONS.map((o) => <option value={o.value}>{o.label}</option>)}
+              </select>
+            </label>
+            <fieldset class="pg-seg">
+              <legend class="sr-only">View</legend>
+              <label class="pg-seg__o">
+                <input class="pg-radio" type="radio" name="pg-view" value="grid" checked autocomplete="off" />
+                <svg class="si" aria-hidden="true"><use href="#si-grid"></use></svg>
+                Grid
+              </label>
+              <label class="pg-seg__o">
+                <input class="pg-radio" type="radio" name="pg-view" value="list" autocomplete="off" />
+                <svg class="si" aria-hidden="true"><use href="#pg-i-list"></use></svg>
+                List
+              </label>
+            </fieldset>
+          </div>
+          <p class="pg-tools__count" role="status" aria-live="polite" data-pg-count></p>
+        </div>
+
+        {/* GRID: uniform cards. The heatmap is one cell per topic in a fixed two-row
+            footprint (`heatColumns`), decorative (`aria-hidden`): the numbers beside
+            it and the Inspect drawer carry the same facts in words. */}
+        <ul class="pg-grid" data-pg-grid>
+          {others.map((d) => (
+            <li
+              class="pg-card"
+              data-pg-dom={d.slug}
+              data-pg-dom-title={d.title}
+              data-order={d.order}
+              data-track={d.track}
+              data-track-label={d.trackLabel}
+            >
+              <div class="pg-card__top">
+                <span class="pg-card__track">{d.trackLabel}</span>
+                <span class="pg-pill" data-pg-pill data-tone="none"><span data-pg-pill-v>—</span><span class="sr-only"> of topics mastered</span></span>
+              </div>
+              <div class="pg-card__head">
+                <h3 class="pg-card__t"><a href={`/domain/${d.slug}`}>{d.title}</a></h3>
+                <span class="pg-card__m"><span data-pg-dom-mastered>—</span>{`/${d.total}`}<span class="sr-only"> mastered</span></span>
+              </div>
+              {/* Mastered / familiar / attempted shares. Ships hidden: an empty track
+                  before the read would be a picture of a zero nobody computed. */}
+              <div class="pg-bar" data-pg-bar hidden aria-hidden="true">
+                <span class="pg-bar__seg" data-seg="mastered"></span>
+                <span class="pg-bar__seg" data-seg="familiar"></span>
+                <span class="pg-bar__seg" data-seg="attempted"></span>
+              </div>
+              <ol class="pg-heat" style={`--pg-cols: ${heatColumns(d.total)}`} aria-hidden="true">
+                {d.topics.map((c) => (
+                  <li
+                    class="pg-heat__c"
+                    data-pg-topic
+                    data-key={`${d.slug}/${c.slug}`}
+                    data-title={c.title}
+                    data-n={c.n}
+                    data-q={c.q}
+                    data-group={c.group}
+                    data-group-label={c.groupLabel || undefined}
+                    data-level="unknown"
+                  ></li>
+                ))}
+              </ol>
+              <div class="pg-card__foot">
+                <span class="pg-card__meta">{plural(d.total, "topic")}<span data-pg-dom-last></span></span>
+                <button type="button" class="pg-inspect" data-pg-inspect={d.slug} aria-haspopup="dialog">
+                  Inspect<span class="sr-only">{` ${d.title}`}</span>
+                  <svg class="si" aria-hidden="true"><use href="#pg-i-arrow"></use></svg>
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+
+        {/* LIST: the same domains as a dense table. */}
+        <div class="pg-tablewrap" data-pg-listwrap role="region" aria-label="Mastery by domain, as a table" tabindex="0" hidden>
+          <table class="pg-table">
+            <thead>
+              <tr>
+                <th scope="col">Domain</th>
+                <th scope="col" class="pg-num">Mastered</th>
+                <th scope="col" class="pg-num">Familiar</th>
+                <th scope="col" class="pg-num">Attempted</th>
+                <th scope="col" class="pg-num">No record</th>
+                <th scope="col" class="pg-num">Accuracy</th>
+                <th scope="col">Last active</th>
+                <th scope="col"><span class="sr-only">Topics</span></th>
+              </tr>
+            </thead>
+            <tbody data-pg-tbody>
+              {others.map((d) => (
+                <tr data-pg-row={d.slug}>
+                  <th scope="row" class="pg-table__dom">
+                    <a href={`/domain/${d.slug}`}>{d.title}</a>
+                    <span class="pg-table__track">{d.trackLabel}</span>
+                  </th>
+                  <td class="pg-num" data-c="mastered">—</td>
+                  <td class="pg-num" data-c="familiar">—</td>
+                  <td class="pg-num" data-c="attempted">—</td>
+                  <td class="pg-num" data-c="none">—</td>
+                  <td class="pg-num" data-c="accuracy">—</td>
+                  <td data-c="last">—</td>
+                  <td>
+                    <button type="button" class="pg-inspect" data-pg-inspect={d.slug} aria-haspopup="dialog">
+                      Inspect<span class="sr-only">{` ${d.title}`}</span>
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pg-none" data-pg-none hidden>
+          <p class="pg-none__t">No domain matches this track and filter.</p>
+          <button type="button" class="pg-btn" data-pg-clear>Reset filters</button>
+        </div>
+      </section>
+
+      {/* ---------------------------------------------------------------- */}
+      {/* 8. STUDY AIDS — @lib/stores, read only                            */}
       {/* ---------------------------------------------------------------- */}
       <section class="pg-sec" aria-labelledby="pg-aids-h">
         <div class="pg-sec__head">
@@ -301,92 +750,7 @@ const AIDS = [
       </section>
 
       {/* ---------------------------------------------------------------- */}
-      {/* 6. MASTERY — one panel per domain, one cell per topic             */}
-      {/* ---------------------------------------------------------------- */}
-      <section class="pg-sec" aria-labelledby="pg-mastery-h">
-        <div class="pg-sec__head pg-sec__head--row">
-          <div>
-            <h2 class="pg-h2" id="pg-mastery-h">Mastery by domain</h2>
-            <p class="pg-sec__sub">Accuracy over the questions you have answered in each topic. Each cell opens its topic.</p>
-          </div>
-          <ul class="pg-legend">
-            {LEGEND.map(([level, name, rule]) => (
-              <li data-level={level}>
-                <svg class="pg-g" aria-hidden="true"><use href={`#pg-g-${level}`}></use></svg>
-                {name}
-                {rule && <span class="pg-legend__rule">{rule}</span>}
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div class="pg-doms">
-          {domains.map((d) => (
-            <section
-              class:list={["pg-dom", { "pg-dom--wide": d.grouped }]}
-              aria-labelledby={`pg-dom-${d.slug}-h`}
-              data-pg-dom={d.slug}
-              data-pg-dom-title={d.title}
-            >
-              <div class="pg-dom__head">
-                <h3 class="pg-dom__t" id={`pg-dom-${d.slug}-h`}>
-                  <a href={`/domain/${d.slug}`}>{d.title}</a>
-                </h3>
-                <span class="pg-dom__m">
-                  <span data-pg-dom-mastered>—</span>{`/${d.total} mastered`}
-                </span>
-              </div>
-              {/* Mastered / familiar / attempted shares. Ships hidden: an empty track
-                  before the read would be a picture of a zero nobody computed. */}
-              <div class="pg-bar" data-pg-bar hidden aria-hidden="true">
-                <span class="pg-bar__seg" data-seg="mastered"></span>
-                <span class="pg-bar__seg" data-seg="familiar"></span>
-                <span class="pg-bar__seg" data-seg="attempted"></span>
-              </div>
-              {d.groups.map((g) => (
-                <div class="pg-grp">
-                  {d.grouped && (
-                    <p class="pg-grp__t">
-                      {g.label}
-                      <span class="pg-grp__c">{plural(g.cells.length, "topic")}</span>
-                    </p>
-                  )}
-                  {/* A cell's accessible name is its server text plus a status span the
-                      script replaces whole (`, Mastered · 92% of 12 seen`); the script also
-                      sets the hover `title`. Both are composed from these `data-*`
-                      attributes and the store, never read back from the DOM. */}
-                  <ol class="pg-cells d3-shelf">
-                    {g.cells.map((c) => (
-                      <li
-                        class="pg-cell d3-shelf__row"
-                        data-pg-cell
-                        data-key={`${d.slug}/${c.slug}`}
-                        data-title={c.title}
-                        data-n={c.n}
-                      >
-                        <a
-                          class="pg-cell__a"
-                          href={`/topic/${d.slug}/${c.slug}`}
-                          data-pg-slot
-                          data-level="unknown"
-                        >
-                          <span class="pg-cell__n" aria-hidden="true">{c.n}</span>
-                          <svg class="pg-g" aria-hidden="true"><use href="#pg-g-none" data-pg-glyph></use></svg>
-                          <span class="sr-only">{`Topic ${c.n}: ${c.title}`}</span>
-                          <span class="sr-only" data-pg-cell-label></span>
-                        </a>
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              ))}
-            </section>
-          ))}
-        </div>
-      </section>
-
-      {/* ---------------------------------------------------------------- */}
-      {/* 7. RESET — each behind its confirmation                           */}
+      {/* 9. RESET — each behind its confirmation                           */}
       {/* ---------------------------------------------------------------- */}
       <section class="pg-sec pg-reset" aria-labelledby="pg-reset-h">
         <div class="pg-sec__head">
@@ -412,14 +776,75 @@ const AIDS = [
         <p class="pg-reset__status" role="status" aria-live="polite" data-pg-reset-status></p>
       </section>
     </div>
+
+    {/* ------------------------------------------------------------------ */}
+    {/* THE INSPECT DRAWER — one shared native modal <dialog>, filled on open */}
+    {/* ------------------------------------------------------------------ */}
+    <dialog class="pg-drawer" id="pg-drawer" aria-labelledby="pg-drawer-h">
+      <div class="pg-drawer__in">
+        <div class="pg-drawer__head">
+          <div class="pg-drawer__id">
+            <p class="pg-drawer__kick">
+              <span class="pg-tag" data-pg-dr-track></span>
+              <span data-pg-dr-scope></span>
+            </p>
+            <h2 class="pg-drawer__t" id="pg-drawer-h" data-pg-dr-title>Domain</h2>
+            <p class="pg-drawer__meta" data-pg-dr-meta></p>
+          </div>
+          <button type="button" class="pg-iconbtn" data-pg-dr-close aria-label="Close">
+            <svg class="si" aria-hidden="true"><use href="#si-x"></use></svg>
+          </button>
+        </div>
+        <div class="pg-drawer__body" data-pg-dr-body>
+          <div class="pg-drawer__sum">
+            <p class="pg-drawer__pct">
+              <span class="pg-drawer__big" data-pg-dr-pct>—</span>
+              <span class="pg-drawer__count" data-pg-dr-count></span>
+            </p>
+            <div class="pg-bar pg-bar--lg" data-pg-dr-bar aria-hidden="true">
+              <span class="pg-bar__seg" data-seg="mastered"></span>
+              <span class="pg-bar__seg" data-seg="familiar"></span>
+              <span class="pg-bar__seg" data-seg="attempted"></span>
+            </div>
+            <p class="pg-drawer__break" data-pg-dr-break></p>
+          </div>
+          <fieldset class="pg-chipset">
+            <legend class="sr-only">Show topics</legend>
+            {DRAWER_FILTERS.map(([key, word]) => (
+              <label class="pg-chip-o" data-level={key === "all" ? undefined : key}>
+                <input class="pg-radio" type="radio" name="pg-dr-filter" value={key} checked={key === "all"} autocomplete="off" />
+                {key !== "all" && <svg class="pg-g" aria-hidden="true"><use href={`#pg-g-${key}`}></use></svg>}
+                {word}
+                <span class="pg-chip-o__n" data-pg-dr-n={key}></span>
+              </label>
+            ))}
+          </fieldset>
+          <ol class="pg-cells pg-cells--drawer" data-pg-dr-tiles></ol>
+          <p class="pg-dr-empty" data-pg-dr-empty hidden>No topic at this level.</p>
+          <h3 class="pg-drawer__h3">Syllabus</h3>
+          <ol class="pg-syl" data-pg-dr-syl></ol>
+          <div class="pg-drawer__foot">
+            <a class="pg-btn" href="/catalog" data-pg-dr-domain>
+              <svg class="si" aria-hidden="true"><use href="#pg-i-open"></use></svg>
+              Open the domain page
+            </a>
+            <a class="pg-btn" href="/catalog" data-pg-dr-practice>
+              <svg class="si" aria-hidden="true"><use href="#si-target"></use></svg>
+              <span data-pg-dr-practice-l>Practise this domain</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </dialog>
   </div>
 </BaseLayout>
 
 {/*
-  `is:global`, not scoped: the hydrator builds list rows with createElement, which a
+  `is:global`, not scoped: the hydrator builds rows with createElement, which a
   scoped style could not reach. Every selector names `.progress-page`, so a lingering
   stylesheet cannot restyle another page after a ClientRouter navigation. Global tokens
-  only (CONTRACT §8, §15.2). No 3D here: the cells wear depth.css's `.d3-shelf__row`.
+  only (CONTRACT §8, §15.2). No 3D here: the matrix cells wear depth.css's
+  `.d3-shelf__row`. Every transition sits behind `prefers-reduced-motion: no-preference`.
 */}
 <style is:global>
   .progress-page {
@@ -444,6 +869,29 @@ const AIDS = [
     .progress-page .pg-wrap {
       padding: 1.5rem 1rem 2.5rem;
     }
+  }
+
+  /* (0,2,0) beats the global `[hidden]` reset (0,1,0): the companion rules. */
+  .progress-page .pg-sec[hidden],
+  .progress-page .pg-empty[hidden],
+  .progress-page .pg-q[hidden],
+  .progress-page .pg-bar[hidden],
+  .progress-page .pg-more[hidden],
+  .progress-page .pg-aid__empty[hidden],
+  .progress-page .pg-confirm[hidden],
+  .progress-page .pg-tile__bar[hidden],
+  .progress-page .pg-next[hidden],
+  .progress-page .pg-cta[hidden],
+  .progress-page .pg-fc__empty[hidden],
+  .progress-page .pg-fc__cta[hidden],
+  .progress-page .pg-weak[hidden],
+  .progress-page .pg-matrix[hidden],
+  .progress-page .pg-grid[hidden],
+  .progress-page .pg-card[hidden],
+  .progress-page .pg-tablewrap[hidden],
+  .progress-page .pg-none[hidden],
+  .progress-page .pg-dr-empty[hidden] {
+    display: none;
   }
 
   /* ---- hero ----------------------------------------------------------- */
@@ -479,6 +927,17 @@ const AIDS = [
     background: var(--color-primary);
     box-shadow: 0 0 6px var(--color-primary);
   }
+  .progress-page .pg-hero__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem 2rem;
+  }
+  .progress-page .pg-hero__text {
+    flex: 1 1 30rem;
+    min-width: 0;
+  }
   .progress-page .pg-title {
     margin: 0 0 0.75rem;
     color: var(--color-text);
@@ -494,20 +953,157 @@ const AIDS = [
     font-size: 1rem;
     line-height: 1.6;
   }
+  .progress-page .pg-hero__acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  /* ---- buttons -------------------------------------------------------- */
+  .progress-page .pg-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 0 14px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 550;
+    line-height: 1.2;
+    text-decoration: none;
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-btn:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 50%, var(--color-border));
+    color: var(--color-text);
+  }
+  .progress-page .pg-btn .si {
+    width: 1rem;
+    height: 1rem;
+    color: var(--color-primary);
+  }
+  .progress-page .pg-btn[aria-expanded="true"] {
+    border-color: color-mix(in srgb, var(--color-primary) 55%, var(--color-border));
+    background: var(--color-accent-soft);
+  }
+  .progress-page .pg-btn--ghost {
+    border-color: transparent;
+    background: none;
+    box-shadow: none;
+    color: var(--color-text-muted);
+  }
+  .progress-page .pg-danger {
+    min-height: 44px;
+    padding: 0 1rem;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  /* Destructive on hover and focus. */
+  .progress-page .pg-danger:hover,
+  .progress-page .pg-danger:focus-visible {
+    border-color: var(--color-incorrect);
+    background: var(--color-incorrect-soft);
+    color: var(--color-incorrect);
+  }
+
+  /* ---- backup status, error and the restore confirmation -------------- */
+  .progress-page .pg-io {
+    display: grid;
+    min-width: 0;
+  }
+  /* Live regions stay rendered (an empty one is zero-height) so they announce. */
+  .progress-page .pg-io__status,
+  .progress-page .pg-io__err {
+    max-width: 72ch;
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .progress-page .pg-io__status {
+    color: var(--color-text-muted);
+  }
+  .progress-page .pg-io__status:not(:empty) {
+    margin-top: 0.75rem;
+  }
+  .progress-page .pg-io__err {
+    color: var(--color-text);
+  }
+  .progress-page .pg-io__err:not(:empty) {
+    margin-top: 0.75rem;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--color-incorrect) 45%, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-incorrect-soft);
+  }
+  .progress-page .pg-confirm {
+    max-width: 48rem;
+    margin-top: 0.75rem;
+    padding: 1rem 1.125rem;
+    border: 1px solid color-mix(in srgb, var(--color-warn) 45%, var(--color-border));
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--color-warn) 7%, var(--color-surface));
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-confirm:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  .progress-page .pg-confirm__t {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-confirm__sum,
+  .progress-page .pg-confirm__warn {
+    margin: 0.375rem 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .progress-page .pg-confirm__modes {
+    margin: 0.5rem 0 0;
+    padding-left: 1.125rem;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  .progress-page .pg-confirm__modes strong {
+    color: var(--color-text);
+  }
+  .progress-page .pg-confirm__warn {
+    color: var(--color-text);
+  }
+  .progress-page .pg-confirm__acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 0.875rem;
+  }
 
   /* ---- sections ------------------------------------------------------- */
   .progress-page .pg-sec {
     min-width: 0;
     margin-top: 2.5rem;
   }
-  /* (0,2,0) beats the global `[hidden]` reset (0,1,0): the companion rule. */
-  .progress-page .pg-sec[hidden],
-  .progress-page .pg-empty[hidden],
-  .progress-page .pg-q[hidden],
-  .progress-page .pg-bar[hidden],
-  .progress-page .pg-more[hidden],
-  .progress-page .pg-aid__empty[hidden] {
-    display: none;
+  .progress-page .pg-sec--tight {
+    margin-top: 1.5rem;
   }
   .progress-page .pg-sec__head {
     display: grid;
@@ -536,28 +1132,33 @@ const AIDS = [
     font-size: 0.8125rem;
     line-height: 1.5;
   }
+  .progress-page .pg-mono,
+  .progress-page .pg-mx__n {
+    font-family: var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
 
-  /* ---- stat tiles ----------------------------------------------------- */
+  /* ---- KPI tiles ------------------------------------------------------ */
   .progress-page .pg-tiles {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
     margin: 0;
   }
-  .progress-page .pg-tile--mastered {
+  .progress-page .pg-tile--accuracy {
     grid-column: span 2;
   }
   @media (min-width: 640px) {
     .progress-page .pg-tiles {
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }
+    .progress-page .pg-tile--accuracy {
+      grid-column: auto;
+    }
   }
   @media (min-width: 1024px) {
     .progress-page .pg-tiles {
       grid-template-columns: repeat(5, minmax(0, 1fr));
-    }
-    .progress-page .pg-tile--mastered {
-      grid-column: auto;
     }
   }
   .progress-page .pg-tile {
@@ -607,6 +1208,21 @@ const AIDS = [
     color: var(--color-text-muted);
     font-size: 0.75rem;
     line-height: 1.4;
+  }
+  .progress-page .pg-tile__bar {
+    display: block;
+    height: 4px;
+    margin: 0;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--color-surface-2);
+  }
+  .progress-page .pg-tile__fill {
+    display: block;
+    width: 0;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--color-primary);
   }
   @media (max-width: 639px) {
     .progress-page .pg-tile {
@@ -658,6 +1274,16 @@ const AIDS = [
     height: 0.875rem;
     fill: currentColor;
   }
+  .progress-page .pg-cta__arrow {
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
 
   /* ---- empty state ---------------------------------------------------- */
   .progress-page .pg-empty {
@@ -690,6 +1316,300 @@ const AIDS = [
     color: var(--color-text-muted);
     font-size: 0.8125rem;
     line-height: 1.5;
+  }
+
+  /* ---- up next -------------------------------------------------------- */
+  .progress-page .pg-next {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 1.25rem;
+    margin-top: 1rem;
+    padding: 1rem 1.125rem;
+    border: 1px solid color-mix(in srgb, var(--color-primary) 30%, var(--color-border));
+    border-radius: var(--radius-lg);
+    background: linear-gradient(90deg, var(--color-surface) 40%, color-mix(in srgb, var(--color-primary) 8%, var(--color-surface)));
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-next__icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border: 1px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
+    border-radius: var(--radius-sm);
+    background: var(--color-accent-soft);
+    color: var(--color-primary);
+  }
+  .progress-page .pg-next__glyph {
+    width: 1rem;
+    height: 1rem;
+    fill: currentColor;
+  }
+  @media (max-width: 639px) {
+    .progress-page .pg-next__icon {
+      display: none;
+    }
+  }
+  .progress-page .pg-next[data-kind="done"] .pg-next__icon {
+    border-color: color-mix(in srgb, var(--color-correct) 40%, transparent);
+    background: var(--color-correct-soft);
+    color: var(--color-correct);
+  }
+  .progress-page .pg-next[data-kind="done"] .pg-next__glyph {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  .progress-page .pg-next__text {
+    flex: 1 1 18rem;
+    min-width: 0;
+  }
+  .progress-page .pg-next__line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+  }
+  .progress-page .pg-next__k {
+    margin: 0;
+    color: var(--color-primary);
+    font: 600 0.6875rem/1.2 var(--pg-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .progress-page .pg-next__meta {
+    min-width: 0;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+  .progress-page .pg-next__t {
+    margin: 4px 0 0;
+    color: var(--color-text);
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .progress-page .pg-next__why {
+    margin: 2px 0 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+
+  /* ---- focus cards (equal height) ------------------------------------- */
+  .progress-page .pg-focus {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: 10px;
+  }
+  @media (min-width: 860px) {
+    .progress-page .pg-focus {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .progress-page .pg-fc {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 1rem 1.125rem 0.375rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-fc__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 10px;
+  }
+  .progress-page .pg-fc__t {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: var(--color-text);
+    font-size: 0.9375rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-fc__dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-primary);
+  }
+  .progress-page .pg-fc__dot--warn {
+    background: var(--color-warn);
+  }
+  .progress-page .pg-fc__dot--ok {
+    background: var(--color-correct);
+  }
+  .progress-page .pg-fc__n {
+    color: var(--color-text-muted);
+    font: 600 0.75rem/1.2 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-fc__s {
+    margin: 0.375rem 0 0.75rem;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+  }
+  .progress-page .pg-fc__list {
+    margin: 0 0 0.75rem;
+    padding: 0;
+    list-style: none;
+  }
+  .progress-page .pg-fc__list > li + li {
+    box-shadow: inset 0 1px 0 var(--color-border);
+  }
+  .progress-page .pg-fr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 12px;
+    min-height: 44px;
+    margin: 0 -8px;
+    padding: 6px 8px;
+    box-sizing: border-box;
+    border-radius: 8px;
+    color: var(--color-text);
+    text-decoration: none;
+  }
+  .progress-page .pg-fr:hover {
+    background: var(--color-surface-2);
+    color: var(--color-text);
+  }
+  .progress-page .pg-fr__main {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .progress-page .pg-fr__t,
+  .progress-page .pg-fr__meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .progress-page .pg-fr__t {
+    font-size: 0.8125rem;
+    font-weight: 550;
+    line-height: 1.35;
+  }
+  .progress-page .pg-fr__meta {
+    color: var(--color-text-muted);
+    font: 0.6875rem/1.3 var(--pg-mono);
+  }
+  .progress-page .pg-fr__end {
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .progress-page .pg-fr__badge {
+    min-width: 1.75rem;
+    padding: 3px 6px;
+    box-sizing: border-box;
+    border-radius: 5px;
+    background: var(--color-accent-soft);
+    color: var(--color-primary);
+    font: 600 0.75rem/1.2 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+  .progress-page .pg-fc__empty {
+    margin: 0 0 0.75rem;
+    padding: 0.75rem;
+    border: 1px dashed var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  .progress-page .pg-fc__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 12px;
+    min-height: 44px;
+    margin-top: auto;
+    border-top: 1px solid var(--color-border);
+  }
+  .progress-page .pg-fc__note {
+    padding: 0.5rem 0;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 0.6875rem/1.3 var(--pg-mono);
+  }
+  .progress-page .pg-fc__cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    min-height: 44px;
+    color: var(--color-primary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .progress-page .pg-fc__cta:hover {
+    color: var(--color-primary-hover, var(--color-primary));
+    text-decoration: underline;
+  }
+  .progress-page .pg-fc__cta .si {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  .progress-page .pg-weak {
+    display: grid;
+    gap: 8px;
+    margin: 0 0 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-2, var(--color-surface-2));
+  }
+  .progress-page .pg-weak__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 10px;
+    margin: 0;
+  }
+  .progress-page .pg-weak__t {
+    min-width: 0;
+    color: var(--color-text);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-weak__n {
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1.2 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-meter {
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: var(--color-surface-2);
+  }
+  .progress-page .pg-meter__fill {
+    display: block;
+    width: 0;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--color-warn);
+  }
+  .progress-page .pg-weak__topic {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.45;
   }
 
   /* ---- review queue --------------------------------------------------- */
@@ -776,6 +1696,766 @@ const AIDS = [
     font: 600 0.75rem/1.2 var(--pg-mono);
     font-variant-numeric: tabular-nums;
     text-align: center;
+  }
+
+  /* ---- glyphs (shared by cells, legends, chips, tallies and rows) ----- */
+  .progress-page .pg-g {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  /* The level or rating colours the GLYPH: the shape and the words carry the state,
+     colour is the third carrier. */
+  .progress-page [data-level="mastered"] > .pg-g,
+  .progress-page [data-status="ready"] > .pg-g {
+    color: var(--color-correct);
+  }
+  .progress-page [data-level="familiar"] > .pg-g {
+    color: var(--color-primary);
+  }
+  .progress-page [data-level="attempted"] > .pg-g,
+  .progress-page [data-status="shaky"] > .pg-g {
+    color: var(--color-warn);
+  }
+  .progress-page [data-status="review"] > .pg-g {
+    color: var(--color-incorrect);
+  }
+  .progress-page [data-level="none"] > .pg-g {
+    color: var(--color-text-faint, var(--color-text-muted));
+  }
+
+  /* ---- mastery: legend, bars, pills ----------------------------------- */
+  .progress-page .pg-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+  .progress-page .pg-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .progress-page .pg-legend__rule {
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 0.6875rem/1 var(--pg-mono);
+  }
+  .progress-page .pg-bar {
+    display: flex;
+    height: 4px;
+    margin: 0;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--color-surface-2);
+  }
+  .progress-page .pg-bar--lg {
+    height: 8px;
+    border-radius: 4px;
+  }
+  .progress-page .pg-bar--sm {
+    width: 100%;
+  }
+  .progress-page .pg-bar__seg {
+    width: 0;
+    height: 100%;
+  }
+  .progress-page .pg-bar__seg[data-seg="mastered"] {
+    background: var(--color-correct);
+  }
+  .progress-page .pg-bar__seg[data-seg="familiar"] {
+    background: var(--color-primary);
+  }
+  .progress-page .pg-bar__seg[data-seg="attempted"] {
+    background: var(--color-warn);
+  }
+  .progress-page .pg-pill {
+    flex: none;
+    padding: 3px 8px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-full);
+    background: var(--color-surface-2);
+    color: var(--color-text-muted);
+    font: 600 0.6875rem/1.2 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .progress-page .pg-pill[data-tone="high"] {
+    border-color: color-mix(in srgb, var(--color-correct) 40%, transparent);
+    background: var(--color-correct-soft);
+    color: var(--color-correct);
+  }
+  .progress-page .pg-pill[data-tone="mid"] {
+    border-color: color-mix(in srgb, var(--color-primary) 35%, transparent);
+    background: var(--color-accent-soft);
+    color: var(--color-primary);
+  }
+  .progress-page .pg-tag {
+    padding: 3px 7px;
+    border: 1px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
+    color: var(--color-primary);
+    font: 600 0.625rem/1.2 var(--pg-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  /* ---- the featured System Design card -------------------------------- */
+  .progress-page .pg-feat {
+    min-width: 0;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-feat__top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem 1.5rem;
+    padding: 1.125rem 1.25rem;
+    border-bottom: 1px solid var(--color-border);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--color-primary) 6%, transparent), transparent 60%);
+  }
+  .progress-page .pg-feat__id {
+    flex: 1 1 15rem;
+    min-width: 0;
+  }
+  .progress-page .pg-feat__kick {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    margin: 0 0 4px;
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1.3 var(--pg-mono);
+  }
+  .progress-page .pg-feat__titlerow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 12px;
+  }
+  .progress-page .pg-feat__t {
+    min-width: 0;
+    margin: 0;
+    font-size: 1.125rem;
+    font-weight: 650;
+    line-height: 1.3;
+  }
+  .progress-page .pg-feat__t a,
+  .progress-page .pg-card__t a,
+  .progress-page .pg-table__dom a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    color: var(--color-text);
+    text-decoration: none;
+  }
+  .progress-page .pg-feat__t a:hover,
+  .progress-page .pg-card__t a:hover,
+  .progress-page .pg-table__dom a:hover {
+    color: var(--color-primary);
+  }
+  .progress-page .pg-feat__meter {
+    display: grid;
+    flex: 1 1 18rem;
+    gap: 8px;
+    min-width: 0;
+    max-width: 30rem;
+  }
+  .progress-page .pg-feat__break {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 12px;
+    margin: 0;
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1.3 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-feat__acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .progress-page .pg-pills {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin: 0;
+    padding: 1rem 1.25rem;
+    list-style: none;
+  }
+  @media (min-width: 640px) {
+    .progress-page .pg-pills {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1180px) {
+    .progress-page .pg-pills {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  .progress-page .pg-gp {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-bg-2, var(--color-surface-2));
+    color: var(--color-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .progress-page .pg-gp:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
+  }
+  .progress-page .pg-gp__row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .progress-page .pg-gp__t {
+    min-width: 0;
+    overflow: hidden;
+    font-size: 0.8125rem;
+    font-weight: 550;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .progress-page .pg-gp__n {
+    flex: none;
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-gp--all {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+    background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface));
+    color: var(--color-primary);
+    gap: 2px;
+  }
+  .progress-page .pg-gp__sub {
+    color: var(--color-text-muted);
+    font-size: 0.6875rem;
+  }
+  .progress-page .pg-matrix {
+    display: grid;
+    gap: 1.125rem;
+    padding: 1rem 1.25rem 1.25rem;
+    border-top: 1px solid var(--color-border);
+  }
+  .progress-page .pg-mx__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 10px;
+    margin: 0 0 8px;
+  }
+  .progress-page .pg-mx__t {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+  .progress-page .pg-mx__n {
+    color: var(--color-text-muted);
+    font-size: 0.6875rem;
+  }
+
+  /* ---- topic cells (the matrix and the drawer) ------------------------ */
+  .progress-page .pg-cells {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(2.75rem, 1fr));
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .progress-page .pg-cell {
+    min-width: 0;
+  }
+  .progress-page .pg-cell__a {
+    position: relative;
+    display: grid;
+    place-items: center;
+    align-content: center;
+    gap: 3px;
+    aspect-ratio: 1;
+    min-height: 44px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-surface-2);
+    color: var(--color-text-muted);
+    text-decoration: none;
+  }
+  .progress-page .pg-cell__a:hover,
+  .progress-page .pg-cell__a:focus-visible {
+    border-color: color-mix(in srgb, var(--color-primary) 60%, var(--color-border));
+    color: var(--color-text);
+  }
+  .progress-page .pg-cell__n {
+    font: 500 0.6875rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+  .progress-page .pg-cell__a[data-level="unknown"] .pg-g {
+    display: none;
+  }
+  .progress-page .pg-cell__a[data-level="none"] {
+    border-style: dashed;
+    background: var(--color-surface);
+  }
+  .progress-page .pg-cell__a[data-level="attempted"] {
+    border-color: color-mix(in srgb, var(--color-warn) 40%, var(--color-border));
+    background: color-mix(in srgb, var(--color-warn) 10%, var(--color-surface));
+    color: var(--color-text);
+  }
+  .progress-page .pg-cell__a[data-level="familiar"] {
+    border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+  }
+  .progress-page .pg-cell__a[data-level="mastered"] {
+    border-color: color-mix(in srgb, var(--color-correct) 50%, var(--color-border));
+    background: var(--color-correct-soft);
+    color: var(--color-text);
+    box-shadow: var(--shadow-1);
+  }
+
+  /* ---- toolbar -------------------------------------------------------- */
+  .progress-page .pg-tools {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+    margin: 1.75rem 0 1rem;
+  }
+  /* A fieldset's min-inline-size is min-content: zero it, or 8 tabs widen the page. */
+  .progress-page .pg-tabs,
+  .progress-page .pg-seg,
+  .progress-page .pg-chipset {
+    min-width: 0;
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  /* Below 640px the tabs scroll sideways; the padding keeps focus rings unclipped. */
+  .progress-page .pg-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 4px;
+    margin: -4px;
+    padding: 4px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  @media (min-width: 640px) {
+    .progress-page .pg-tabs {
+      flex-wrap: wrap;
+      overflow: visible;
+    }
+  }
+  .progress-page .pg-radio {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .progress-page .pg-tab {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    font-weight: 550;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .progress-page .pg-tab:hover {
+    background: var(--color-surface-2);
+    color: var(--color-text);
+  }
+  .progress-page .pg-tab:has(:checked) {
+    border-color: var(--color-border-2, var(--color-border));
+    background: var(--color-surface);
+    color: var(--color-text);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-tab:has(:focus-visible),
+  .progress-page .pg-seg__o:has(:focus-visible),
+  .progress-page .pg-chip-o:has(:focus-visible) {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  .progress-page .pg-tools__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .progress-page .pg-search {
+    position: relative;
+    display: flex;
+    flex: 1 1 14rem;
+    align-items: center;
+    min-width: 0;
+  }
+  .progress-page .pg-search .si {
+    position: absolute;
+    left: 12px;
+    width: 1rem;
+    height: 1rem;
+    color: var(--color-text-muted);
+    pointer-events: none;
+  }
+  .progress-page .pg-search input {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 12px 0 36px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 0.875rem;
+  }
+  .progress-page .pg-search input::placeholder {
+    color: var(--color-text-muted);
+  }
+  .progress-page .pg-search input:focus-visible,
+  .progress-page .pg-sort select:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 1px;
+  }
+  .progress-page .pg-sort {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .progress-page .pg-sort__l {
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.6875rem/1 var(--pg-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .progress-page .pg-sort select {
+    min-width: 0;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 0 10px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font: inherit;
+    font-size: 0.8125rem;
+    cursor: pointer;
+  }
+  .progress-page .pg-seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+  }
+  .progress-page .pg-seg__o {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border-radius: 6px;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  .progress-page .pg-seg__o .si {
+    width: 1rem;
+    height: 1rem;
+  }
+  .progress-page .pg-seg__o:hover {
+    color: var(--color-text);
+  }
+  .progress-page .pg-seg__o:has(:checked) {
+    background: var(--color-surface-2);
+    color: var(--color-text);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-tools__count {
+    min-height: 1em;
+    margin: 0;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 0.6875rem/1.3 var(--pg-mono);
+  }
+
+  /* ---- grid: uniform domain cards ------------------------------------- */
+  .progress-page .pg-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  @media (min-width: 640px) {
+    .progress-page .pg-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1180px) {
+    .progress-page .pg-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .progress-page .pg-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 0.875rem 1.125rem 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-card:hover {
+    border-color: var(--color-border-2, var(--color-border));
+  }
+  .progress-page .pg-card__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .progress-page .pg-card__track {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.625rem/1.2 var(--pg-mono);
+    letter-spacing: 0.08em;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .progress-page .pg-card__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 10px;
+    margin-bottom: 4px;
+  }
+  .progress-page .pg-card__t {
+    min-width: 0;
+    margin: 0;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .progress-page .pg-card__m {
+    flex: none;
+    color: var(--color-text-muted);
+    font: 500 0.75rem/1.2 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  /* One cell per topic, two rows: every card's map is the same height. */
+  .progress-page .pg-heat {
+    --pg-cols: 12;
+    display: grid;
+    grid-template-columns: repeat(var(--pg-cols), minmax(0, 1fr));
+    grid-template-rows: repeat(2, 10px);
+    gap: 3px;
+    margin: 12px 0 14px;
+    padding: 8px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-2, var(--color-surface-2));
+    list-style: none;
+  }
+  /* The fill height is the level (hollow / a third / two thirds / full), the colour
+     the second carrier: the map still reads in greyscale. */
+  .progress-page .pg-heat__c {
+    min-width: 0;
+    border-radius: 2px;
+    background: var(--color-surface-2);
+  }
+  .progress-page .pg-heat__c[data-level="none"] {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--color-border-2, var(--color-border));
+  }
+  .progress-page .pg-heat__c[data-level="attempted"] {
+    background: linear-gradient(to top, var(--color-warn) 35%, transparent 35%);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-warn) 65%, transparent);
+  }
+  .progress-page .pg-heat__c[data-level="familiar"] {
+    background: linear-gradient(to top, var(--color-primary) 65%, transparent 65%);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 65%, transparent);
+  }
+  .progress-page .pg-heat__c[data-level="mastered"] {
+    background: var(--color-correct);
+  }
+  .progress-page .pg-card__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 10px;
+    margin-top: auto;
+    border-top: 1px solid var(--color-border);
+  }
+  .progress-page .pg-card__meta {
+    min-width: 0;
+    padding: 0.5rem 0;
+    color: var(--color-text-muted);
+    font: 0.6875rem/1.4 var(--pg-mono);
+  }
+  .progress-page .pg-inspect {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 44px;
+    margin-right: -6px;
+    padding: 0 6px 0 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  .progress-page .pg-inspect:hover {
+    color: var(--color-primary);
+  }
+  .progress-page .pg-inspect .si {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  /* ---- list: the dense table ------------------------------------------ */
+  /* `position: relative` makes the wrapper the containing block of the sr-only
+     spans inside the table, so its overflow clips them too (else they widen the page). */
+  .progress-page .pg-tablewrap {
+    position: relative;
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: inset 0 1px 0 var(--color-sheen);
+  }
+  .progress-page .pg-tablewrap:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  .progress-page .pg-table {
+    width: 100%;
+    min-width: 44rem;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+  }
+  .progress-page .pg-table th,
+  .progress-page .pg-table td {
+    padding: 2px 12px;
+    border-bottom: 1px solid var(--color-border);
+    color: var(--color-text);
+    text-align: left;
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+  .progress-page .pg-table thead th {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.625rem/1.2 var(--pg-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .progress-page .pg-table tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+  .progress-page .pg-table tbody tr:hover > * {
+    background: var(--color-surface-2);
+  }
+  .progress-page .pg-table .pg-num {
+    font-family: var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .progress-page .pg-table td[data-c="last"] {
+    color: var(--color-text-muted);
+    font: 0.75rem/1.2 var(--pg-mono);
+  }
+  /* The domain column wraps (a 55-character title); the figures never do. */
+  .progress-page .pg-table th.pg-table__dom {
+    min-width: 12rem;
+    font-weight: 550;
+    white-space: normal;
+  }
+  .progress-page .pg-table__track {
+    display: block;
+    margin: -8px 0 6px;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.625rem/1.2 var(--pg-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .progress-page .pg-none {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    padding: 1.25rem;
+    border: 1px dashed var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-lg);
+  }
+  .progress-page .pg-none__t {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
   }
 
   /* ---- study aids ----------------------------------------------------- */
@@ -921,201 +2601,6 @@ const AIDS = [
     cursor: pointer;
   }
 
-  /* ---- glyphs (shared by cells, legends, tallies and rows) ------------ */
-  .progress-page .pg-g {
-    flex: none;
-    width: 14px;
-    height: 14px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  /* The level or rating colours the GLYPH: the shape and the words carry the state,
-     colour is the third carrier. */
-  .progress-page [data-level="mastered"] > .pg-g,
-  .progress-page [data-status="ready"] > .pg-g {
-    color: var(--color-correct);
-  }
-  .progress-page [data-level="familiar"] > .pg-g {
-    color: var(--color-primary);
-  }
-  .progress-page [data-level="attempted"] > .pg-g,
-  .progress-page [data-status="shaky"] > .pg-g {
-    color: var(--color-warn);
-  }
-  .progress-page [data-status="review"] > .pg-g {
-    color: var(--color-incorrect);
-  }
-  .progress-page [data-level="none"] > .pg-g {
-    color: var(--color-text-faint, var(--color-text-muted));
-  }
-
-  /* ---- mastery -------------------------------------------------------- */
-  .progress-page .pg-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    color: var(--color-text-muted);
-    font-size: 0.75rem;
-  }
-  .progress-page .pg-legend li {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .progress-page .pg-legend__rule {
-    color: var(--color-text-faint, var(--color-text-muted));
-    font: 0.6875rem/1 var(--pg-mono);
-  }
-  .progress-page .pg-doms {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr));
-    align-items: start;
-    gap: 10px;
-  }
-  .progress-page .pg-dom {
-    min-width: 0;
-    padding: 0.875rem 1rem 1rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    background: var(--color-surface);
-    box-shadow: inset 0 1px 0 var(--color-sheen);
-  }
-  .progress-page .pg-dom--wide {
-    grid-column: 1 / -1;
-  }
-  .progress-page .pg-dom__head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 2px 10px;
-  }
-  .progress-page .pg-dom__t {
-    min-width: 0;
-    margin: 0;
-    font-size: 0.9375rem;
-    font-weight: 600;
-    line-height: 1.35;
-  }
-  .progress-page .pg-dom__t a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-    color: var(--color-text);
-    text-decoration: none;
-  }
-  .progress-page .pg-dom__t a:hover {
-    color: var(--color-primary);
-  }
-  .progress-page .pg-dom__m {
-    color: var(--color-text-muted);
-    font: 500 0.6875rem/1.2 var(--pg-mono);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .progress-page .pg-bar {
-    display: flex;
-    height: 4px;
-    margin: 2px 0 12px;
-    overflow: hidden;
-    border-radius: 2px;
-    background: var(--color-surface-2);
-  }
-  .progress-page .pg-bar__seg {
-    width: 0;
-    height: 100%;
-  }
-  .progress-page .pg-bar__seg[data-seg="mastered"] {
-    background: var(--color-correct);
-  }
-  .progress-page .pg-bar__seg[data-seg="familiar"] {
-    background: var(--color-primary);
-  }
-  .progress-page .pg-bar__seg[data-seg="attempted"] {
-    background: var(--color-warn);
-  }
-  .progress-page .pg-grp + .pg-grp {
-    margin-top: 12px;
-  }
-  .progress-page .pg-grp__t {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 8px;
-    margin: 0 0 6px;
-    color: var(--color-text-muted);
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
-  .progress-page .pg-grp__c {
-    color: var(--color-text-faint, var(--color-text-muted));
-    font: 500 0.6875rem/1 var(--pg-mono);
-  }
-  .progress-page .pg-cells {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(2.75rem, 1fr));
-    gap: 6px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .progress-page .pg-cell {
-    min-width: 0;
-  }
-  .progress-page .pg-cell__a {
-    position: relative;
-    display: grid;
-    place-items: center;
-    align-content: center;
-    gap: 3px;
-    aspect-ratio: 1;
-    min-height: 44px;
-    box-sizing: border-box;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    background: var(--color-surface-2);
-    color: var(--color-text-muted);
-    text-decoration: none;
-  }
-  .progress-page .pg-cell__a:hover,
-  .progress-page .pg-cell__a:focus-visible {
-    border-color: color-mix(in srgb, var(--color-primary) 60%, var(--color-border));
-    color: var(--color-text);
-  }
-  .progress-page .pg-cell__n {
-    font: 500 0.6875rem/1 var(--pg-mono);
-    font-variant-numeric: tabular-nums slashed-zero;
-  }
-  .progress-page .pg-cell__a[data-level="unknown"] .pg-g {
-    display: none;
-  }
-  .progress-page .pg-cell__a[data-level="none"] {
-    border-style: dashed;
-    background: var(--color-surface);
-  }
-  .progress-page .pg-cell__a[data-level="attempted"] {
-    border-color: color-mix(in srgb, var(--color-warn) 40%, var(--color-border));
-    background: color-mix(in srgb, var(--color-warn) 10%, var(--color-surface));
-    color: var(--color-text);
-  }
-  .progress-page .pg-cell__a[data-level="familiar"] {
-    border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
-    background: var(--color-accent-soft);
-    color: var(--color-text);
-  }
-  .progress-page .pg-cell__a[data-level="mastered"] {
-    border-color: color-mix(in srgb, var(--color-correct) 50%, var(--color-border));
-    background: var(--color-correct-soft);
-    color: var(--color-text);
-    box-shadow: var(--shadow-1);
-  }
-
   /* ---- reset ---------------------------------------------------------- */
   .progress-page .pg-reset__grid {
     display: grid;
@@ -1124,25 +2609,6 @@ const AIDS = [
   }
   .progress-page .pg-reset__item {
     min-width: 0;
-  }
-  .progress-page .pg-danger {
-    min-height: 44px;
-    padding: 0 1rem;
-    border: 1px solid var(--color-border-2, var(--color-border));
-    border-radius: var(--radius-sm);
-    background: var(--color-surface);
-    color: var(--color-text-muted);
-    font: inherit;
-    font-size: 0.875rem;
-    font-weight: 550;
-    cursor: pointer;
-  }
-  /* Destructive on hover and focus. */
-  .progress-page .pg-danger:hover,
-  .progress-page .pg-danger:focus-visible {
-    border-color: var(--color-incorrect);
-    background: var(--color-incorrect-soft);
-    color: var(--color-incorrect);
   }
   .progress-page .pg-reset__s {
     max-width: 40ch;
@@ -1157,33 +2623,297 @@ const AIDS = [
     color: var(--color-text-muted);
     font-size: 0.8125rem;
   }
+
+  /* ---- the inspect drawer (a native modal <dialog>, slid in from the right) */
+  .progress-page .pg-drawer {
+    position: fixed;
+    inset: 0 0 0 auto;
+    width: min(34rem, 100%);
+    max-width: 100%;
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: var(--color-bg-2, var(--color-bg));
+    color: var(--color-text);
+    box-shadow: inset 1px 0 0 var(--color-border), var(--shadow-lg, var(--shadow-3));
+    overflow: hidden;
+  }
+  .progress-page .pg-drawer::backdrop {
+    background: rgb(0 0 0 / 0.55);
+  }
+  [data-theme="light"] .progress-page .pg-drawer::backdrop {
+    background: rgb(15 18 25 / 0.32);
+  }
+  /* A modal <dialog> inerts the page but does not stop it scrolling. */
+  html:has(.progress-page .pg-drawer[open]) {
+    overflow: hidden;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .progress-page .pg-drawer[open] {
+      transition: translate 260ms var(--ease-out);
+      translate: 0 0;
+    }
+    @starting-style {
+      .progress-page .pg-drawer[open] {
+        translate: 100% 0;
+      }
+    }
+  }
+  .progress-page .pg-drawer__in {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .progress-page .pg-drawer__head {
+    display: flex;
+    flex: none;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 10px 14px 20px;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .progress-page .pg-drawer__id {
+    min-width: 0;
+  }
+  .progress-page .pg-drawer__kick {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin: 0 0 6px;
+    color: var(--color-text-muted);
+    font: 500 0.6875rem/1.3 var(--pg-mono);
+  }
+  .progress-page .pg-drawer__t {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1.125rem;
+    font-weight: 650;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .progress-page .pg-drawer__meta {
+    min-height: 1em;
+    margin: 4px 0 0;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 0.6875rem/1.3 var(--pg-mono);
+  }
+  .progress-page .pg-iconbtn {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--color-text-muted);
+    cursor: pointer;
+  }
+  .progress-page .pg-iconbtn:hover {
+    background: var(--color-surface-2);
+    color: var(--color-text);
+  }
+  .progress-page .pg-drawer__body {
+    flex: 1;
+    min-height: 0;
+    padding: 16px 20px 28px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .progress-page .pg-drawer__sum {
+    display: grid;
+    gap: 8px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .progress-page .pg-drawer__pct {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    margin: 0;
+  }
+  .progress-page .pg-drawer__big {
+    color: var(--color-text);
+    font: 650 1.625rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-drawer__count {
+    color: var(--color-text-muted);
+    font: 500 0.75rem/1.2 var(--pg-mono);
+  }
+  .progress-page .pg-drawer__break {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.45;
+  }
+  .progress-page .pg-chipset {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 14px 0;
+  }
+  .progress-page .pg-chip-o {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 10px;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  .progress-page .pg-chip-o:hover {
+    color: var(--color-text);
+  }
+  .progress-page .pg-chip-o:has(:checked) {
+    border-color: color-mix(in srgb, var(--color-primary) 50%, var(--color-border));
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+  }
+  .progress-page .pg-chip-o__n {
+    color: var(--color-text-muted);
+    font: 600 0.6875rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-dr-empty {
+    margin: 0;
+    padding: 0.75rem;
+    border: 1px dashed var(--color-border-2, var(--color-border));
+    border-radius: var(--radius-sm);
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+  }
+  .progress-page .pg-drawer__h3 {
+    margin: 22px 0 8px;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.6875rem/1.2 var(--pg-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .progress-page .pg-syl {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .progress-page .pg-syl__i {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 6px 8px 6px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+  }
+  .progress-page .pg-syl__n {
+    flex: none;
+    width: 1.5rem;
+    color: var(--color-text-faint, var(--color-text-muted));
+    font: 500 0.6875rem/1 var(--pg-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-page .pg-syl__main {
+    display: grid;
+    flex: 1 1 13rem;
+    gap: 3px;
+    min-width: 0;
+  }
+  .progress-page .pg-syl__t {
+    color: var(--color-text);
+    font-size: 0.8125rem;
+    font-weight: 550;
+    line-height: 1.35;
+  }
+  .progress-page .pg-syl__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
+    color: var(--color-text-muted);
+    font: 0.6875rem/1.3 var(--pg-mono);
+  }
+  .progress-page .pg-syl__stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--color-text);
+  }
+  .progress-page .pg-syl__acts {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .progress-page .pg-mini {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 10px;
+    box-sizing: border-box;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    color: var(--color-primary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .progress-page .pg-mini:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+    background: var(--color-accent-soft);
+    color: var(--color-primary);
+  }
+  .progress-page .pg-drawer__foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 20px;
+  }
 </style>
 
 <script>
   /**
-   * ONE hydration pass, from the stores and the cells' build-time `data-*` attributes.
-   * The answer store is read three times (`computeMastery()`, `readAnswers()`,
-   * `dueIds()`), never once per cell. The three topic-keyed study-aid stores are
-   * enumerated by `listTopics()` (each topic key with its record's `ts`, for "most
-   * recent first") and each payload is read through its `@lib/stores` accessor, once
-   * per topic the store actually holds. The page never parses a raw store itself.
+   * ONE hydration pass, from the stores and the build-time `data-*` facts. The answer
+   * store is read twice (`computeMastery()`, `readAnswers()`), never once per cell;
+   * every metric then comes from `@lib/insights` over that one map. The three
+   * topic-keyed study-aid stores are enumerated by `listTopics()` and each payload is
+   * read through its `@lib/stores` accessor. The page never parses a raw store.
    *
    * Every write is a whole value: `textContent =`, `dataset.level =`, `hidden =`,
-   * `replaceChildren(...)`. Nothing is read back from rendered text, so a second pass
-   * paints the same page.
+   * `checked =`, `replaceChildren(...)`. Nothing is read back from rendered text, so a
+   * second pass paints the same page. The view state (track, query, sort, Grid/List)
+   * lives in `ui`, seeded from `ip:ui:v1` and the search field on every page load.
+   *
+   * WRITES: only the two resets (behind their confirmations), `applyBackup` (behind
+   * the Replace / Merge confirmation) and `writeViewPrefs` (the `ip:ui:v1` view
+   * preference, never learner evidence).
    */
   import {
     ANSWERS_KEY,
     STREAK_KEY,
     computeMastery,
     displayStreak,
-    dueIds,
     readAnswers,
     readStreak,
     resetActivity,
     resetProgress,
     srsOf,
+    type AnswerMap,
     type MasteryLevel,
+    type SubtopicMastery,
   } from "@lib/progress";
   import {
     CONFIDENCE_KEY,
@@ -1196,6 +2926,45 @@ const AIDS = [
     type Confidence,
     type StoredTopic,
   } from "@lib/stores";
+  import {
+    WEAK_TOPIC_MIN_SEEN,
+    catalogBreakdown,
+    coverage,
+    domainBreakdown,
+    dueSummary,
+    overallAccuracy,
+    practisedWithin,
+    recentActivity,
+    relativeTime,
+    topicActivity,
+    upNext,
+    weakestDomain,
+    type TopicActivity,
+  } from "@lib/insights";
+  import { applyBackup, backupFilename, collectBackup, parseBackup, type Backup } from "@lib/backup";
+  import {
+    ALL_TRACKS,
+    LEVEL_FILTERS,
+    LEVEL_LABEL,
+    SORT_OPTIONS,
+    activityByDomain,
+    cellLabel,
+    countByLevel,
+    filterByLevel,
+    levelOf,
+    percentOf,
+    pillTone,
+    readViewPrefs,
+    segmentWidths,
+    topDue,
+    viewDomains,
+    writeViewPrefs,
+    type DomainRow,
+    type LevelFilter,
+    type SortKey,
+    type ViewMode,
+  } from "@lib/progress-view";
+  import type { Catalog, CatalogDomain, CatalogGroup } from "@lib/types";
 
   const DAY_MS = 86_400_000;
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -1203,14 +2972,12 @@ const AIDS = [
   const VISIBLE_ROWS = 6;
   /** Domain chips per review card (the existing banner's cap). */
   const CHIP_CAP = 6;
+  /** Rows in the Due today and Recent activity cards. */
+  const DUE_ROWS = 3;
+  const RECENT_ROWS = 4;
+  /** A file larger than this is refused before it is read (parseBackup's own cap is ~10 MB). */
+  const MAX_IMPORT_BYTES = 12_000_000;
 
-  /** §13.2 vocabulary: a level from the store, or `No record`. Never "not started". */
-  const LEVEL_LABEL: Record<MasteryLevel, string> = {
-    mastered: "Mastered",
-    familiar: "Familiar",
-    attempted: "Attempted",
-    none: "No record",
-  };
   /** depth.css `.d3-shelf__row`: a mastered topic stands forward. */
   const DEPTH: Record<MasteryLevel, number> = {
     mastered: 1,
@@ -1224,6 +2991,7 @@ const AIDS = [
     review: "Needs review",
   };
   const RATINGS: Confidence[] = ["ready", "shaky", "review"];
+  const SORTS = new Set<string>(SORT_OPTIONS.map((o) => o.value));
 
   interface TopicRef {
     key: string;
@@ -1231,12 +2999,63 @@ const AIDS = [
     slug: string;
     title: string;
     n: string;
+    q: number;
+    group: string;
+    groupLabel: string;
     domainTitle: string;
     order: number;
   }
+  interface DomFact {
+    slug: string;
+    title: string;
+    track: string;
+    trackLabel: string;
+    order: number;
+    featured: boolean;
+    el: HTMLElement;
+    topics: TopicRef[];
+    cat: CatalogDomain;
+  }
+  interface Facts {
+    catalog: Catalog;
+    domains: DomFact[];
+    bySlug: Map<string, DomFact>;
+    topics: Map<string, TopicRef>;
+    order: Map<string, number>;
+    rowEls: Map<string, HTMLElement>;
+    tracks: string[];
+  }
+  interface Snapshot {
+    now: number;
+    mastery: Record<string, SubtopicMastery>;
+    activity: Map<string, TopicActivity>;
+    rows: Map<string, DomainRow>;
+  }
+
+  /** Build-time facts, read once per rendered page (a ClientRouter swap is a new root). */
+  const factsCache = new WeakMap<HTMLElement, Facts>();
+  /** The latest pass's numbers, for the drawer and the view. */
+  let snap: Snapshot | null = null;
+  /** The view: track tab, search, sort, Grid/List. */
+  const ui: { track: string; query: string; sort: SortKey; view: ViewMode } = {
+    track: ALL_TRACKS,
+    query: "",
+    sort: "order",
+    view: "grid",
+  };
+  let drawer: { domain: string; group: string | null; filter: LevelFilter; opener: HTMLElement | null } | null = null;
+  let pending: Backup | null = null;
+  let matrixOpen = false;
+  /** The order last given to a container, so a repaint never moves (and blurs) a card. */
+  const lastOrder = new WeakMap<HTMLElement, string>();
+  let lastCount = "";
 
   const plural = (n: number, one: string, many = `${one}s`) =>
     `${n.toLocaleString()} ${n === 1 ? one : many}`;
+  const num = (s: string | undefined) => {
+    const v = Number(s);
+    return Number.isFinite(v) ? v : 0;
+  };
 
   function isObj(x: unknown): x is Record<string, unknown> {
     return !!x && typeof x === "object" && !Array.isArray(x);
@@ -1268,6 +3087,114 @@ const AIDS = [
     svg.appendChild(use);
     return svg;
   }
+
+  function setText(root: ParentNode, sel: string, text: string): void {
+    const n = root.querySelector<HTMLElement>(sel);
+    if (n) n.textContent = text;
+  }
+
+  function paintBar(bar: HTMLElement | null, c: { mastered: number; familiar: number; attempted: number; total: number }) {
+    if (!bar) return;
+    const w = segmentWidths(c);
+    for (const seg of ["mastered", "familiar", "attempted"] as const) {
+      const s = bar.querySelector<HTMLElement>(`[data-seg="${seg}"]`);
+      if (s) s.style.width = w[seg];
+    }
+    bar.hidden = false;
+  }
+
+  function pageRoot(): HTMLElement | null {
+    return document.querySelector<HTMLElement>(".progress-page[data-pg-root]");
+  }
+
+  // ---- build-time facts ---------------------------------------------------------
+
+  /**
+   * The catalog, rebuilt from the domain elements (sorted by `data-order`, so a
+   * sorted grid reads the same) and their topic cells (never moved within a domain).
+   */
+  function factsFor(root: HTMLElement): Facts {
+    const cached = factsCache.get(root);
+    if (cached) return cached;
+    const domains: DomFact[] = [];
+    const topics = new Map<string, TopicRef>();
+    const order = new Map<string, number>();
+    let i = 0;
+    const els = Array.from(root.querySelectorAll<HTMLElement>("[data-pg-dom]")).sort(
+      (a, b) => num(a.dataset.order) - num(b.dataset.order),
+    );
+    for (const domEl of els) {
+      const slug = domEl.dataset.pgDom || "";
+      if (!slug) continue;
+      const title = domEl.dataset.pgDomTitle || slug;
+      const refs: TopicRef[] = [];
+      const groups: CatalogGroup[] = [];
+      domEl.querySelectorAll<HTMLElement>("[data-pg-topic]").forEach((cell) => {
+        const key = cell.dataset.key || "";
+        const tslug = key.slice(slug.length + 1);
+        if (!tslug || topics.has(key)) return;
+        const group = cell.dataset.group || "all";
+        const groupLabel = cell.dataset.groupLabel || "";
+        let g = groups[groups.length - 1];
+        if (!g || g.key !== group) {
+          g = { key: group, label: groupLabel, subtopics: [] };
+          groups.push(g);
+        }
+        const ref: TopicRef = {
+          key,
+          domain: slug,
+          slug: tslug,
+          title: cell.dataset.title || tslug,
+          n: cell.dataset.n || "",
+          q: num(cell.dataset.q),
+          group,
+          groupLabel,
+          domainTitle: title,
+          order: i++,
+        };
+        g.subtopics.push({ slug: tslug, title: ref.title, questionCount: ref.q, position: g.subtopics.length + 1 });
+        refs.push(ref);
+        topics.set(key, ref);
+        order.set(key, ref.order);
+      });
+      domains.push({
+        slug,
+        title,
+        track: domEl.dataset.track || "",
+        trackLabel: domEl.dataset.trackLabel || "",
+        order: num(domEl.dataset.order),
+        featured: domEl.hasAttribute("data-pg-featured"),
+        el: domEl,
+        topics: refs,
+        cat: {
+          slug,
+          title,
+          authored: true,
+          subtopicCount: refs.length,
+          questionCount: refs.reduce((n, t) => n + t.q, 0),
+          groups,
+        },
+      });
+    }
+    const rowEls = new Map<string, HTMLElement>();
+    root.querySelectorAll<HTMLElement>("tr[data-pg-row]").forEach((tr) => rowEls.set(tr.dataset.pgRow || "", tr));
+    const tracks = Array.from(root.querySelectorAll<HTMLInputElement>('input[name="pg-track"]'))
+      .map((inp) => inp.value)
+      .filter((v) => v !== ALL_TRACKS);
+    const facts: Facts = {
+      catalog: { domains: domains.map((d) => d.cat) },
+      domains,
+      bySlug: new Map(domains.map((d) => [d.slug, d])),
+      topics,
+      order,
+      rowEls,
+      tracks,
+    };
+    factsCache.set(root, facts);
+    return facts;
+  }
+
+  // ---- study aids (read only, never fed to mastery) --------------------------------
 
   /** One study-aid row: a link with the topic's title, its place, and an end slot. */
   function aidRow(t: TopicRef, href: string, end: Node[], extra?: string): HTMLLIElement {
@@ -1303,187 +3230,7 @@ const AIDS = [
     if (empty) empty.hidden = rows.length > 0;
   }
 
-  /** One review card: its total, and a chip per domain, most first (capped). */
-  function fillQueue(
-    root: HTMLElement,
-    id: string,
-    total: number,
-    perDomain: Record<string, number>,
-    query: string,
-    word: string,
-    domTitle: Map<string, string>,
-    domOrder: Map<string, number>,
-  ) {
-    const card = root.querySelector<HTMLElement>(`#${id}`);
-    if (!card) return;
-    const n = card.querySelector<HTMLElement>("[data-pg-q-n]");
-    if (n) n.textContent = String(total);
-    const ordered = Object.entries(perDomain)
-      .filter(([dom]) => domTitle.has(dom))
-      .sort((a, b) => b[1] - a[1] || (domOrder.get(a[0]) ?? 0) - (domOrder.get(b[0]) ?? 0))
-      .slice(0, CHIP_CAP);
-    card.querySelector<HTMLElement>("[data-pg-q-links]")?.replaceChildren(
-      ...ordered.map(([dom, count]) => {
-        const li = el("li");
-        const a = el("a", "pg-qchip");
-        a.href = `/practice/${dom}?${query}`;
-        const num = el("span", "pg-qchip__n", String(count));
-        num.setAttribute("aria-hidden", "true");
-        a.append(
-          el("span", "pg-qchip__t", domTitle.get(dom) ?? dom),
-          num,
-          el("span", "sr-only", `, ${count} ${word}`),
-        );
-        li.append(a);
-        return li;
-      }),
-    );
-    card.hidden = total === 0;
-  }
-
-  function hydrateProgress() {
-    const root = document.querySelector<HTMLElement>(".progress-page[data-pg-root]");
-    if (!root) return;
-    const now = Date.now();
-
-    // ---- build-time facts: the catalog, from the panels' and cells' attributes ----
-    const domTitle = new Map<string, string>();
-    const domOrder = new Map<string, number>();
-    root.querySelectorAll<HTMLElement>("[data-pg-dom]").forEach((sec, i) => {
-      const d = sec.dataset.pgDom || "";
-      domTitle.set(d, sec.dataset.pgDomTitle || d);
-      domOrder.set(d, i);
-    });
-    const cells = Array.from(root.querySelectorAll<HTMLElement>("[data-pg-cell]"));
-    const topics = new Map<string, TopicRef>();
-    cells.forEach((li, i) => {
-      const key = li.dataset.key || "";
-      const [domain = "", slug = ""] = key.split("/");
-      topics.set(key, {
-        key,
-        domain,
-        slug,
-        title: li.dataset.title || slug,
-        n: li.dataset.n || "",
-        domainTitle: domTitle.get(domain) || domain,
-        order: i,
-      });
-    });
-
-    // ---- the answer store ------------------------------------------------------
-    const mastery = computeMastery();
-    const answers = readAnswers();
-    const due = dueIds(undefined, now);
-
-    let answered = 0;
-    let correct = 0;
-    let missed = 0;
-    let nextDue = Infinity;
-    const missedPer: Record<string, number> = {};
-    for (const id in answers) {
-      const r = answers[id];
-      if (!isObj(r)) continue;
-      answered++;
-      if (r.correct) correct++;
-      else {
-        missed++;
-        missedPer[r.domain] = (missedPer[r.domain] || 0) + 1;
-      }
-      const d = srsOf(r).due;
-      if (d > now && d < nextDue) nextDue = d;
-    }
-    const duePer: Record<string, number> = {};
-    for (const id of due) {
-      const dom = answers[id]?.domain;
-      if (dom) duePer[dom] = (duePer[dom] || 0) + 1;
-    }
-
-    // ---- the grid: one loop over the cells --------------------------------------
-    const zero = (): Record<MasteryLevel, number> => ({ mastered: 0, familiar: 0, attempted: 0, none: 0 });
-    const counts = zero();
-    const perDom = new Map<string, Record<MasteryLevel, number>>();
-    for (const li of cells) {
-      const t = topics.get(li.dataset.key || "");
-      if (!t) continue;
-      const m = mastery[t.key];
-      const level: MasteryLevel = m && m.seen > 0 ? m.level : "none";
-      counts[level]++;
-      const pd = perDom.get(t.domain) ?? zero();
-      pd[level]++;
-      perDom.set(t.domain, pd);
-
-      const slot = li.querySelector<HTMLElement>("[data-pg-slot]");
-      if (slot) {
-        slot.dataset.level = level;
-        const detail = m && m.seen > 0 ? `${LEVEL_LABEL[level]} · ${m.pct}% of ${m.seen} seen` : LEVEL_LABEL[level];
-        slot.title = `${t.n}. ${t.title} — ${detail}`;
-        slot.querySelector("[data-pg-glyph]")?.setAttribute("href", `#pg-g-${level}`);
-        const label = slot.querySelector<HTMLElement>("[data-pg-cell-label]");
-        if (label) label.textContent = `, ${detail}`;
-      }
-      li.style.setProperty("--d3-depth", String(DEPTH[level]));
-    }
-    root.querySelectorAll<HTMLElement>("[data-pg-dom]").forEach((sec) => {
-      const pd = perDom.get(sec.dataset.pgDom || "") ?? zero();
-      const total = pd.mastered + pd.familiar + pd.attempted + pd.none;
-      const m = sec.querySelector<HTMLElement>("[data-pg-dom-mastered]");
-      if (m) m.textContent = String(pd.mastered);
-      const bar = sec.querySelector<HTMLElement>("[data-pg-bar]");
-      if (bar) {
-        for (const seg of ["mastered", "familiar", "attempted"] as const) {
-          const s = bar.querySelector<HTMLElement>(`[data-seg="${seg}"]`);
-          if (s) s.style.width = total > 0 ? `${(pd[seg] / total) * 100}%` : "0%";
-        }
-        bar.hidden = false;
-      }
-    });
-
-    // ---- the tiles --------------------------------------------------------------
-    const tile = (id: string, value: string, caption: string) => {
-      const v = root.querySelector<HTMLElement>(`[data-pg-v="${id}"]`);
-      if (v) v.textContent = value;
-      const c = root.querySelector<HTMLElement>(`[data-pg-c="${id}"]`);
-      if (c) c.textContent = caption;
-    };
-    const streakRec = readStreak();
-    const streak = displayStreak();
-    const hasStreak = typeof streakRec.lastDay === "string" && streakRec.lastDay !== "";
-    const best = Math.max(streak, Number.isFinite(streakRec.longest) ? streakRec.longest : 0);
-    tile(
-      "streak",
-      hasStreak ? String(streak) : "—",
-      hasStreak ? `${streak === 1 ? "day" : "days"} in a row · best ${best}` : "No practice day recorded",
-    );
-    const touched = Object.keys(mastery).filter((k) => mastery[k].seen > 0).length;
-    tile("answered", String(answered), answered ? `across ${plural(touched, "topic")}` : "None in this browser yet");
-    tile(
-      "accuracy",
-      answered ? `${Math.round((correct / answered) * 100)}%` : "—",
-      answered ? `${correct.toLocaleString()} of ${answered.toLocaleString()}, latest attempt` : "Answer a question first",
-    );
-    tile(
-      "due",
-      answered ? String(due.length) : "—",
-      !answered
-        ? "Nothing scheduled yet"
-        : due.length
-          ? "Ready to review now"
-          : Number.isFinite(nextDue)
-            ? `Next one ${inDays(nextDue - now)}`
-            : "Nothing scheduled",
-    );
-    tile("mastered", String(counts.mastered), `${counts.familiar} familiar · ${counts.attempted} attempted`);
-
-    const empty = root.querySelector<HTMLElement>("#pg-empty");
-    if (empty) empty.hidden = answered > 0;
-
-    // ---- the review queue (the existing ?due=1 and ?review=1 routes) -------------
-    fillQueue(root, "pg-due", due.length, duePer, "due=1", "due", domTitle, domOrder);
-    fillQueue(root, "pg-missed", missed, missedPer, "review=1", "missed", domTitle, domOrder);
-    const review = root.querySelector<HTMLElement>("#pg-review");
-    if (review) review.hidden = due.length === 0 && missed === 0;
-
-    // ---- study aids: read only, never fed to mastery ------------------------------
+  function paintAids(root: HTMLElement, topics: Map<string, TopicRef>): void {
     const recent = (a: StoredTopic, b: StoredTopic) =>
       b.ts - a.ts || (topics.get(a.key)?.order ?? 0) - (topics.get(b.key)?.order ?? 0);
 
@@ -1494,10 +3241,7 @@ const AIDS = [
       .sort(recent);
     const tally: Record<Confidence, number> = { ready: 0, shaky: 0, review: 0 };
     for (const s of rated) for (const c of s.marks) tally[c]++;
-    for (const c of RATINGS) {
-      const n = root.querySelector<HTMLElement>(`[data-pg-tally="${c}"]`);
-      if (n) n.textContent = String(tally[c]);
-    }
+    for (const c of RATINGS) setText(root, `[data-pg-tally="${c}"]`, String(tally[c]));
     const ratedSections = tally.ready + tally.shaky + tally.review;
     fillAid(
       root,
@@ -1562,6 +3306,754 @@ const AIDS = [
     );
   }
 
+  // ---- the review queue (the existing ?due=1 and ?review=1 routes) -------------------
+
+  /** One review card: its total, and a chip per domain, most first (capped). */
+  function fillQueue(
+    root: HTMLElement,
+    id: string,
+    total: number,
+    perDomain: Record<string, number>,
+    query: string,
+    word: string,
+    facts: Facts,
+  ) {
+    const card = root.querySelector<HTMLElement>(`#${id}`);
+    if (!card) return;
+    const n = card.querySelector<HTMLElement>("[data-pg-q-n]");
+    if (n) n.textContent = String(total);
+    const ordered = Object.entries(perDomain)
+      .filter(([dom]) => facts.bySlug.has(dom))
+      .sort((a, b) => b[1] - a[1] || facts.bySlug.get(a[0])!.order - facts.bySlug.get(b[0])!.order)
+      .slice(0, CHIP_CAP);
+    card.querySelector<HTMLElement>("[data-pg-q-links]")?.replaceChildren(
+      ...ordered.map(([dom, count]) => {
+        const li = el("li");
+        const a = el("a", "pg-qchip");
+        a.href = `/practice/${dom}?${query}`;
+        const badge = el("span", "pg-qchip__n", String(count));
+        badge.setAttribute("aria-hidden", "true");
+        a.append(
+          el("span", "pg-qchip__t", facts.bySlug.get(dom)?.title ?? dom),
+          badge,
+          el("span", "sr-only", `, ${count} ${word}`),
+        );
+        li.append(a);
+        return li;
+      }),
+    );
+    card.hidden = total === 0;
+  }
+
+  /** A focus-card row: a link with a title, a meta line and an end slot. */
+  function focusRow(href: string, title: string, meta: string, end: Node[]): HTMLLIElement {
+    const li = el("li");
+    const a = el("a", "pg-fr");
+    a.href = href;
+    const main = el("span", "pg-fr__main");
+    main.append(el("span", "pg-fr__t", title), el("span", "pg-fr__meta", meta));
+    const tail = el("span", "pg-fr__end");
+    tail.append(...end);
+    a.append(main, tail);
+    li.append(a);
+    return li;
+  }
+
+  // ---- the one pass ------------------------------------------------------------------
+
+  function hydrateProgress() {
+    const root = pageRoot();
+    if (!root) return;
+    const facts = factsFor(root);
+    const now = Date.now();
+
+    // ---- the answer store, read twice ---------------------------------------------
+    const mastery = computeMastery();
+    const answers: AnswerMap = readAnswers();
+    const activity = topicActivity(answers, facts.catalog);
+    const domAct = activityByDomain(activity.values());
+    const acc = overallAccuracy(answers);
+    const answered = acc?.seen ?? 0;
+
+    const rows = new Map<string, DomainRow>();
+    for (const d of facts.domains) {
+      const c = domainBreakdown(d.cat, mastery);
+      const a = domAct.get(d.slug);
+      rows.set(d.slug, {
+        slug: d.slug,
+        title: d.title,
+        track: d.track,
+        trackLabel: d.trackLabel,
+        order: d.order,
+        total: c.total,
+        mastered: c.mastered,
+        familiar: c.familiar,
+        attempted: c.attempted,
+        none: c.none,
+        seen: a?.seen ?? 0,
+        correct: a?.correct ?? 0,
+        last: a?.last ?? 0,
+      });
+    }
+    snap = { now, mastery, activity, rows };
+
+    // ---- every topic cell: the matrix (links) and the heatmaps (decorative) ----------
+    for (const li of Array.from(root.querySelectorAll<HTMLElement>("[data-pg-topic]"))) {
+      const t = facts.topics.get(li.dataset.key || "");
+      if (!t) continue;
+      const m = mastery[t.key];
+      const level = levelOf(m);
+      const pct = level === "none" ? 0 : m!.pct;
+      const detail = level === "none" ? LEVEL_LABEL.none : `${LEVEL_LABEL[level]} · ${pct}% of ${m!.seen} seen`;
+      const slot = li.querySelector<HTMLElement>("[data-pg-slot]");
+      if (slot) {
+        slot.dataset.level = level;
+        slot.title = `${t.n}. ${t.title} — ${detail}`;
+        slot.querySelector("[data-pg-glyph]")?.setAttribute("href", `#pg-g-${level}`);
+        const label = slot.querySelector<HTMLElement>("[data-pg-cell-label]");
+        if (label) label.textContent = cellLabel(t.title, level, pct);
+        li.style.setProperty("--d3-depth", String(DEPTH[level]));
+      } else {
+        li.dataset.level = level;
+        li.title = `${t.n}. ${t.title} — ${detail}`;
+      }
+    }
+
+    // ---- every domain: cards, the featured card, the table -------------------------
+    for (const d of facts.domains) {
+      const r = rows.get(d.slug)!;
+      const share = percentOf(r.mastered, r.total) ?? 0;
+      const pill = d.el.querySelector<HTMLElement>("[data-pg-pill]");
+      if (pill) pill.dataset.tone = pillTone(share);
+      setText(d.el, "[data-pg-pill-v]", `${share}%`);
+      setText(d.el, "[data-pg-dom-mastered]", String(r.mastered));
+      setText(d.el, "[data-pg-break]", `${r.mastered} mastered · ${r.familiar} familiar · ${r.attempted} attempted`);
+      setText(
+        d.el,
+        "[data-pg-dom-last]",
+        r.seen === 0 ? " · No record" : r.last > 0 ? ` · last active ${relativeTime(r.last, now)}` : "",
+      );
+      paintBar(d.el.querySelector<HTMLElement>("[data-pg-bar]"), r);
+
+      const tr = facts.rowEls.get(d.slug);
+      if (tr) {
+        const accPct = percentOf(r.correct, r.seen);
+        setText(tr, '[data-c="mastered"]', `${r.mastered}/${r.total}`);
+        setText(tr, '[data-c="familiar"]', String(r.familiar));
+        setText(tr, '[data-c="attempted"]', String(r.attempted));
+        setText(tr, '[data-c="none"]', String(r.none));
+        setText(tr, '[data-c="accuracy"]', accPct === null ? "—" : `${accPct}%`);
+        setText(tr, '[data-c="last"]', r.last > 0 ? relativeTime(r.last, now) : "—");
+      }
+
+      if (d.featured) {
+        const byGroup = new Map<string, { mastered: number; familiar: number; attempted: number; total: number }>();
+        for (const t of d.topics) {
+          const g = byGroup.get(t.group) ?? { mastered: 0, familiar: 0, attempted: 0, total: 0 };
+          const level = levelOf(mastery[t.key]);
+          if (level !== "none") g[level] += 1;
+          g.total += 1;
+          byGroup.set(t.group, g);
+        }
+        for (const [key, g] of byGroup) {
+          setText(d.el, `[data-pg-gp-m="${key}"]`, String(g.mastered));
+          setText(d.el, `[data-pg-gm="${key}"]`, String(g.mastered));
+          paintBar(d.el.querySelector<HTMLElement>(`[data-pg-gp-bar="${key}"]`), g);
+        }
+      }
+    }
+
+    // ---- the KPI tiles -----------------------------------------------------------------
+    const tile = (id: string, value: string, caption: string) => {
+      setText(root, `[data-pg-v="${id}"]`, value);
+      setText(root, `[data-pg-c="${id}"]`, caption);
+    };
+    const cov = coverage(answers, facts.catalog);
+    const covPct = percentOf(cov.touched, cov.total) ?? 0;
+    tile(
+      "coverage",
+      String(cov.touched),
+      cov.touched ? `${covPct}% of topics have an answer` : "No topic answered yet",
+    );
+    const covBar = root.querySelector<HTMLElement>('[data-pg-tile-bar="coverage"]');
+    if (covBar) {
+      const fill = covBar.querySelector<HTMLElement>("[data-pg-tile-fill]");
+      if (fill) fill.style.width = cov.total ? `${(cov.touched / cov.total) * 100}%` : "0%";
+      covBar.hidden = false;
+    }
+    const counts = catalogBreakdown(facts.catalog, mastery);
+    tile("mastered", String(counts.mastered), `${counts.familiar} familiar · ${counts.attempted} attempted`);
+    const streakRec = readStreak();
+    const streak = displayStreak();
+    const hasStreak = typeof streakRec.lastDay === "string" && streakRec.lastDay !== "";
+    const best = Math.max(streak, Number.isFinite(streakRec.longest) ? streakRec.longest : 0);
+    tile(
+      "streak",
+      hasStreak ? String(streak) : "—",
+      hasStreak
+        ? `${streak === 1 ? "day" : "days"} in a row · best ${plural(best, "day")}`
+        : "No practice day recorded",
+    );
+    const week = practisedWithin(answers, now, 7);
+    tile(
+      "week",
+      String(week.questions),
+      week.questions ? `questions across ${plural(week.topics, "topic")}` : "No answers in the last 7 days",
+    );
+    tile(
+      "accuracy",
+      acc ? `${acc.pct}%` : "—",
+      acc ? `on ${acc.seen.toLocaleString()} answered, latest attempt` : "Answer a question first",
+    );
+
+    const empty = root.querySelector<HTMLElement>("#pg-empty");
+    if (empty) empty.hidden = answered > 0;
+
+    // ---- up next -------------------------------------------------------------------------
+    const next = root.querySelector<HTMLElement>("#pg-next");
+    if (next) {
+      const u = upNext(answers, facts.catalog, mastery);
+      if (u) {
+        const t = facts.topics.get(`${u.domain}/${u.slug}`);
+        const done = u.kind === "done";
+        next.dataset.kind = u.kind;
+        next.querySelector("[data-pg-next-icon]")?.setAttribute("href", done ? "#pg-g-mastered" : "#pg-i-play");
+        setText(next, "[data-pg-next-meta]", done ? "All mastered" : `${u.domainTitle} · topic ${t?.n ?? ""}`);
+        setText(next, "[data-pg-next-title]", done ? "Every topic in the catalog is mastered in this browser." : u.title);
+        const last = u.kind === "continue" ? activity.get(`${u.domain}/${u.slug}`)?.last ?? 0 : 0;
+        setText(next, "[data-pg-next-reason]", last > 0 ? `${u.reason} · last answered ${relativeTime(last, now)}` : u.reason);
+        const cta = next.querySelector<HTMLAnchorElement>("[data-pg-next-cta]");
+        if (cta) {
+          cta.href = `/study/${u.domain}/${u.slug}`;
+          cta.hidden = done;
+        }
+        setText(next, "[data-pg-next-label]", u.kind === "start" ? "Start" : "Continue learning");
+        setText(next, "[data-pg-next-sr]", `: ${u.title}`);
+      }
+      next.hidden = !u;
+    }
+
+    // ---- focus: due today ------------------------------------------------------------------
+    const due = dueSummary(answers, now);
+    let nextDue = Infinity;
+    let missed = 0;
+    const missedPer: Record<string, number> = {};
+    for (const id in answers) {
+      const r = answers[id];
+      if (!isObj(r)) continue;
+      if (!r.correct) {
+        missed++;
+        missedPer[r.domain] = (missedPer[r.domain] || 0) + 1;
+      }
+      const d = srsOf(r).due;
+      if (d > now && d < nextDue) nextDue = d;
+    }
+    const dueCard = root.querySelector<HTMLElement>('[data-pg-fc="due"]');
+    if (dueCard) {
+      const top = topDue(due.byTopic, facts.order, DUE_ROWS);
+      setText(dueCard, "[data-pg-due-n]", answered ? String(due.total) : "—");
+      dueCard.querySelector<HTMLElement>("[data-pg-due-list]")?.replaceChildren(
+        ...top.map(({ key, count }) => {
+          const t = facts.topics.get(key)!;
+          const badge = el("span", "pg-fr__badge", String(count));
+          badge.setAttribute("aria-hidden", "true");
+          return focusRow(`/practice/${t.domain}/${t.slug}?due=1`, t.title, t.domainTitle, [
+            badge,
+            el("span", "sr-only", `, ${count} due`),
+          ]);
+        }),
+      );
+      const emptyDue = dueCard.querySelector<HTMLElement>("[data-pg-due-empty]");
+      if (emptyDue) {
+        emptyDue.textContent = !answered
+          ? "Nothing scheduled yet. Answer a few questions and each one comes back here when it is due."
+          : due.total === 0
+            ? Number.isFinite(nextDue)
+              ? `Nothing due today. The next review is ${inDays(nextDue - now)}.`
+              : "Nothing due today."
+            : "The due reviews belong to topics that are no longer in the catalog.";
+        emptyDue.hidden = top.length > 0;
+      }
+      const domDue = Object.entries(due.byDomain)
+        .filter(([dom]) => facts.bySlug.has(dom))
+        .sort((a, b) => b[1] - a[1] || facts.bySlug.get(a[0])!.order - facts.bySlug.get(b[0])!.order);
+      setText(
+        dueCard,
+        "[data-pg-due-note]",
+        domDue.length ? `Due in ${plural(domDue.length, "domain")}` : "Reviews, this browser",
+      );
+      const cta = dueCard.querySelector<HTMLAnchorElement>("[data-pg-due-cta]");
+      if (cta) {
+        const [dom] = domDue[0] ?? [];
+        if (dom) {
+          cta.href = `/practice/${dom}?due=1`;
+          setText(cta, "[data-pg-due-cta-l]", `Review ${facts.bySlug.get(dom)!.title}`);
+        }
+        cta.hidden = !dom;
+      }
+    }
+
+    // ---- focus: weakest domain ---------------------------------------------------------------
+    const weakCard = root.querySelector<HTMLElement>('[data-pg-fc="weak"]');
+    if (weakCard) {
+      // The verdict is relative (insights.ts): a "weakest" domain at 100% is no weak spot.
+      const weakest = weakestDomain(answers, facts.catalog);
+      const perfect = !!weakest && weakest.pct >= 100;
+      const w = perfect ? null : weakest;
+      setText(weakCard, "[data-pg-weak-pct]", weakest ? `${weakest.pct}%` : "—");
+      const perfectNote = weakCard.querySelector<HTMLElement>("[data-pg-weak-perfect]");
+      if (perfectNote) perfectNote.hidden = !perfect;
+      const box = weakCard.querySelector<HTMLElement>("[data-pg-weak]");
+      const emptyWeak = weakCard.querySelector<HTMLElement>("[data-pg-weak-empty]");
+      const cta = weakCard.querySelector<HTMLAnchorElement>("[data-pg-weak-cta]");
+      if (w) {
+        setText(weakCard, "[data-pg-weak-name]", w.title);
+        setText(weakCard, "[data-pg-weak-seen]", `${w.pct}% of ${w.seen.toLocaleString()}`);
+        const fill = weakCard.querySelector<HTMLElement>("[data-pg-weak-fill]");
+        if (fill) fill.style.width = `${w.pct}%`;
+        setText(
+          weakCard,
+          "[data-pg-weak-topic]",
+          w.topic
+            ? `Weakest topic: ${w.topic.title} · ${w.topic.pct}% of ${w.topic.seen}`
+            : `No topic here has ${WEAK_TOPIC_MIN_SEEN} answers yet.`,
+        );
+        if (cta) cta.href = w.topic ? `/practice/${w.domain}/${w.topic.slug}` : `/practice/${w.domain}`;
+        setText(weakCard, "[data-pg-weak-cta-l]", w.topic ? "Practise the weakest topic" : `Practise ${w.title}`);
+      }
+      if (box) box.hidden = !w;
+      if (emptyWeak) emptyWeak.hidden = !!weakest;
+      if (cta) cta.hidden = !w;
+    }
+
+    // ---- focus: recent activity ------------------------------------------------------------
+    const recentCard = root.querySelector<HTMLElement>('[data-pg-fc="recent"]');
+    if (recentCard) {
+      const items = recentActivity(answers, facts.catalog, RECENT_ROWS);
+      recentCard.querySelector<HTMLElement>("[data-pg-recent-list]")?.replaceChildren(
+        ...items.map((a) =>
+          focusRow(`/topic/${a.domain}/${a.slug}`, a.title, `${a.domainTitle} · ${a.pct}% of ${a.seen}`, [
+            document.createTextNode(relativeTime(a.last, now)),
+          ]),
+        ),
+      );
+      const emptyRecent = recentCard.querySelector<HTMLElement>("[data-pg-recent-empty]");
+      if (emptyRecent) emptyRecent.hidden = items.length > 0;
+    }
+
+    // ---- the review queue ---------------------------------------------------------------------
+    fillQueue(root, "pg-due", due.total, due.byDomain, "due=1", "due", facts);
+    fillQueue(root, "pg-missed", missed, missedPer, "review=1", "missed", facts);
+    const review = root.querySelector<HTMLElement>("#pg-review");
+    if (review) review.hidden = due.total === 0 && missed === 0;
+
+    // ---- study aids, the view, the drawer --------------------------------------------------
+    paintAids(root, facts.topics);
+    applyView(root);
+    if (drawer) renderDrawer(root);
+  }
+
+  // ---- the view: track, query, sort, Grid/List ------------------------------------------------
+
+  /** Reorder a container's children only when the order changed (moving a node blurs it). */
+  function reorder(box: HTMLElement | null, nodes: HTMLElement[]): void {
+    if (!box) return;
+    const key = nodes.map((n) => n.dataset.pgDom || n.dataset.pgRow || "").join(",");
+    if (lastOrder.get(box) === key) return;
+    box.replaceChildren(...nodes);
+    lastOrder.set(box, key);
+  }
+
+  function applyView(root: HTMLElement): void {
+    const facts = factsFor(root);
+    if (!snap) return;
+    // The controls show the state (whole-value writes).
+    root.querySelectorAll<HTMLInputElement>('input[name="pg-track"]').forEach((inp) => {
+      inp.checked = inp.value === ui.track;
+    });
+    root.querySelectorAll<HTMLInputElement>('input[name="pg-view"]').forEach((inp) => {
+      inp.checked = inp.value === ui.view;
+    });
+    const sort = root.querySelector<HTMLSelectElement>("[data-pg-sort]");
+    if (sort) sort.value = ui.sort;
+
+    const grid = facts.domains.filter((d) => !d.featured);
+    const rows = grid.map((d) => snap!.rows.get(d.slug)!).filter(Boolean);
+    const shown = viewDomains(rows, { track: ui.track, query: ui.query, sort: ui.sort });
+    const shownSet = new Set(shown.map((r) => r.slug));
+    const ordered = [...shown, ...rows.filter((r) => !shownSet.has(r.slug))].map((r) => r.slug);
+
+    reorder(
+      root.querySelector<HTMLElement>("[data-pg-grid]"),
+      ordered.map((s) => facts.bySlug.get(s)!.el),
+    );
+    reorder(
+      root.querySelector<HTMLElement>("[data-pg-tbody]"),
+      ordered.map((s) => facts.rowEls.get(s)).filter((tr): tr is HTMLElement => !!tr),
+    );
+    for (const d of grid) {
+      d.el.hidden = !shownSet.has(d.slug);
+      const tr = facts.rowEls.get(d.slug);
+      if (tr) tr.hidden = !shownSet.has(d.slug);
+    }
+    const gridEl = root.querySelector<HTMLElement>("[data-pg-grid]");
+    if (gridEl) gridEl.hidden = ui.view !== "grid" || shown.length === 0;
+    const listEl = root.querySelector<HTMLElement>("[data-pg-listwrap]");
+    if (listEl) listEl.hidden = ui.view !== "list" || shown.length === 0;
+    const none = root.querySelector<HTMLElement>("[data-pg-none]");
+    if (none) none.hidden = shown.length > 0;
+
+    const count =
+      shown.length === rows.length
+        ? `Showing all ${plural(rows.length, "domain")}`
+        : `Showing ${shown.length} of ${plural(rows.length, "domain")}`;
+    if (count !== lastCount) {
+      lastCount = count;
+      setText(root, "[data-pg-count]", count);
+    }
+  }
+
+  /** The System Design matrix toggle, from `matrixOpen` (a button with aria-expanded). */
+  function paintMatrix(root: HTMLElement): void {
+    const matrix = root.querySelector<HTMLElement>("#pg-matrix");
+    if (matrix) matrix.hidden = !matrixOpen;
+    const expand = root.querySelector<HTMLElement>("[data-pg-expand]");
+    if (!expand) return;
+    expand.setAttribute("aria-expanded", String(matrixOpen));
+    setText(expand, "[data-pg-expand-label]", matrixOpen ? "Collapse matrix" : "Expand matrix");
+  }
+
+  function savePrefs(): void {
+    writeViewPrefs({ sort: ui.sort, view: ui.view, track: ui.track });
+  }
+
+  function bindView(root: HTMLElement): void {
+    root.querySelectorAll<HTMLInputElement>('input[name="pg-track"], input[name="pg-view"]').forEach((inp) => {
+      if (inp.dataset.bound) return;
+      inp.dataset.bound = "1";
+      inp.addEventListener("change", () => {
+        if (!inp.checked) return;
+        if (inp.name === "pg-track") ui.track = inp.value;
+        else ui.view = inp.value === "list" ? "list" : "grid";
+        savePrefs();
+        applyView(root);
+      });
+    });
+    const sort = root.querySelector<HTMLSelectElement>("[data-pg-sort]");
+    if (sort && !sort.dataset.bound) {
+      sort.dataset.bound = "1";
+      sort.addEventListener("change", () => {
+        ui.sort = SORTS.has(sort.value) ? (sort.value as SortKey) : "order";
+        savePrefs();
+        applyView(root);
+      });
+    }
+    const q = root.querySelector<HTMLInputElement>("[data-pg-q]");
+    if (q && !q.dataset.bound) {
+      q.dataset.bound = "1";
+      q.addEventListener("input", () => {
+        ui.query = q.value;
+        applyView(root);
+      });
+    }
+    const clear = root.querySelector<HTMLElement>("[data-pg-clear]");
+    if (clear && !clear.dataset.bound) {
+      clear.dataset.bound = "1";
+      clear.addEventListener("click", () => {
+        ui.track = ALL_TRACKS;
+        ui.query = "";
+        if (q) q.value = "";
+        savePrefs();
+        applyView(root);
+        q?.focus();
+      });
+    }
+    const expand = root.querySelector<HTMLElement>("[data-pg-expand]");
+    if (expand && !expand.dataset.bound) {
+      expand.dataset.bound = "1";
+      expand.addEventListener("click", () => {
+        matrixOpen = !matrixOpen;
+        paintMatrix(root);
+      });
+    }
+    // One delegated listener for every Inspect control (cards, rows, the pills).
+    if (!root.dataset.bound) {
+      root.dataset.bound = "1";
+      root.addEventListener("click", (e) => {
+        const btn = (e.target as Element | null)?.closest<HTMLElement>("[data-pg-inspect]");
+        if (btn && root.contains(btn)) openDrawer(root, btn.dataset.pgInspect || "", btn.dataset.group || null, btn);
+      });
+    }
+  }
+
+  // ---- the inspect drawer --------------------------------------------------------------------
+
+  function drawerEl(root: HTMLElement): HTMLDialogElement | null {
+    return root.querySelector<HTMLDialogElement>("#pg-drawer");
+  }
+
+  function openDrawer(root: HTMLElement, slug: string, group: string | null, opener: HTMLElement): void {
+    const dlg = drawerEl(root);
+    if (!dlg || !factsFor(root).bySlug.has(slug)) return;
+    drawer = { domain: slug, group, filter: "all", opener };
+    renderDrawer(root);
+    if (!dlg.open) dlg.showModal();
+    const body = dlg.querySelector<HTMLElement>("[data-pg-dr-body]");
+    if (body) body.scrollTop = 0;
+    dlg.querySelector<HTMLElement>("[data-pg-dr-close]")?.focus();
+  }
+
+  function renderDrawer(root: HTMLElement): void {
+    const st = drawer;
+    const s = snap;
+    const dlg = drawerEl(root);
+    if (!st || !s || !dlg) return;
+    const d = factsFor(root).bySlug.get(st.domain);
+    if (!d) return;
+    const scoped = st.group ? d.topics.filter((t) => t.group === st.group) : d.topics;
+    const items = scoped.map((t) => {
+      const m = s.mastery[t.key];
+      const level = levelOf(m);
+      return { t, level, pct: level === "none" ? 0 : m!.pct, seen: level === "none" ? 0 : m!.seen, act: s.activity.get(t.key) };
+    });
+    const counts = countByLevel(items);
+    let seen = 0;
+    let correct = 0;
+    let last = 0;
+    for (const it of items) {
+      if (!it.act) continue;
+      seen += it.act.seen;
+      correct += it.act.correct;
+      if (it.act.last > last) last = it.act.last;
+    }
+    const groupLabel = st.group ? scoped[0]?.groupLabel || st.group : "";
+
+    setText(dlg, "[data-pg-dr-track]", d.trackLabel || "Domain");
+    setText(dlg, "[data-pg-dr-scope]", st.group ? `${d.title} · ${plural(scoped.length, "topic")}` : plural(scoped.length, "topic"));
+    setText(dlg, "[data-pg-dr-title]", st.group ? groupLabel : d.title);
+    setText(dlg, "[data-pg-dr-meta]", last > 0 ? `Last active ${relativeTime(last, s.now)}` : seen ? "" : "No record in this browser");
+    setText(dlg, "[data-pg-dr-pct]", `${percentOf(counts.mastered, counts.all) ?? 0}%`);
+    setText(dlg, "[data-pg-dr-count]", `${counts.mastered}/${counts.all} mastered`);
+    paintBar(dlg.querySelector<HTMLElement>("[data-pg-dr-bar]"), {
+      mastered: counts.mastered,
+      familiar: counts.familiar,
+      attempted: counts.attempted,
+      total: counts.all,
+    });
+    const accPct = percentOf(correct, seen);
+    setText(
+      dlg,
+      "[data-pg-dr-break]",
+      `${counts.familiar} familiar · ${counts.attempted} attempted · ${counts.none} no record` +
+        (accPct === null ? "" : ` · ${accPct}% accuracy on ${seen.toLocaleString()} answered`),
+    );
+    for (const f of LEVEL_FILTERS) setText(dlg, `[data-pg-dr-n="${f}"]`, String(counts[f]));
+    dlg.querySelectorAll<HTMLInputElement>('input[name="pg-dr-filter"]').forEach((inp) => {
+      inp.checked = inp.value === st.filter;
+    });
+
+    const shown = filterByLevel(items, st.filter);
+    dlg.querySelector<HTMLElement>("[data-pg-dr-tiles]")?.replaceChildren(
+      ...shown.map(({ t, level, pct, seen: n }) => {
+        const li = el("li", "pg-cell");
+        const a = el("a", "pg-cell__a");
+        a.href = `/topic/${t.domain}/${t.slug}`;
+        a.dataset.level = level;
+        a.title = `${t.n}. ${t.title} — ${level === "none" ? LEVEL_LABEL.none : `${LEVEL_LABEL[level]} · ${pct}% of ${n} seen`}`;
+        const number = el("span", "pg-cell__n", t.n);
+        number.setAttribute("aria-hidden", "true");
+        a.append(number, glyph(`pg-g-${level}`), el("span", "sr-only", cellLabel(t.title, level, pct)));
+        li.append(a);
+        return li;
+      }),
+    );
+    const empty = dlg.querySelector<HTMLElement>("[data-pg-dr-empty]");
+    if (empty) empty.hidden = shown.length > 0;
+
+    dlg.querySelector<HTMLElement>("[data-pg-dr-syl]")?.replaceChildren(
+      ...shown.map(({ t, level, pct, seen: n }) => {
+        const li = el("li", "pg-syl__i");
+        const number = el("span", "pg-syl__n", t.n);
+        number.setAttribute("aria-hidden", "true");
+        const main = el("span", "pg-syl__main");
+        const meta = el("span", "pg-syl__meta");
+        const stat = el("span", "pg-syl__stat");
+        stat.dataset.level = level;
+        stat.append(glyph(`pg-g-${level}`), document.createTextNode(level === "none" ? LEVEL_LABEL.none : `${LEVEL_LABEL[level]} · ${pct}% of ${n} seen`));
+        meta.append(stat);
+        if (!st.group && t.groupLabel) meta.append(el("span", undefined, t.groupLabel));
+        meta.append(el("span", undefined, plural(t.q, "question")));
+        main.append(el("span", "pg-syl__t", t.title), meta);
+        const acts = el("span", "pg-syl__acts");
+        const study = el("a", "pg-mini", "Study");
+        study.href = `/study/${t.domain}/${t.slug}`;
+        study.append(el("span", "sr-only", ` ${t.title}`));
+        const practise = el("a", "pg-mini", "Practice");
+        practise.href = `/practice/${t.domain}/${t.slug}`;
+        practise.append(el("span", "sr-only", ` ${t.title}`));
+        acts.append(study, practise);
+        li.append(number, main, acts);
+        return li;
+      }),
+    );
+
+    const domLink = dlg.querySelector<HTMLAnchorElement>("[data-pg-dr-domain]");
+    if (domLink) domLink.href = `/domain/${d.slug}`;
+    const prac = dlg.querySelector<HTMLAnchorElement>("[data-pg-dr-practice]");
+    if (prac) prac.href = st.group ? `/practice/${d.slug}?group=${encodeURIComponent(st.group)}` : `/practice/${d.slug}`;
+    setText(dlg, "[data-pg-dr-practice-l]", st.group ? "Practise this group" : "Practise this domain");
+  }
+
+  function bindDrawer(root: HTMLElement): void {
+    const dlg = drawerEl(root);
+    if (!dlg || dlg.dataset.bound) return;
+    dlg.dataset.bound = "1";
+    dlg.addEventListener("click", (e) => {
+      // The panel fills the dialog's box, so a click whose target is the dialog
+      // itself landed on the ::backdrop.
+      if (e.target === dlg) dlg.close();
+      else if ((e.target as Element | null)?.closest("[data-pg-dr-close]")) dlg.close();
+    });
+    dlg.addEventListener("close", () => {
+      const opener = drawer?.opener;
+      drawer = null;
+      if (opener?.isConnected) opener.focus();
+    });
+    dlg.querySelectorAll<HTMLInputElement>('input[name="pg-dr-filter"]').forEach((inp) => {
+      inp.addEventListener("change", () => {
+        if (!inp.checked || !drawer) return;
+        drawer.filter = (LEVEL_FILTERS as readonly string[]).includes(inp.value) ? (inp.value as LevelFilter) : "all";
+        renderDrawer(root);
+      });
+    });
+  }
+
+  // ---- backup and restore (@lib/backup) --------------------------------------------------------
+
+  function ioStatus(root: HTMLElement, text: string): void {
+    setText(root, "[data-pg-io-status]", text);
+  }
+  function ioError(root: HTMLElement, text: string): void {
+    setText(root, "[data-pg-io-error]", text);
+  }
+  function hideConfirm(root: HTMLElement): void {
+    pending = null;
+    const c = root.querySelector<HTMLElement>("#pg-confirm");
+    if (c) c.hidden = true;
+  }
+
+  function exportBackup(root: HTMLElement): void {
+    ioError(root, "");
+    try {
+      const now = new Date();
+      const backup = collectBackup(window.localStorage, now);
+      const keys = Object.keys(backup.data).length;
+      if (keys === 0) {
+        ioStatus(root, "Nothing to export yet: this browser holds no saved progress.");
+        return;
+      }
+      const name = backupFilename(now);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.hidden = true;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      ioStatus(root, `Exported ${plural(keys, "saved key")} to ${name}.`);
+    } catch {
+      ioError(root, "Could not export: this browser's storage is unavailable.");
+    }
+  }
+
+  async function readImport(root: HTMLElement, input: HTMLInputElement): Promise<void> {
+    const file = input.files?.[0];
+    if (!file) return;
+    ioError(root, "");
+    ioStatus(root, "");
+    hideConfirm(root);
+    let text = "";
+    try {
+      if (file.size > MAX_IMPORT_BYTES) throw new RangeError("too large");
+      text = await file.text();
+    } catch (e) {
+      ioError(root, e instanceof RangeError ? `${file.name}: the file is too large to be a progress backup.` : `${file.name} could not be read.`);
+      input.value = "";
+      return;
+    }
+    input.value = "";
+    const res = parseBackup(text);
+    if (!res.ok) {
+      ioError(root, `${file.name}: ${res.error}`);
+      return;
+    }
+    pending = res.backup;
+    const when = new Date(res.backup.exportedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    setText(root, "[data-pg-confirm-sum]", `${file.name} holds ${plural(res.keys, "saved key")}, exported ${when}.`);
+    const c = root.querySelector<HTMLElement>("#pg-confirm");
+    if (c) {
+      c.hidden = false;
+      c.focus();
+    }
+  }
+
+  function restore(root: HTMLElement, mode: "replace" | "merge" | "cancel"): void {
+    const backup = pending;
+    hideConfirm(root);
+    if (mode === "cancel" || !backup) {
+      ioStatus(root, "Import cancelled. Nothing was changed.");
+    } else {
+      try {
+        const r = applyBackup(backup, window.localStorage, mode);
+        ioStatus(
+          root,
+          mode === "replace"
+            ? `Restored ${plural(r.written, "saved key")} from the backup` +
+                (r.removed ? `, and removed ${plural(r.removed, "key")} it did not have.` : ".")
+            : `Merged ${plural(r.written, "saved key")} from the backup into this browser.`,
+        );
+      } catch (e) {
+        ioError(root, e instanceof Error ? e.message : "Could not restore the backup.");
+      }
+      const facts = factsFor(root);
+      const p = readViewPrefs(facts.tracks);
+      ui.track = p.track;
+      ui.sort = p.sort;
+      ui.view = p.view;
+      hydrateProgress();
+    }
+    root.querySelector<HTMLElement>("#pg-import")?.focus();
+  }
+
+  function bindBackup(root: HTMLElement): void {
+    const exp = root.querySelector<HTMLElement>("#pg-export");
+    if (exp && !exp.dataset.bound) {
+      exp.dataset.bound = "1";
+      exp.addEventListener("click", () => exportBackup(root));
+    }
+    const file = root.querySelector<HTMLInputElement>("#pg-import-file");
+    const imp = root.querySelector<HTMLElement>("#pg-import");
+    if (imp && file && !imp.dataset.bound) {
+      imp.dataset.bound = "1";
+      imp.addEventListener("click", () => {
+        ioError(root, "");
+        file.value = "";
+        file.click();
+      });
+      file.addEventListener("change", () => void readImport(root, file));
+    }
+    root.querySelectorAll<HTMLElement>("[data-pg-apply]").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", () => {
+        const m = btn.dataset.pgApply;
+        restore(root, m === "replace" || m === "merge" ? m : "cancel");
+      });
+    });
+  }
+
   /** The two resets, each behind the confirmation it had. Bound once per button. */
   function bindReset() {
     const wire = (id: string, confirmMsg: string, done: string, run: () => void) => {
@@ -1591,6 +4083,25 @@ const AIDS = [
   }
 
   function onPageLoad() {
+    drawer = null;
+    pending = null;
+    matrixOpen = false;
+    lastCount = "";
+    const root = pageRoot();
+    if (root) {
+      const dlg = drawerEl(root);
+      if (dlg?.open) dlg.close();
+      drawer = null;
+      paintMatrix(root);
+      const p = readViewPrefs(factsFor(root).tracks);
+      ui.track = p.track;
+      ui.sort = p.sort;
+      ui.view = p.view;
+      ui.query = root.querySelector<HTMLInputElement>("[data-pg-q]")?.value ?? "";
+      bindView(root);
+      bindDrawer(root);
+      bindBackup(root);
+    }
     hydrateProgress();
     bindReset();
   }

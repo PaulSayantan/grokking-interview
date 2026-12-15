@@ -47,6 +47,19 @@
  *  - `/` (§15.13) has no sticky track head any more. What is asserted for it is
  *    what still exists: no literal header-height copy, and ANY sticky rule it gains
  *    must read `var(--hdr-h…)`.
+ *
+ * RE-BASELINED for catalog v2 (CONTRACT.md §15.14): `/catalog`'s sticky element
+ * is now the command bar, `.catalog-page .cg-bar` (search, status, view, track
+ * pills), and its track heads are no longer sticky: two stacked sticky elements
+ * would need a second offset copied from the bar's height. The two catalog
+ * checks below follow it, old -> new: "the sticky track head reads var(--hdr-h)"
+ * -> "the sticky command bar reads var(--hdr-h)"; "the track head is sticky at
+ * every width" -> "the command bar is sticky at every width". The track sections'
+ * `scroll-margin-top` is `calc(var(--hdr-h, 3.5rem) + var(--cg-bar-h))`, which
+ * the literal-copy check below still covers. Measured in Chromium on the dev
+ * server at 320, 390, 1024 and 1440px, both themes: the stuck bar's top is
+ * exactly 56px, the header's bottom edge.
+ *
  * The literal-copy regex now matches the `top` property itself (and the
  * `scroll-margin-top` / `scroll-padding-top` offsets), not `padding-top`: the new
  * landing hero has an unrelated `padding-top: 3.5rem`, which `\btop:` matched.
@@ -105,17 +118,19 @@ describe("the header's height is declared once, in BaseLayout", () => {
 });
 
 describe("the pages that stick below it consume the property, not the number", () => {
-  it("catalog: the sticky track head reads var(--hdr-h)", () => {
-    const head = rules(pages.catalog).find((r) => r.selector === ".catalog-page .cg-trackhead");
-    expect(head, "no `.catalog-page .cg-trackhead` rule").toBeDefined();
-    expect(head!.body).toMatch(/position:\s*sticky;/);
-    expect(head!.body).toMatch(/top:\s*var\(--hdr-h, 3\.5rem\);/);
+  it("catalog: the sticky command bar reads var(--hdr-h)", () => {
+    const bar = rules(pages.catalog).find((r) => r.selector === ".catalog-page .cg-bar");
+    expect(bar, "no `.catalog-page .cg-bar` rule").toBeDefined();
+    expect(bar!.body).toMatch(/position:\s*sticky;/);
+    expect(bar!.body).toMatch(/top:\s*var\(--hdr-h, 3\.5rem\);/);
   });
 
-  it("catalog: the track head is sticky at every width, not inside a media query", () => {
-    // Phones only, it used to be. The base rule (outside any @media) carries it now.
+  it("catalog: the command bar is sticky at every width, and it is the page's only sticky rule", () => {
+    // The base rule (outside any @media) carries it, so no width loses it.
     const base = pages.catalog.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
-    expect(base).toMatch(/\.catalog-page \.cg-trackhead \{[^}]*position:\s*sticky/);
+    expect(base).toMatch(/\.catalog-page \.cg-bar \{[^}]*position:\s*sticky/);
+    const sticky = rules(pages.catalog).filter((r) => /position:\s*sticky/.test(r.body));
+    expect(sticky.map((r) => r.selector)).toEqual([".catalog-page .cg-bar"]);
   });
 
   for (const [name, css] of Object.entries(pages)) {
