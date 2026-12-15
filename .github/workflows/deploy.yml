@@ -1,9 +1,20 @@
 name: Deploy
 
-# Publish the static site to Vercel on every push to main — but ONLY after the
-# content and web gates pass. This repo's premise is that quality is enforced by
-# gates rather than intentions, so a push that breaks the 28,064-ref anchor
-# integrity, the frozen reading contract, or the unit tests must not ship.
+# Publish the static site to Vercel, but only when a push ASKS for it, and only
+# after the content and web gates pass.
+#
+# OPT-IN: a push to main deploys only if at least one pushed commit carries the
+# git trailer `Deploy: production`, e.g.
+#     git commit --trailer "Deploy: production" -m "feat(web): ..."
+# Every other push runs CI (ci.yml) and stops at the `decide` job here. "Run
+# workflow" (workflow_dispatch) always deploys. The rule is ONE script,
+# web/scripts/deploy-decision.sh, which the repo's git hooks also run
+# (`npm run hooks:install` in web/): pre-push prints whether a push will deploy,
+# and commit-msg rejects a Deploy line git would not read as the trailer.
+#
+# This repo's premise is that quality is enforced by gates rather than intentions,
+# so a deploy that breaks the 28,064-ref anchor integrity, the frozen reading
+# contract, or the unit tests must not ship.
 # (Netlify was the host until 2026-12-16, when its deploy token began returning 403.)
 #
 # Why a workflow instead of Vercel's Git integration: Git builds start on push
@@ -30,22 +41,60 @@ name: Deploy
 #                      (default https://grokking-interview.vercel.app)
 
 on:
+  # Every push to main runs `decide`; only a `Deploy: production` push goes further.
   push:
     branches: ["main"]
-  # Manual re-deploy without a code change (e.g. after rotating a secret).
+  # Manual deploy without a code change (e.g. after rotating a secret). Always deploys.
   workflow_dispatch:
 
-# Never let two deploys race to production. A newer push supersedes a queued one,
-# but an in-flight deploy is allowed to finish rather than leaving the site
-# half-published.
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
+# No workflow-level concurrency on purpose: GitHub cancels a PENDING run when a
+# newer one joins its group, so a CI-only push could cancel a queued deploy.
+# The lock lives on the deploy job, which only deploy runs reach.
 
 jobs:
+  # ---------------------------------------------------------------- decide
+  decide:
+    name: Decide — does this push deploy?
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.rule.outputs.deploy }}
+    steps:
+      # Full history (the pushed range is github.event.before..github.sha); the
+      # working tree is just the rule script.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: web/scripts/deploy-decision.sh
+          sparse-checkout-cone-mode: false
+      - name: Apply the opt-in deploy rule
+        id: rule
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            printf 'deploy=true\nreason=manual run (workflow_dispatch)\n' > decision.txt
+          else
+            sh web/scripts/deploy-decision.sh range "$BEFORE" "$AFTER" > decision.txt
+          fi
+          cat decision.txt
+          cat decision.txt >> "$GITHUB_OUTPUT"
+          reason=$(sed -n 's/^reason=//p' decision.txt)
+          if grep -qx 'deploy=true' decision.txt; then
+            echo "### Deploying production — ${reason}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### No deploy — ${reason}"
+              echo 'Production deploys are opt-in. Push a commit with the trailer `Deploy: production`, or use "Run workflow".'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # ---------------------------------------------------------------- gate 1
   gate-content:
     name: Gate — content integrity
+    needs: decide
+    if: needs.decide.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +113,8 @@ jobs:
   # ---------------------------------------------------------------- gate 2
   gate-web:
     name: Gate — type-check, tests, guards
+    needs: decide
+    if: needs.decide.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -86,8 +137,15 @@ jobs:
   # ---------------------------------------------------------------- deploy
   deploy:
     name: Build + deploy to Vercel
-    needs: [gate-content, gate-web]
+    # Skipped (not failed) when `decide` says no: the gates are skipped, so this is too.
+    needs: [decide, gate-content, gate-web]
     runs-on: ubuntu-latest
+    # Never let two deploys race to production. A newer deploy supersedes a queued
+    # one (it ships a superset of its commits), but an in-flight deploy finishes
+    # rather than leaving the site half-published.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     environment:
       name: production
       url: ${{ steps.smoke.outputs.url }}

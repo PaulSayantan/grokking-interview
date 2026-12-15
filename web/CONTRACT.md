@@ -76,6 +76,7 @@ web/
     build-font-packs.mjs   self-hosts the reader font packs into public/fonts/ (§16.7)
     gen-csp-headers.mjs    post-build: hashes inline scripts into the CSP in dist/vercel.json
     vercel-output.mjs      deploy: packages dist/ as Vercel's Build Output API (§9 Deploy)
+    deploy-decision.sh     deploy: the opt-in `Deploy: production` trailer rule (CI + git hooks, §9)
   plugins/                 markdown pipeline plugins, registered in astro.config.mjs (§1)
     rehype-mermaid.mjs  rehype-callouts.mjs  rehype-lede.mjs  rehype-prompts.mjs
     rehype-section-checks.mjs   the quick-check placeholders (§15.6)
@@ -939,7 +940,15 @@ because long bare URLs pushed `/study` 270–339px past a 320–390px viewport.
 - `npm run build` — sync, fonts, then `astro build` -> static `dist/`. **Verified green.**
   (`npm run check` runs sync and fonts before `astro check` too.)
 - `npm run preview` — serve `dist/`.
-- **Deploy (Vercel, since 2026-12-16; Netlify retired):** `.github/workflows/deploy.yml` runs the
+- **Deploy (Vercel, since 2026-12-16; Netlify retired):** deploys are **opt-in**. A push to `main`
+  deploys only when a pushed commit carries the git trailer `Deploy: production`
+  (`git commit --trailer "Deploy: production"`); every other push runs CI only, and "Run workflow"
+  (workflow_dispatch) always deploys. The rule is one script, `scripts/deploy-decision.sh`, run by
+  deploy.yml's `decide` job and by the repo hooks in `/.githooks` (`npm run hooks:install`:
+  pre-push prints whether the push will deploy; commit-msg rejects a Deploy line git would not
+  parse as the trailer). The installer writes `.git/hooks` wrappers and never sets
+  `core.hooksPath`, which on Amazon machines points at Code Defender, which runs first and then
+  chains to `.git/hooks`. On a deploy push, `.github/workflows/deploy.yml` runs the
   content + web gates, then `npm run build` → `node scripts/vercel-output.mjs` (packages `dist/`
   as the Build Output API in `web/.vercel/output`: static files + `config.json` routes carrying
   every header from `dist/vercel.json`, incl. the generated CSP; a trailing-slash 308; stamps

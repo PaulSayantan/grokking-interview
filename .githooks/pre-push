@@ -1,0 +1,33 @@
+#!/bin/sh
+# pre-push: says, before anything leaves your machine, whether this push will
+# deploy production. Informational only; it never blocks a push.
+#
+# The rule lives in web/scripts/deploy-decision.sh, which the Deploy workflow's
+# `decide` job also runs, so this preview and CI agree. Install the hooks with
+# `npm run hooks:install` (in web/) or `sh .githooks/install.sh`.
+#
+# git passes: $1 = remote name, $2 = remote url; stdin lines are
+#   <local ref> <local sha> <remote ref> <remote sha>
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+rule="$here/../web/scripts/deploy-decision.sh"
+[ -f "$rule" ] || exit 0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$remote_ref" = "refs/heads/main" ] || continue
+  # An all-zero local sha means the push deletes the branch; nothing deploys.
+  [ -n "$(printf '%s' "$local_sha" | tr -d 0)" ] || continue
+
+  if ! out=$(sh "$rule" range "$remote_sha" "$local_sha" 2>&1); then
+    printf 'pre-push: could not evaluate the deploy rule: %s\n' "$out" >&2
+    continue
+  fi
+  reason=$(printf '%s\n' "$out" | sed -n 's/^reason=//p')
+  if printf '%s\n' "$out" | grep -qx 'deploy=true'; then
+    printf '\n  ==> DEPLOYS production after the gates pass.\n      %s\n\n' "$reason" >&2
+  else
+    printf '\n  ==> CI only, no deploy. %s\n' "$reason" >&2
+    printf '      To deploy, push a commit with the trailer, e.g.\n' >&2
+    printf '        git commit --allow-empty -m "chore: deploy" --trailer "Deploy: production"\n\n' >&2
+  fi
+done
+exit 0
