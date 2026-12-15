@@ -407,6 +407,11 @@ Import via aliases: `import { pickN } from "@lib/sample"`, `import type { Questi
 - **`reader-pack-ids.ts`** — import-free: `PACK_IDS` (display order, Red Hat first), `PackId`,
   `DEFAULT_PACK` (`"redhat"`), `isPackId` and `packStylesheetHref(id)` (`/fonts/<id>.css`).
   `reader-packs.test.ts` asserts `PACKS.map(p => p.id)` equals `PACK_IDS`.
+- **`motion.ts`** — import-free `prefersReducedMotion()`: true for the OS `prefers-reduced-motion:
+  reduce` OR the reader's "Reduce motion & 3D" (`html[data-motion="reduced"]`). Every JS motion
+  check (study-shell's smooth `scrollTo`, the palette's heading jump, PracticeSession's
+  `scrollIntoView`, the landing demo's flip stagger) asks it; `motion.test.ts` asserts none calls
+  `matchMedia` itself.
 - **`boe.ts`** — wired by `Calculator.tsx` (Task 1.6, §15.7). The back-of-envelope calculator's
   math: `estimate(i: BoeInput): BoeOutput`. Inputs are DAU in millions, requests per user per
   day, the peak multiplier, payload KB, write % and per-server QPS. Outputs are daily requests,

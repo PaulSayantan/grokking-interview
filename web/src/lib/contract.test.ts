@@ -46,11 +46,15 @@ const config = read("../../astro.config.mjs");
 const pkg = JSON.parse(read("../../package.json"));
 const baseLayout = read("../layouts/BaseLayout.astro");
 
-/** The shell sources that may bind document-level keys (plan Tasks 0.2 and 1.6). */
+/**
+ * The shell sources that may bind document-level keys (plan Tasks 0.2 and 1.6,
+ * and the reader panel's Escape, plan 2026-12-15 Task B1).
+ */
 const shellKeySources: Record<string, string> = {
   "BaseLayout.astro": baseLayout,
   "palette-loader.ts": read("../scripts/palette-loader.ts"),
   "tools.ts": read("../scripts/tools.ts"),
+  "reader-panel.ts": read("../scripts/reader-panel.ts"),
 };
 
 /** Source with block and line comments removed, so prose that quotes code cannot match. */

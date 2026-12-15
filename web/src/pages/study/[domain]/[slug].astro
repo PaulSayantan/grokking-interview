@@ -635,7 +635,9 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
       ONLY on pages that actually contain a diagram (keeps the ~500KB library off
       every other page), initialize with startOnLoad:false, and pick the theme
       from the site's [data-scheme] so diagrams match the light/dark scheme. A
-      MutationObserver re-renders when the theme flips. Re-runs on
+      MutationObserver re-renders when the scheme flips or the reader's font
+      pack changes (data-font: label boxes are measured in the pack's mono face,
+      so the new pack's sheet and face must be loaded first). Re-runs on
       astro:page-load for ClientRouter navigations. Degrades gracefully: if the
       import fails or JS is off, the raw definition stays visible as <pre> text. */}
   <script>
@@ -646,6 +648,10 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
       // between same-scheme themes (dark <-> midnight, light <-> sepia), which
       // must not re-render anything.
       let renderedTheme: string | null = null;
+      // The reader font pack the diagrams were measured in (html[data-font]).
+      let renderedFont: string | null = null;
+      // A request that arrived mid-render (a theme or pack change): run again after.
+      let again = false;
 
       function theme() {
         return document.documentElement.getAttribute("data-scheme") === "light"
@@ -663,11 +669,35 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
         return v || "ui-monospace, SFMono-Regular, Menlo, monospace";
       }
 
+      function font() {
+        return document.documentElement.getAttribute("data-font") || "";
+      }
+
+      // The active pack's stylesheet (`link[data-pack]`, linked live by the
+      // reader on a switch) must have loaded before --font-mono names its face.
+      function packSheetReady(): Promise<void> {
+        const id = font();
+        const link = id
+          ? document.querySelector<HTMLLinkElement>('link[data-pack="' + CSS.escape(id) + '"]')
+          : null;
+        if (!link || link.sheet) return Promise.resolve();
+        return new Promise(function (resolve) {
+          const done = () => resolve();
+          link.addEventListener("load", done, { once: true });
+          link.addEventListener("error", done, { once: true });
+          window.setTimeout(done, 4000);
+        });
+      }
+
       async function renderMermaid() {
         const nodes = Array.prototype.slice.call(
           document.querySelectorAll("pre.mermaid[data-mermaid]"),
         );
-        if (!nodes.length || rendering) return;
+        if (!nodes.length) return;
+        if (rendering) {
+          again = true;
+          return;
+        }
         rendering = true;
         try {
           if (!mermaidMod) {
@@ -677,12 +707,19 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
           // the webfont must be loaded BEFORE rendering or boxes are sized to
           // the fallback font's metrics and labels clip once the pack's face
           // swaps in.
+          await packSheetReady();
           if (document.fonts && document.fonts.ready) {
+            try {
+              // A face no text uses yet is not loading, so `ready` alone could
+              // resolve before it: ask for the mono face at the diagram size.
+              await document.fonts.load("14px " + monoStack());
+            } catch (e) {}
             try {
               await document.fonts.ready;
             } catch (e) {}
           }
           renderedTheme = theme();
+          renderedFont = font();
           mermaidMod.initialize({
             startOnLoad: false,
             theme: renderedTheme,
@@ -730,28 +767,44 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
         } finally {
           rendering = false;
         }
+        // Only if the scheme or pack moved on since this render read them.
+        if (again) {
+          again = false;
+          if (theme() !== renderedTheme || font() !== renderedFont) {
+            resetRendered();
+            renderMermaid();
+          }
+        }
       }
 
-      // Re-render on a theme change (data-theme / data-scheme mutate on <html>).
+      // Put every rendered diagram back to its source, ready to render again.
+      function resetRendered() {
+        document.querySelectorAll("pre.mermaid[data-mermaid-done]").forEach(function (pre) {
+          const def = pre.getAttribute("data-mermaid-src");
+          if (def) {
+            pre.textContent = def;
+            pre.removeAttribute("data-mermaid-done");
+          }
+        });
+      }
+
+      // Re-render on a scheme change (data-theme / data-scheme mutate on <html>)
+      // or a font pack change (data-font).
       let themeObserver: MutationObserver | null = null;
       function watchTheme() {
         if (themeObserver) return;
         themeObserver = new MutationObserver(function () {
-          if (theme() === renderedTheme) return;
-          document.querySelectorAll("pre.mermaid[data-mermaid-done]").forEach(
-            function (pre) {
-              const def = pre.getAttribute("data-mermaid-src");
-              if (def) {
-                pre.textContent = def;
-                pre.removeAttribute("data-mermaid-done");
-              }
-            },
-          );
+          if (theme() === renderedTheme && font() === renderedFont) return;
+          if (rendering) {
+            again = true;
+            return;
+          }
+          resetRendered();
           renderMermaid();
         });
         themeObserver.observe(document.documentElement, {
           attributes: true,
-          attributeFilter: ["data-theme", "data-scheme"],
+          attributeFilter: ["data-theme", "data-scheme", "data-font"],
         });
       }
 
@@ -1155,6 +1208,22 @@ const PD_FLAG_SCRIPT = `(function(){document.documentElement.setAttribute("data-
   html[data-zen="on"] .study-page .sp-grid,
   .study-page .sp-grid.sp-grid--solo {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* While the Aa Reader panel is docked (BaseLayout reserves its width plus a
+     gutter, ~432px, at >=1100px), the side columns step aside so the reading
+     column keeps its full measure beside the panel: the outline always
+     (OutlineRail.astro hides it), and the route below 1536px (RoutePanel.astro),
+     where 56 + 288 + 432px would leave the article under a 77-character measure
+     (at 1440: 616px, ~72 characters, and the panel would say "Limited"). */
+  @media (min-width: 1100px) {
+    html[data-reader-open]:not([data-zen="on"]) .study-page .sp-grid:not(.sp-grid--solo) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (min-width: 1536px) {
+    html[data-reader-open]:not([data-zen="on"]) .study-page .sp-grid:not(.sp-grid--solo) {
+      grid-template-columns: var(--route-w) minmax(0, 1fr);
+    }
   }
 
   /* ---- the article column -------------------------------------------- */

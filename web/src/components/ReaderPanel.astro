@@ -1,0 +1,939 @@
+---
+/**
+ * ReaderPanel — the Aa Reader panel (spec 2026-12-15 §7, plan Phase 2 Task B1).
+ * Static markup, no hydration: BaseLayout mounts it once per page and
+ * `src/scripts/reader-panel.ts` drives it (open/close, reflecting the stored
+ * `ip:reader:v1`, writing every change through `writeReader`).
+ *
+ * Approved reference: docs/superpowers/specs/assets/2026-12-15-reader-settings.html.
+ * Sections, in order: Font style (12 tiles, rendered here from the pack table,
+ * each "Aa" in the pack's heading face and its name in its body face, plus a
+ * one-line description of the selected pack), Text size, Line spacing, Reading
+ * width (a 45-130 range, four presets, a live "N chars · W px" readout and a
+ * comfort / limited note), Theme (five mini previews), Accent colour (six
+ * swatches) and Style (corners, compact, code ligatures with a live sample,
+ * reduce motion). Footer: "Saved on this device" + Reset to defaults.
+ *
+ * Every control is a native radio, checkbox, range or button inside a labelled
+ * fieldset, so arrow keys, labels and focus come from the platform; the inputs
+ * are visually hidden and their tiles show the focus ring. Text colours are AA
+ * tokens (--color-text / -muted / --color-primary on the panel's grounds). The
+ * only literal colours are previews of OTHER settings: the theme minis and the
+ * accent swatches (each accent's dark gradient stops, global.css). Tiles use the
+ * --radius-* tokens, so the corner setting previews itself.
+ *
+ * The pack table (`@lib/reader-packs`, ~11 KB) is read HERE, at build time only;
+ * the controller gets what it needs per tile from `data-*` on each font radio.
+ */
+import { DEFAULT_PACK, PACKS, fontStack } from "@lib/reader-packs";
+import { CPL_DEFAULT, CPL_MAX, CPL_MIN, READER_DEFAULTS } from "@lib/reader";
+import { SIZE_LABELS, WIDTH_PRESETS, fillPercent } from "../scripts/reader-panel";
+
+const sizes = [
+  { id: "s", glyph: 13 },
+  { id: "m", glyph: 16 },
+  { id: "l", glyph: 19 },
+  { id: "xl", glyph: 22 },
+] as const;
+
+const leadings = [
+  { id: "tight", label: "Tight", gap: 3 },
+  { id: "normal", label: "Normal", gap: 5 },
+  { id: "loose", label: "Loose", gap: 7 },
+] as const;
+
+/** Mini previews: each theme's canvas and text ink (global.css token blocks). */
+const themes = [
+  { id: "system", label: "System", bg: "", ink: "" },
+  { id: "dark", label: "Dark", bg: "#0B0C0E", ink: "#EDEEF0" },
+  { id: "light", label: "Light", bg: "#F6F7F9", ink: "#0C0E12" },
+  { id: "sepia", label: "Sepia", bg: "#F4ECDC", ink: "#2B2218" },
+  { id: "midnight", label: "Midnight", bg: "#000000", ink: "#FFFFFF" },
+] as const;
+
+/** Swatches: the dark gradient stops of each accent block in global.css. */
+const accents = [
+  { id: "orange", short: "Orange", name: "Command orange", s1: "#FF7A1A", s2: "#FFB020" },
+  { id: "blue", short: "Ocean", name: "Ocean blue", s1: "#2F8CFF", s2: "#38D6FF" },
+  { id: "green", short: "Forest", name: "Forest green", s1: "#1FBF75", s2: "#9BE15D" },
+  { id: "violet", short: "Grape", name: "Grape violet", s1: "#9470FF", s2: "#D16BFF" },
+  { id: "rose", short: "Rose", name: "Rose", s1: "#FF4D7D", s2: "#FF9F6B" },
+  { id: "mono", short: "Graphite", name: "Graphite", s1: "#F2F3F5", s2: "#A9AEB6" },
+] as const;
+
+const corners = [
+  { id: "sharp", label: "Sharp", r: 1 },
+  { id: "soft", label: "Soft", r: 6 },
+  { id: "round", label: "Round", r: 11 },
+] as const;
+
+const d = READER_DEFAULTS;
+const headStyle = (p: (typeof PACKS)[number]) =>
+  [
+    `font-family: ${fontStack("head", p.roles.head)}`,
+    `font-weight: ${p.headW}`,
+    p.headVar && p.headVar !== "normal" ? `font-variation-settings: ${p.headVar}` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+---
+
+<div id="reader-scrim" class="rp-scrim" hidden></div>
+<div
+  id="reader-panel"
+  class="rp"
+  role="dialog"
+  aria-modal="false"
+  aria-labelledby="reader-panel-title"
+  hidden
+>
+  <div class="rp-head">
+    <div>
+      <h2 id="reader-panel-title">Reader settings</h2>
+      <p>Changes apply instantly</p>
+    </div>
+    <button type="button" class="rp-x" data-reader-close aria-label="Close reader settings">
+      <svg class="si" aria-hidden="true"><use href="#si-x" /></svg>
+    </button>
+  </div>
+
+  <form class="rp-body" data-reader-form>
+    <fieldset>
+      <legend><span class="rp-lbl">Font style</span><output data-reader-out="font" aria-live="off"></output></legend>
+      <div class="rp-grid rp-fonts">
+        {PACKS.map((p) => (
+          <label>
+            <input
+              class="sr-only"
+              type="radio"
+              name="font"
+              value={p.id}
+              checked={p.id === d.font}
+              aria-label={`${p.label}, ${p.kind}${p.id === DEFAULT_PACK ? ", default" : ""}`}
+              data-label={p.label}
+              data-name={p.name}
+              data-tagline={p.tagline}
+              data-best={p.best}
+              data-current={p.current ? "1" : undefined}
+              data-px={p.px}
+              data-lh={p.lh}
+              data-cw={p.cw}
+            />
+            <span class="rp-tile rp-font">
+              {p.id === DEFAULT_PACK && <span class="rp-tag" aria-hidden="true">Default</span>}
+              <span class="rp-spec" aria-hidden="true" style={headStyle(p)}>Aa</span>
+              <b style={`font-family: ${fontStack("body", p.roles.body)}`}>{p.label}</b>
+              <small>{p.kind}</small>
+            </span>
+          </label>
+        ))}
+      </div>
+      <p class="rp-note" data-reader-font-note></p>
+    </fieldset>
+
+    <fieldset>
+      <legend><span class="rp-lbl">Text size</span><output data-reader-out="size" aria-live="off"></output></legend>
+      <div class="rp-grid rp-g4">
+        {sizes.map((s) => (
+          <label>
+            <input class="sr-only" type="radio" name="size" value={s.id} checked={s.id === d.size} />
+            <span class="rp-tile rp-center rp-size">
+              <span aria-hidden="true" style={`font-size: ${s.glyph}px`}>A</span>
+              <small>{SIZE_LABELS[s.id]}</small>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend><span class="rp-lbl">Line spacing</span><output data-reader-out="lh" aria-live="off"></output></legend>
+      <div class="rp-grid rp-g3">
+        {leadings.map((l) => (
+          <label>
+            <input class="sr-only" type="radio" name="lh" value={l.id} checked={l.id === d.lh} />
+            <span class="rp-tile rp-center">
+              <span class="rp-lh-ico" aria-hidden="true" style={`--g: ${l.gap}px`}><i></i><i></i><i></i></span>
+              <small>{l.label}</small>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>
+        <span class="rp-lbl">Reading width</span><output data-reader-out="width" for="reader-cpl" aria-live="off"></output>
+      </legend>
+      <div class="rp-range">
+        <span class="rp-end" aria-hidden="true">{CPL_MIN}</span>
+        <input
+          type="range"
+          id="reader-cpl"
+          name="cpl"
+          min={CPL_MIN}
+          max={CPL_MAX}
+          step="1"
+          value={CPL_DEFAULT}
+          aria-label="Reading width, characters per line"
+          aria-valuetext={`${CPL_DEFAULT} characters per line`}
+          style={`--rp-fill: ${fillPercent(CPL_DEFAULT)}%`}
+        />
+        <span class="rp-end" aria-hidden="true">{CPL_MAX}</span>
+      </div>
+      <div class="rp-presets" role="group" aria-label="Width presets">
+        {WIDTH_PRESETS.map((w) => (
+          <button
+            type="button"
+            data-preset={w.id}
+            data-cpl={w.cpl}
+            aria-pressed={w.cpl === CPL_DEFAULT ? "true" : "false"}
+          >
+            {w.label} <span>{w.cpl}</span>
+          </button>
+        ))}
+      </div>
+      <p class="rp-wnote" data-reader-width-note></p>
+    </fieldset>
+
+    <fieldset>
+      <legend><span class="rp-lbl">Theme</span><output data-reader-out="theme" aria-live="off"></output></legend>
+      <div class="rp-grid rp-g5">
+        {themes.map((t) => (
+          <label>
+            <input class="sr-only" type="radio" name="theme" value={t.id} checked={t.id === d.theme} />
+            <span class="rp-tile rp-theme">
+              {t.id === "system" ? (
+                <span class="rp-mini rp-mini--sys" aria-hidden="true"></span>
+              ) : (
+                <span class="rp-mini" aria-hidden="true" style={`--m-bg: ${t.bg}; --m-text: ${t.ink}`}></span>
+              )}
+              <b>{t.label}</b>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend><span class="rp-lbl">Accent colour</span><output data-reader-out="accent" aria-live="off"></output></legend>
+      <div class="rp-grid rp-g6">
+        {accents.map((a) => (
+          <label>
+            <input
+              class="sr-only"
+              type="radio"
+              name="accent"
+              value={a.id}
+              checked={a.id === d.accent}
+              aria-label={a.name}
+              data-name={a.name}
+            />
+            <span class="rp-tile rp-swatch" style={`--s1: ${a.s1}; --s2: ${a.s2}`}>
+              <span class="rp-dot" aria-hidden="true"></span>
+              <b>{a.short}</b>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend><span class="rp-lbl">Style</span></legend>
+      <div class="rp-grid rp-g3 rp-corners" role="radiogroup" aria-label="Corners">
+        {corners.map((c) => (
+          <label>
+            <input class="sr-only" type="radio" name="corners" value={c.id} checked={c.id === d.corners} />
+            <span class="rp-tile rp-center">
+              <span class="rp-corner-ico" aria-hidden="true" style={`--cr: ${c.r}px`}></span>
+              <small>{c.label}</small>
+            </span>
+          </label>
+        ))}
+      </div>
+      <label class="rp-row">
+        <span class="rp-row-t"><b>Compact layout</b><small>Tighter spacing between paragraphs, lists and headings</small></span>
+        <input class="sr-only" type="checkbox" name="compact" checked={d.compact} />
+        <span class="rp-switch" aria-hidden="true"></span>
+      </label>
+      <label class="rp-row">
+        <span class="rp-row-t"><b>Code ligatures</b><small>Show -&gt; and != as joined symbols</small></span>
+        <input class="sr-only" type="checkbox" name="ligatures" checked={d.ligatures} />
+        <span class="rp-switch" aria-hidden="true"></span>
+      </label>
+      <div class="rp-sample" aria-hidden="true">x -&gt; y != null &amp;&amp; a == b</div>
+      <label class="rp-row">
+        <span class="rp-row-t"><b>Reduce motion &amp; 3D</b><small>Turns off tilt, flips and transitions</small></span>
+        <input class="sr-only" type="checkbox" name="motion" value="reduced" checked={d.motion === "reduced"} />
+        <span class="rp-switch" aria-hidden="true"></span>
+      </label>
+    </fieldset>
+  </form>
+
+  <div class="rp-foot">
+    <span class="rp-saved">Saved on this device</span>
+    <button type="button" data-reader-reset>Reset to defaults</button>
+  </div>
+
+  {/* `--measure` wide at `--prose-body`: the width readout's column on a page
+      with no `.prose` of its own. */}
+  <span class="rp-probe" data-reader-probe aria-hidden="true"></span>
+</div>
+
+<style is:global>
+  /* ============================================================
+     THE AA READER PANEL (spec §7). Non-modal: a floating panel under
+     the header's right end from 640px, docked at >=1100px (BaseLayout
+     reserves its width while `html[data-reader-open]`), a bottom sheet
+     over a scrim below 640px. Width: `--reader-panel-w` (BaseLayout). */
+  .rp-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgb(0 0 0 / 0.45);
+  }
+  .rp-scrim[hidden],
+  .rp[hidden] {
+    display: none;
+  }
+  .rp {
+    position: fixed;
+    z-index: 61;
+    top: calc(var(--hdr-h) + 8px);
+    right: 16px;
+    display: flex;
+    flex-direction: column;
+    width: var(--reader-panel-w, min(400px, calc(100vw - 24px)));
+    max-height: calc(100dvh - var(--hdr-h) - 24px);
+    overflow: hidden;
+    border: 1px solid var(--color-border-2);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow:
+      0 30px 80px -24px rgb(0 0 0 / 0.6),
+      0 0 0 1px var(--color-border);
+    color: var(--color-text);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.5;
+    transform-origin: top right;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .rp:not([hidden]) {
+      animation: rp-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+  }
+  @keyframes rp-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.98);
+    }
+  }
+
+  .rp-head {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 12px 12px 16px;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .rp-head h2 {
+    margin: 0;
+    color: var(--color-text);
+    font: 650 15px/1.2 var(--font-ui);
+    letter-spacing: -0.01em;
+  }
+  .rp-head p {
+    margin: 2px 0 0;
+    color: var(--color-text-muted);
+    font-size: 12px;
+  }
+  .rp-x {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--color-text-muted);
+    cursor: pointer;
+  }
+  .rp-x:hover {
+    border-color: var(--color-border);
+    background: var(--color-surface-2);
+    color: var(--color-text);
+  }
+
+  .rp-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
+    padding: 6px 16px 8px;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .rp fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 14px 0;
+    border: 0;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .rp fieldset:last-of-type {
+    border-bottom: 0;
+  }
+  /* Floated, so the legend can be a flex row (label left, live value right). */
+  .rp legend {
+    display: flex;
+    float: left;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    margin: 0 0 10px;
+    padding: 0;
+  }
+  .rp-lbl {
+    color: var(--color-text-muted);
+    font: 600 11px/1 var(--font-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .rp legend output {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font: 500 11.5px/1 var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+  .rp label {
+    position: relative;
+    display: block;
+    min-width: 0;
+  }
+
+  /* ---- tiles (radio cards) ---- */
+  .rp-grid {
+    display: grid;
+    clear: both;
+    gap: 8px;
+  }
+  .rp-g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rp-g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .rp-g5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .rp-g6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .rp-fonts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rp-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    min-width: 0;
+    height: 100%;
+    padding: 10px 11px;
+    border: 1px solid var(--color-border-2);
+    border-radius: var(--radius-md);
+    background: var(--color-bg-2);
+    color: var(--color-text-muted);
+    cursor: pointer;
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
+  }
+  .rp-tile:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border-2));
+    color: var(--color-text);
+  }
+  .rp input:checked + .rp-tile {
+    border-color: var(--color-primary);
+    background: var(--color-accent-soft);
+    box-shadow: 0 0 0 1px var(--color-primary);
+    color: var(--color-text);
+  }
+  .rp input:focus-visible + .rp-tile,
+  .rp input:focus-visible + .rp-switch {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  .rp-tile b {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    color: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rp-tile small {
+    color: var(--color-text-muted);
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .rp-center {
+    align-items: center;
+    justify-content: center;
+    padding: 9px 6px;
+    text-align: center;
+  }
+
+  .rp-font {
+    gap: 3px;
+    min-height: 92px;
+    padding: 9px 10px 10px;
+  }
+  .rp-spec {
+    color: var(--color-text);
+    font-size: 26px;
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+  }
+  .rp-font b {
+    font-size: 12px;
+    line-height: 1.25;
+  }
+  .rp-font small {
+    font: 600 9.5px/1.2 var(--font-mono);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  .rp-tag {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    color: var(--color-primary);
+    font: 700 8.5px/1 var(--font-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .rp-note {
+    clear: both;
+    margin: 10px 0 0;
+    padding: 9px 11px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-2);
+    color: var(--color-text-muted);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .rp-note b {
+    color: var(--color-text);
+  }
+
+  .rp-size {
+    min-height: 60px;
+  }
+  .rp-size > span {
+    display: flex;
+    align-items: flex-end;
+    height: 22px;
+    color: var(--color-text);
+    font-family: var(--font-body);
+    line-height: 1;
+  }
+  .rp-lh-ico {
+    display: grid;
+    gap: var(--g);
+    width: 26px;
+  }
+  .rp-lh-ico i {
+    display: block;
+    height: 2px;
+    border-radius: 2px;
+    background: currentColor;
+    opacity: 0.8;
+  }
+
+  /* ---- reading width ---- */
+  .rp-range {
+    display: grid;
+    clear: both;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+  }
+  .rp-end {
+    color: var(--color-text-muted);
+    font: 500 11px/1 var(--font-mono);
+  }
+  .rp-range input[type="range"] {
+    width: 100%;
+    height: 28px;
+    margin: 0;
+    background: none;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  .rp-range input[type="range"]::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
+      var(--color-primary) 0 var(--rp-fill, 37.6%),
+      var(--color-border-2) var(--rp-fill, 37.6%) 100%
+    );
+  }
+  .rp-range input[type="range"]::-moz-range-track {
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
+      var(--color-primary) 0 var(--rp-fill, 37.6%),
+      var(--color-border-2) var(--rp-fill, 37.6%) 100%
+    );
+  }
+  .rp-range input[type="range"]::-webkit-slider-thumb {
+    width: 20px;
+    height: 20px;
+    margin-top: -7px;
+    border: 2px solid var(--color-primary);
+    border-radius: 50%;
+    background: var(--color-surface);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  .rp-range input[type="range"]::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--color-primary);
+    border-radius: 50%;
+    background: var(--color-surface);
+  }
+  .rp-range input[type="range"]:focus-visible {
+    outline: none;
+  }
+  .rp-range input[type="range"]:focus-visible::-webkit-slider-thumb {
+    box-shadow:
+      0 0 0 3px var(--color-surface),
+      0 0 0 5px var(--color-focus);
+  }
+  .rp-range input[type="range"]:focus-visible::-moz-range-thumb {
+    box-shadow:
+      0 0 0 3px var(--color-surface),
+      0 0 0 5px var(--color-focus);
+  }
+  .rp-presets {
+    display: grid;
+    clear: both;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .rp-presets button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    padding: 6px 4px;
+    border: 1px solid var(--color-border-2);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-2);
+    color: var(--color-text-muted);
+    font: 600 11px/1.1 var(--font-ui);
+    cursor: pointer;
+  }
+  .rp-presets button span {
+    color: var(--color-text-muted);
+    font: 500 10.5px/1 var(--font-mono);
+  }
+  .rp-presets button:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border-2));
+    color: var(--color-text);
+  }
+  .rp-presets button[aria-pressed="true"] {
+    border-color: var(--color-primary);
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+  }
+  .rp-presets button:focus-visible,
+  .rp-x:focus-visible,
+  .rp-foot button:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  .rp-wnote {
+    clear: both;
+    margin: 8px 0 0;
+    color: var(--color-text-muted);
+    font-size: 11.5px;
+  }
+  .rp-wnote:empty {
+    display: none;
+  }
+  .rp-wnote b {
+    color: var(--color-text);
+    font-weight: 600;
+  }
+
+  /* ---- theme minis + accent swatches (previews of other settings) ---- */
+  .rp-theme {
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px;
+  }
+  .rp-mini {
+    position: relative;
+    height: 42px;
+    overflow: hidden;
+    border: 1px solid rgb(127 127 127 / 0.25);
+    border-radius: var(--radius-sm);
+    background: var(--m-bg);
+  }
+  .rp-mini::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    left: 6px;
+    right: 14px;
+    height: 5px;
+    border-radius: 3px;
+    background: var(--m-text);
+    opacity: 0.85;
+  }
+  .rp-mini::after {
+    content: "";
+    position: absolute;
+    top: 18px;
+    left: 6px;
+    right: 22px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--m-text);
+    box-shadow: 0 7px 0 var(--m-text);
+    opacity: 0.4;
+  }
+  .rp-mini--sys {
+    background: linear-gradient(135deg, #0B0C0E 50%, #F6F7F9 50%);
+  }
+  .rp-mini--sys::before,
+  .rp-mini--sys::after {
+    background: #808590;
+  }
+  .rp-mini--sys::after {
+    box-shadow: 0 7px 0 #808590;
+  }
+  .rp-theme b {
+    font-size: 11.5px;
+    text-align: center;
+  }
+  .rp-swatch {
+    display: grid;
+    place-items: center;
+    gap: 5px;
+    padding: 8px 4px;
+  }
+  .rp-dot {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--s1), var(--s2));
+    /* The hairline keeps the pale Graphite swatch visible on a light panel. */
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.18),
+      0 0 0 1px var(--color-border-2);
+  }
+  .rp input:checked + .rp-swatch .rp-dot {
+    box-shadow:
+      0 0 0 2px var(--color-surface),
+      0 0 0 4px var(--s1);
+  }
+  .rp-swatch b {
+    font-size: 11px;
+  }
+
+  /* ---- style ---- */
+  .rp-corners {
+    margin-bottom: 10px;
+  }
+  .rp-corner-ico {
+    width: 22px;
+    height: 16px;
+    border: 2px solid currentColor;
+    border-right: 0;
+    border-bottom: 0;
+    border-top-left-radius: var(--cr);
+  }
+  .rp label.rp-row {
+    display: flex;
+    clear: both;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+    cursor: pointer;
+  }
+  .rp-row-t {
+    min-width: 0;
+  }
+  .rp-row-t b {
+    display: block;
+    color: var(--color-text);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .rp-row-t small {
+    color: var(--color-text-muted);
+    font-size: 11.5px;
+  }
+  .rp-switch {
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 24px;
+    border: 1px solid var(--color-border-2);
+    border-radius: 999px;
+    background: var(--color-bg-2);
+    transition: background-color var(--dur-fast) var(--ease-out);
+  }
+  .rp-switch::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--color-text-muted);
+    transition:
+      transform var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out);
+  }
+  .rp input:checked + .rp-switch {
+    border-color: transparent;
+    background: var(--color-primary);
+  }
+  .rp input:checked + .rp-switch::after {
+    transform: translateX(16px);
+    background: var(--color-primary-contrast);
+  }
+  /* The live ligature sample: the mono face, under the setting's features. */
+  .rp-sample {
+    clear: both;
+    margin: 2px 0 8px;
+    padding: 8px 10px;
+    border: 1px dashed var(--color-border-2);
+    border-radius: var(--radius-sm);
+    color: var(--color-text);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-feature-settings: var(--code-features);
+  }
+
+  /* ---- footer ---- */
+  .rp-foot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--color-border);
+    color: var(--color-text-muted);
+    font-size: 11.5px;
+  }
+  .rp-foot button {
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--color-border-2);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-2);
+    color: var(--color-text-muted);
+    font: 600 12px/1 var(--font-ui);
+    cursor: pointer;
+  }
+  .rp-foot button:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border-2));
+    color: var(--color-text);
+  }
+  .rp-saved {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rp-saved::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--color-correct);
+  }
+
+  .rp-probe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--measure);
+    height: 0;
+    overflow: hidden;
+    font-size: var(--prose-body);
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  /* ---- below 640px: a bottom sheet over the scrim ---- */
+  @media (max-width: 639px) {
+    .rp {
+      top: auto;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      width: auto;
+      max-height: 82vh;
+      border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      transform-origin: bottom center;
+    }
+    .rp-head {
+      padding-top: 18px;
+    }
+    /* The sheet's grab handle (decorative). */
+    .rp-head::before {
+      content: "";
+      position: absolute;
+      top: 6px;
+      left: 50%;
+      width: 36px;
+      height: 4px;
+      margin-left: -18px;
+      border-radius: 2px;
+      background: var(--color-border-2);
+    }
+    .rp-g5,
+    .rp-g6 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    html[data-reader-open] {
+      overflow: hidden;
+    }
+  }
+  @media (max-width: 639px) and (prefers-reduced-motion: no-preference) {
+    .rp:not([hidden]) {
+      animation: rp-up 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+  }
+  @keyframes rp-up {
+    from {
+      opacity: 0.4;
+      transform: translateY(24px);
+    }
+  }
+  @media (max-width: 420px) {
+    .rp-fonts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>

@@ -28,6 +28,8 @@
  * <dialog>'s own.
  */
 import { READ_KEY, readStore, sectionsFor } from "@lib/reading";
+// The OS preference OR the reader's "Reduce motion & 3D" (html[data-motion]).
+import { prefersReducedMotion } from "@lib/motion";
 import {
   CONFIDENCE_KEY,
   NOTES_KEY,
@@ -115,7 +117,6 @@ let frame = 0;
 const DESKTOP = "(min-width: 1024px)";
 const WIDE = "(min-width: 1280px)";
 
-const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const pad = (n: number) => String(n).padStart(2, "0");
 const qs = <T extends Element = HTMLElement>(root: ParentNode, sel: string) =>
   root.querySelector<T>(sel);
@@ -460,7 +461,7 @@ function openDrill(): void {
   if (!qc) return;
   if (s.sheets.outline?.open) s.sheets.outline.close();
   const top = qc.getBoundingClientRect().top + window.scrollY - headerHeight() - 16;
-  window.scrollTo({ top, behavior: reduceMotion() ? "auto" : "smooth" });
+  window.scrollTo({ top, behavior: prefersReducedMotion() ? "auto" : "smooth" });
   const btn = qs<HTMLButtonElement>(qc, ".qc__open");
   if (!btn) return;
   if (btn.getAttribute("aria-expanded") !== "true") btn.click();

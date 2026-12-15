@@ -7,8 +7,11 @@
  *  - opens the palette on any click on `[data-palette-open]` (delegated on
  *    `document`, so header/rail/drawer triggers rendered after a ClientRouter
  *    swap need no rebind);
- *  - registers the built-in actions (Toggle theme, Go to Catalog, Go to
- *    Progress, Practice this topic) and pre-lists the rail tools as disabled;
+ *  - registers the built-in actions (Go to Catalog, Go to Progress, Practice
+ *    this topic) and pre-lists the rail tools as disabled. (The old "Toggle
+ *    theme" built-in clicked `#theme-toggle`; the Aa Reader button replaced
+ *    that, and tools.ts registers "Reader settings…" and the five "Theme: …"
+ *    actions in its place);
  *  - runs `"ip:action"` events from the rail, opening the palette on the
  *    disabled row (and its hint) when the tool is not available yet;
  *  - closes the palette on `astro:before-preparation`, so an open modal never
@@ -83,15 +86,6 @@ const onPracticePage = () => location.pathname.startsWith("/practice/");
 
 /** (Re-)register the built-ins. Re-run before every open so hints match the page. */
 function registerBuiltins(): void {
-  const dark = document.documentElement.getAttribute("data-scheme") !== "light";
-  registerAction({
-    id: "theme",
-    title: "Toggle theme",
-    hint: dark ? "Switch to light" : "Switch to dark",
-    keywords: "dark light mode appearance colour color scheme",
-    run: () => document.getElementById("theme-toggle")?.click(),
-    enabled: () => Boolean(document.getElementById("theme-toggle")),
-  });
   registerAction({
     id: "catalog",
     title: "Go to Catalog",

@@ -24,6 +24,7 @@ import {
   claimStreakMilestone,
 } from "@lib/progress";
 // Both are import-free modules, so neither pulls build-time data into the bundle.
+import { prefersReducedMotion } from "@lib/motion";
 import { REF_PREFIX } from "@lib/ref-prefix";
 import { optionText, reflowText } from "@lib/reflow";
 
@@ -1173,9 +1174,8 @@ export default function PracticeSession({
     const btn = nextBtnRef.current;
     if (!btn) return;
     btn.focus({ preventScroll: true });
-    const reduce =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // The OS preference OR the reader's "Reduce motion & 3D" setting.
+    const reduce = prefersReducedMotion();
     const t = window.setTimeout(
       () =>
         btn.scrollIntoView({

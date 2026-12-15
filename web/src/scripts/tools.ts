@@ -5,14 +5,17 @@
  *  - registers the palette actions (`@lib/actions`), replacing Phase 0's
  *    disabled placeholders: `flashcards` (enabled only when the page has a
  *    `[data-pool]` element, the study page's contract), `timer`, `calculator`,
- *    `text-size-s|m|l|xl` and `zen`. The rail and drawer reach the first three
- *    through the `ip:action` event, which palette-loader.ts already binds
- *    (`bindActionEvents`), so this file does not bind it a second time;
- *  - sets the text size through the reader store (`writeReader({ size })`,
- *    `ip:reader:v1`). It does NOT touch `data-text-size` itself: that attribute
- *    is the reader's (BaseLayout's pre-paint script sets it before first paint
- *    and after every swap; writeReader on every change). Another tab's reader
- *    write is re-applied here on `storage`;
+ *    the reader actions (`reader-open` "Reader settings…", which dispatches
+ *    `reader:open` for src/scripts/reader-panel.ts; `theme-system|dark|light|
+ *    sepia|midnight`; `text-size-s|m|l|xl`; `width-narrow|standard|wide|widest`)
+ *    and `zen`. The rail and drawer reach `flashcards`, `timer`, `calculator`
+ *    and `reader-open` through the `ip:action` event, which palette-loader.ts
+ *    already binds (`bindActionEvents`), so this file does not bind it again;
+ *  - sets theme, text size and reading width through the reader store
+ *    (`writeReader`, `ip:reader:v1`). It does NOT touch the reader's <html>
+ *    attributes itself (BaseLayout's pre-paint script sets them before first
+ *    paint and after every swap; writeReader on every change). Another tab's
+ *    reader write is re-applied here on `storage`;
  *  - applies zen (`ip:prefs:v1.zen` -> `data-zen="on"`). BaseLayout's inline
  *    head script does it before first paint; this re-applies on
  *    `astro:after-swap` (a ClientRouter swap replaces <html>'s attributes) and
@@ -52,7 +55,9 @@ import {
   systemPrefersLight,
   writeReader,
   type ReaderSize,
+  type ThemePref,
 } from "@lib/reader";
+import { WIDTH_PRESETS } from "./reader-panel";
 import {
   TIMER_ANNOUNCEMENTS,
   formatClock,
@@ -134,12 +139,35 @@ function announce(message: string): void {
 // --- prefs: text size (the reader store) and zen (ip:prefs:v1) -------------------
 
 /** Spec D5: 16 / 18 / 20 / 22px equivalents, scaled per font pack. */
-const TEXT_SIZES: { id: ReaderSize; label: string; px: string }[] = [
-  { id: "s", label: "small", px: "16px" },
-  { id: "m", label: "medium", px: "18px" },
-  { id: "l", label: "large", px: "20px" },
-  { id: "xl", label: "extra large", px: "22px" },
+const TEXT_SIZES: { id: ReaderSize; label: string; title: string; px: string }[] = [
+  { id: "s", label: "small", title: "Small", px: "16px" },
+  { id: "m", label: "medium", title: "Medium", px: "18px" },
+  { id: "l", label: "large", title: "Large", px: "20px" },
+  { id: "xl", label: "extra large", title: "Extra large", px: "22px" },
 ];
+
+/** Spec D8 / D12: System follows the OS (dark when unknown) and tracks it live. */
+const THEMES: { id: ThemePref; label: string; hint: string }[] = [
+  { id: "system", label: "System", hint: "Follow the device's light or dark setting" },
+  { id: "dark", label: "Dark", hint: "Near-black canvas" },
+  { id: "light", label: "Light", hint: "Bright canvas" },
+  { id: "sepia", label: "Sepia", hint: "Warm paper tones" },
+  { id: "midnight", label: "Midnight", hint: "Pure black, for OLED screens" },
+];
+
+function openReader(): void {
+  document.dispatchEvent(new CustomEvent("reader:open"));
+}
+
+function setTheme(t: (typeof THEMES)[number]): void {
+  writeReader({ theme: t.id });
+  announce(`Theme ${t.label.toLowerCase()}.`);
+}
+
+function setWidth(w: (typeof WIDTH_PRESETS)[number]): void {
+  writeReader({ cpl: w.cpl });
+  announce(`Reading width ${w.label.toLowerCase()}, ${w.cpl} characters per line.`);
+}
 
 function applyZen(p: Prefs = readPrefs()): void {
   const root = document.documentElement;
@@ -379,7 +407,8 @@ function closeAllTools(): void {
 /** (Re-)register every tool action. Same ids replace in place (idempotent). */
 function registerTools(): void {
   const prefs = readPrefs();
-  const size = readReader().size;
+  const reader = readReader();
+  const size = reader.size;
   registerAction({
     id: "flashcards",
     title: "Flashcards",
@@ -402,15 +431,6 @@ function registerTools(): void {
     keywords: "boe capacity estimate estimation math qps bandwidth storage servers",
     run: openCalculator,
   });
-  for (const s of TEXT_SIZES) {
-    registerAction({
-      id: `text-size-${s.id}`,
-      title: `Text size: ${s.label}`,
-      hint: size === s.id ? "Current" : `${s.px}-equivalent reading text`,
-      keywords: "font reading type bigger smaller zoom scale",
-      run: () => setTextSize(s.id),
-    });
-  }
   registerAction({
     id: "zen",
     title: prefs.zen ? "Exit zen mode" : "Zen mode",
@@ -418,6 +438,45 @@ function registerTools(): void {
     keywords: "focus distraction free hide rail panels reading",
     run: () => setZen(!readPrefs().zen),
   });
+  // The reader actions (spec §7). Registered after the tools and zen: with an
+  // empty query the palette lists the first 20 actions, and these 18 + 3
+  // built-ins are 21, so the one left to typing is the last width preset.
+  registerAction({
+    id: "reader-open",
+    title: "Reader settings…",
+    hint: "Font, size, spacing, width, theme, accent",
+    keywords:
+      "aa appearance typography font face typeface text size line spacing leading reading width " +
+      "measure theme dark light sepia midnight accent colour color corners compact ligatures motion",
+    run: openReader,
+  });
+  for (const t of THEMES) {
+    registerAction({
+      id: `theme-${t.id}`,
+      title: `Theme: ${t.label}`,
+      hint: reader.theme === t.id ? "Current" : t.hint,
+      keywords: "appearance colour color scheme mode dark light sepia midnight system black",
+      run: () => setTheme(t),
+    });
+  }
+  for (const s of TEXT_SIZES) {
+    registerAction({
+      id: `text-size-${s.id}`,
+      title: `Text size: ${s.title}`,
+      hint: size === s.id ? "Current" : `${s.px}-equivalent reading text`,
+      keywords: "font reading type bigger smaller zoom scale",
+      run: () => setTextSize(s.id),
+    });
+  }
+  for (const w of WIDTH_PRESETS) {
+    registerAction({
+      id: `width-${w.id}`,
+      title: `Reading width: ${w.label} (${w.cpl})`,
+      hint: reader.cpl === w.cpl ? "Current" : `${w.cpl} characters per line`,
+      keywords: "line length measure column narrow standard wide widest characters cpl",
+      run: () => setWidth(w),
+    });
+  }
 }
 
 // --- events -----------------------------------------------------------------------
@@ -490,7 +549,7 @@ function onStorage(e: StorageEvent): void {
     registerTools();
   }
   if (e.key === READER_KEY || e.key === null) {
-    // Another tab changed a reader setting (Phase 1: the text size or the theme).
+    // Another tab changed a reader setting.
     applyToRoot(document.documentElement, readReader(), systemPrefersLight());
     registerTools();
   }

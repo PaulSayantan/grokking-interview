@@ -16,6 +16,7 @@ import {
   type PaletteItem,
 } from "@lib/palette";
 import { actionIdOf, listActions, runAction } from "@lib/actions";
+import { prefersReducedMotion } from "@lib/motion";
 
 /**
  * CommandPalette — the ⌘K palette (Task 0.3, spec §3).
@@ -127,8 +128,6 @@ function excerptSegments(excerpt: string): HighlightSegment[] {
   return out;
 }
 
-const reduceMotion = () =>
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** Headings of the current page as palette items, numbered like the study badges. */
 function collectHeadings(): PaletteItem[] {
@@ -429,7 +428,7 @@ function PaletteBody({
       return;
     }
     if (!item.href) return;
-    if (item.kind === "heading" && reduceMotion()) {
+    if (item.kind === "heading" && prefersReducedMotion()) {
       // ClientRouter's hash move is instant already; this keeps the jump explicit.
       const el = document.getElementById(item.href.slice(1));
       if (el) {
