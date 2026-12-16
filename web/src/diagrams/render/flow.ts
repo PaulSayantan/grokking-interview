@@ -2,7 +2,10 @@
  * Flow family: request/data paths and stage sequences (spec §3.3). Nodes are
  * hand-placed in the spec; edges are hand-routed (`d`) or auto-routed between
  * the boxes (render/graph.ts). Modes light a subset of nodes and edges and
- * swap the caption; a flow with a single mode shows no control row.
+ * swap the caption. A flow with a single mode is a static figure: no control
+ * row, and its nodes and edges draw in the neutral style (nothing is "lit").
+ * The wide SVG never grows past its own width (`--dg-w`), so a small flow
+ * keeps its text size instead of stretching to the column.
  *
  * Client contract (src/scripts/diagrams.ts): mode buttons carry
  * `data-on="<node ids>"`, `data-edges="<edge indices>"` and `data-caption`;
@@ -38,11 +41,11 @@ function flowSvg(spec: FlowSpec, L: FlowLayout, on: Set<string>, edgesOn: Set<nu
     .map((e: FlowEdge, i) => {
       // The wide layout routes by the edge's own hints; a narrow layout only by its own.
       const r: EdgeRoute = L.routes ? (L.routes[i] ?? {}) : e;
-      return edgeMarkup(i, e, route(L.boxes[e.from], L.boxes[e.to], r), single || edgesOn.has(i), L.uid);
+      return edgeMarkup(i, e, route(L.boxes[e.from], L.boxes[e.to], r), single ? null : edgesOn.has(i), L.uid);
     })
     .join("");
   return (
-    `<svg class="dg-svg ${L.cls}" viewBox="0 0 ${L.w} ${L.h}" width="${L.w}" height="${L.h}" role="img" aria-label="${esc(spec.title)}" data-uid="${L.uid}">` +
+    `<svg class="dg-svg ${L.cls}" viewBox="0 0 ${L.w} ${L.h}" width="${L.w}" height="${L.h}"${L.cls === "dg-wide" ? ` style="--dg-w:${L.w}px"` : ""} role="img" aria-label="${esc(spec.title)}" data-uid="${L.uid}">` +
     markers(L.uid) +
     L.groups.map(groupMarkup).join("") +
     edges +

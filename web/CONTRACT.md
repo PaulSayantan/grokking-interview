@@ -3794,6 +3794,14 @@ Every figure has this shape:
     figure leaves the page. Phones get a numbered step list instead of lanes.
   - **state**: one button per event; only events valid in the current state are enabled; Reset
     returns to the initial state. The phone layout drops edge labels (the buttons name them).
+  - **Shapes.** `box` (default), `store`, `decision` and `pill` (a start or end point). A pill
+    uses the same 6px corners as a box and centres its text; every other shape is left-aligned.
+  - **Static flows.** A flow with one mode has no control row and draws everything in the
+    neutral style (`.dg-e.is-plain`: solid, no animation); orange "lit" edges only appear where
+    a mode selects them. Its caption drops the reserved two-line height.
+  - **Size.** A wide SVG never upscales: `max-width: min(100%, var(--dg-w))`, with `--dg-w` set
+    to the viewBox width, so diagram text stays at its designed size (13.5px titles) on wide
+    columns and neighbouring figures match.
   - **sim**: `data-sim="<kind>"` selects the lazy module. Each sim renders its full default state
     at build time and reads its inputs from `data-*` on its controls.
 - **3D views (D7).** A spec with `view3d` (`{ family: "globe", sites, legs, failing? }` on a flow,

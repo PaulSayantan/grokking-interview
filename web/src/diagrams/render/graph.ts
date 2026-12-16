@@ -136,8 +136,8 @@ function shapeMarkup(n: Box & { shape?: FlowNode["shape"] }): string {
       const c = Math.min(12, h / 3);
       return `<polygon points="${x + c},${y} ${x + w - c},${y} ${x + w},${y + c} ${x + w},${y + h - c} ${x + w - c},${y + h} ${x + c},${y + h} ${x},${y + h - c} ${x},${y + c}"/>`;
     }
+    // A start or end point: the same corners as a box; its text is centred (nodeMarkup).
     case "pill":
-      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}"/>`;
     default:
       return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/>`;
   }
@@ -151,17 +151,20 @@ export function nodeMarkup(n: FlowNode, box: Box, lit: boolean | null): string {
   const subs = n.lines.length - 1;
   const block = subs ? 13 + LINE_GAP + (subs - 1) * SUB_GAP : 13;
   const base = top + (avail - block) / 2 + 12;
-  const x = b.x + 12;
+  // Start/end points centre their text; every other shape reads from the left edge.
+  const centred = n.shape === "pill";
+  const x = centred ? r1(b.x + b.w / 2) : b.x + 12;
+  const anchor = centred ? ` text-anchor="middle"` : "";
   const state = lit === null ? "" : lit ? " is-on" : " is-off";
   const tone = n.tone ? ` tone-${n.tone}` : "";
   return [
     `<g class="dg-n${tone}${state}" data-id="${esc(n.id)}">`,
     shapeMarkup(b),
-    n.eyebrow ? `<text class="dg-eb" x="${x}" y="${b.y + 16}">${esc(n.eyebrow)}</text>` : "",
-    `<text class="dg-t" x="${x}" y="${r1(base)}">${esc(n.lines[0])}</text>`,
+    n.eyebrow ? `<text class="dg-eb" x="${x}" y="${b.y + 16}"${anchor}>${esc(n.eyebrow)}</text>` : "",
+    `<text class="dg-t" x="${x}" y="${r1(base)}"${anchor}>${esc(n.lines[0])}</text>`,
     ...n.lines
       .slice(1)
-      .map((l, i) => `<text class="dg-t2" x="${x}" y="${r1(base + LINE_GAP + i * SUB_GAP)}">${esc(l)}</text>`),
+      .map((l, i) => `<text class="dg-t2" x="${x}" y="${r1(base + LINE_GAP + i * SUB_GAP)}"${anchor}>${esc(l)}</text>`),
     `</g>`,
   ].join("");
 }
@@ -178,10 +181,11 @@ export function edgeMarkup(
   i: number,
   e: { from: string; to: string; label?: string; dashed?: boolean },
   rt: Routed,
-  lit: boolean,
+  /** true = lit by the current mode, false = dimmed, null = a static figure (no modes). */
+  lit: boolean | null,
   uid: string,
 ): string {
-  const st = lit ? "is-on" : "is-off";
+  const st = lit === null ? "is-plain" : lit ? "is-on" : "is-off";
   const ends = `data-e="${i}" data-from="${esc(e.from)}" data-to="${esc(e.to)}"`;
   const dash = e.dashed ? " dg-dash" : "";
   const path = `<path class="dg-e${dash} ${st}" d="${esc(rt.d)}" ${ends} marker-end="url(#${uid}-a${lit ? "-on" : ""})"/>`;

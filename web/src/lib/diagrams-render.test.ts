@@ -156,6 +156,15 @@ describe("topic 2 families", () => {
     const single = renderSpec(one);
     expect(single).not.toContain('class="dg-controls"');
     expect(single).not.toContain("is-off");
+    // A static figure draws neutral edges: nothing is lit, nothing animates.
+    expect(single).not.toMatch(/class="dg-e[^"]*is-on/);
+    expect(single).toMatch(/class="dg-e is-plain"[^>]*marker-end="url\(#[^)]*-a\)"/);
+    expect(single).toMatch(/<svg class="dg-svg dg-wide"[^>]* style="--dg-w:\d+px"/);
+    // Start/end points ("pill") share the box corners and centre their text.
+    const two = renderSpec(spec(`${T2}/02-one-server`));
+    expect(two).toContain('<rect x="4" y="10" width="92" height="44" rx="6"/>');
+    expect(two).toMatch(/<text class="dg-t" x="50" y="[\d.]+" text-anchor="middle">Image<\/text>/);
+    expect(two).toMatch(/<text class="dg-t" x="180" y="[\d.]+">Server 1<\/text>/);
   });
 
   it("flow: the stack phone layout routes skip edges through the right gutter", () => {

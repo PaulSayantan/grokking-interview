@@ -55,7 +55,7 @@ export interface FlowNode extends Box {
   eyebrow?: string;
   /** One to three lines; the first is the title, the rest mono detail. */
   lines: string[];
-  /** box (default), store (data store), decision (a question), pill (a start or end point). */
+  /** box (default), store (data store), decision (a question), pill (a start or end point: box corners, centred text). */
   shape?: "box" | "store" | "decision" | "pill";
   /** Semantic accent: ok (correct), bad (failure), warn (caution). */
   tone?: "ok" | "bad" | "warn";
