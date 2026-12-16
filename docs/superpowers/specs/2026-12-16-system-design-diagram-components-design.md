@@ -25,6 +25,7 @@ indented or blockquoted (`aws-security-iam-deep-dive:594`,
 | D4 | New illustrations | **Yes, interleaved.** Each topic is finished in one pass: replacements plus new illustrations anchored to section headings. |
 | D5 | Architecture | **Typed specs + family renderers** (§3). |
 | D6 | Rollout | **One topic at a time, following the owner's content revisions.** Start with the three revised topics in README order — `fundamentals-and-framework` (1 diagram), `scalability-and-load-balancing` (51), `caching-and-cdn` (24) — then a topic only after the owner says its revision is done. |
+| D7 | 3D | **Both, each where it fits** (mock: `.superpowers/brainstorm/38622-1797387851/content/three-d.html`). 3D only where depth encodes a real dimension: geography → WebGL globe; containment and stacking → CSS 3D; magnitude → WebGL bars. Everything else stays 2D (§3.4). |
 
 ## 3. Architecture
 
@@ -53,6 +54,11 @@ study page HTML ── web/src/scripts/diagrams.ts (one bundled script, idempote
 - `web/src/diagrams/render/<family>.ts` — pure functions `spec → markup string`,
   used by the build and by tests. No DOM, no randomness, deterministic output.
 - `web/src/diagrams/sims/<Name>.tsx` — Preact simulations, lazy-loaded.
+- `web/src/diagrams/three/` — the WebGL layer (§3.4): `stage.ts` (renderer, label overlay,
+  orbit, visibility and theme wiring), `geo.ts` (pure math: lat/lon to vector, lifted
+  great-circle arcs, framing), and one scene module per 3D family (`globe.ts`, `bars.ts`).
+- `web/src/styles/diagrams-3d.css` — the CSS 3D layer (§3.4), following the depth.css
+  conventions (no `perspective` on tall containers; `perspective()` per scene).
 - `web/src/styles/diagrams.css` — Instrument styles, using only CONTRACT §8 tokens.
 - `web/scripts/diagram-draft.mjs` — authoring tool (§6). Not part of the build.
 
@@ -104,6 +110,56 @@ shedding and replica lag. Topic 3 adds simulations for eviction traces, stampede
 single-flight, and hot-key sharding. The exact new-illustration list for each topic
 is proposed and agreed at the start of that topic.
 
+### 3.4 The 3D layer (D7)
+
+**Rule.** 3D is used only where depth encodes a real dimension. Flows, sequences, state
+machines, hashing rings and class diagrams stay 2D, because perspective and occlusion make
+them harder to read.
+
+| Dimension | 3D family | Technology | First uses |
+|---|---|---|---|
+| Geography: distance is the cost | `globe` | WebGL (three.js) | CDN edge → parent → origin (caching-and-cdn); global load balancing and cross-region replica lag (scalability-and-load-balancing); multi-region DR, anycast |
+| Containment | `boxes` | CSS 3D | Region ⊃ AZ ⊃ subnet with "fail an AZ"; cells and blast radius |
+| Stacking | `plates` | CSS 3D | cache tiers; OSI encapsulation (a packet gains headers on the way down); LSM levels and compaction |
+| Magnitude | `bars` | WebGL (three.js) | load-balancer queue towers (round-robin vs least-connections vs power-of-two-choices); hot shards and keys |
+
+**Spec shape.** 3D is an optional `view3d` block on a spec: `{ family: "globe" | "boxes" |
+"plates" | "bars"; defaultView: "2d" | "3d"; scene }`, where `scene` holds the family's data —
+sites (lat/lon, label, illustrative flag) and per-mode routes for `globe`; ordered plates for
+`plates`; nested boxes for `boxes`; series with values for `bars`. Modes are shared with the 2D spec. The 2D spec is always present; it is
+the poster, the fallback and the source of the text version. Every 3D figure has a
+**2D / 3D** toggle.
+
+**Dependencies.** `three@^0.187.0` (runtime) and `@types/three@^0.187.0` (dev), installed
+2026-12-16. No other library: arcs, labels (`CSS2DRenderer`) and orbit controls
+(`OrbitControls`) come from three.js and its addons. The globe is an abstract dot sphere
+with a graticule; it needs no geographic data. Continents would add a topology file, and
+are out of scope unless the owner asks.
+
+**Cost.** Measured 2026-12-16 with esbuild, using exactly the three.js parts the globe uses:
+563 KB minified, **139 KB gzipped**. Budget: at most 150 KB gzipped per WebGL scene module
+including three.js. It is a lazy chunk, fetched only when a 3D figure comes within one
+viewport of the screen, the device has WebGL, and `navigator.connection.saveData` is not set.
+CSS 3D costs nothing extra.
+
+**Behavior.**
+- Labels are HTML (`CSS2DRenderer`): crisp, themed by tokens, and hidden when their anchor
+  turns to the far side of the globe.
+- Drag orbits; zoom and pan are off, so the page scroll is never hijacked
+  (`touch-action: pan-y`). A **Reset view** button returns the camera; there are no
+  keyboard traps.
+- The camera frames the route's most expensive leg, rising toward a pole for polar
+  routes. Arcs are lifted great circles, so they never dip under the surface.
+- The render loop runs only while the figure is on screen (`IntersectionObserver` →
+  `setAnimationLoop`) and the tab is visible. The pixel ratio is capped at 2. A scene far
+  off screen is disposed, so few WebGL contexts are live at once.
+- Materials read CSS tokens and re-theme when `data-theme` or `data-accent` changes.
+- Reduced motion: no packet travel, no auto-rotation; the camera jumps instead of easing.
+- No WebGL, no JavaScript, or print: the 2D figure.
+
+**CSP.** three.js needs no `eval` and no inline script, so the hashed `script-src` is
+unchanged.
+
 ## 4. Reading experience
 
 - **Placement.** A figure renders where its diagram was, or at its anchored heading.
@@ -126,7 +182,8 @@ is proposed and agreed at the start of that topic.
   figure, so nothing is ever blank.
 - **Performance.** A topic with every diagram tailored loads no Mermaid, since the
   lazy loader only fires when a `pre.mermaid` is present. Budget: `diagrams.ts` under
-  15 KB gzipped; each simulation is its own lazy chunk, loaded when it comes into view.
+  15 KB gzipped; each simulation is its own lazy chunk, loaded when it comes into view;
+  WebGL scenes follow the §3.4 budget.
   No layout shift: the SVG has its final size at build.
 - **Security.** All markup is static and built from specs. There are no inline scripts, so
   the CSP's hashed `script-src` stays unchanged. Inline `style=""` is allowed
@@ -178,14 +235,18 @@ is proposed and agreed at the start of that topic.
   swaps. Mode, step and event wiring, and reduced motion, have tests.
 - **Fit.** A browser check measures every label's bounding box against its node in both
   themes, as part of step 5.
+- **3D.** `geo.ts` is pure and unit-tested: coordinates, arc points staying above the
+  surface, framing, route timing. Browser checks cover WebGL scenes in headless Chrome
+  (software GL): screenshots per mode, labels not overlapping, the WebGL-off fallback, and
+  reduced motion.
 
 ## 8. Rollout
 
 | Phase | Content | Lands |
 |---|---|---|
 | 0 + topic 1 | schema, registry, plugin swap, drift fallback, `diagrams.css`, `diagrams.ts`, `flow` family, draft tool; `fundamentals-and-framework` (1 diagram + new illustrations) | one commit set, pushed |
-| topic 2 | `sequence`, `state`, the topic's simulations; `scalability-and-load-balancing` (51 + new) | pushed |
-| topic 3 | the topic's simulations; `caching-and-cdn` (24 + new) | pushed |
+| topic 2 | `sequence`, `state`, the topic's simulations, the WebGL `bars` family (queue towers) and `globe` if the topic's global-load-balancing content supports it; `scalability-and-load-balancing` (51 + new) | pushed |
+| topic 3 | the topic's simulations, the `globe` (edge → parent → origin) and `plates` (cache tiers) 3D views; `caching-and-cdn` (24 + new) | pushed |
 | topic n | the next topic the owner marks as revised | pushed per topic |
 
 CONTRACT gains a §17 "Diagram components" once phase 0 lands.
@@ -200,6 +261,8 @@ CONTRACT gains a §17 "Diagram components" once phase 0 lands.
 | Teaching copy drifting from the prose | the D3 rule plus the per-topic reviewer pass |
 | Phone legibility | `compact` layouts, minimum scale with sideways scroll, sequence list view |
 | Bundle growth | one vanilla hydration script; simulations as lazy chunks |
+| 3D cost on weak devices | lazy load gated on WebGL and save-data; offscreen pause and dispose; pixel ratio ≤ 2; the 2D fallback |
+| 3D hurting legibility | the D7 rule; 2D/3D toggle on every 3D figure; HTML labels, hidden when occluded |
 
 ## 10. Out of scope
 
