@@ -1,104 +1,69 @@
 # Observability, Monitoring and Site Reliability
 
-Observability is how you *know what your system is doing* when you cannot attach a
-debugger to production. In an interview this topic is rarely "define a metric" — it is
-about **trade-offs**: how much telemetry to collect vs. what it costs, when to sample vs.
-keep everything, how to alert without drowning on-call in noise, how to set reliability
-targets that are ambitious but not ruinous, and how to design systems that *degrade
-gracefully and tell you why*. Reliability (SRE) is the discipline that turns that
-telemetry into decisions: SLOs, error budgets, on-call, postmortems, and chaos testing.
+The previous topic shipped the 200 ms timeline page with a 780 ms p99, while every service's dashboard showed a healthy average and nothing recorded what each hop cost for one request. [Distributed tracing and OpenTelemetry](#distributed-tracing-and-opentelemetry) settles it with spans: one record per hop, tied together by an ID that every hop passes on.
 
-The through-line for every section below is the same interview question: **"What do you
-gain, what do you give up, and when would you pick the alternative?"** Instrumentation is
-never free — every metric label, every log line, every retained trace costs money,
-cardinality, and cognitive load. The art is spending that budget where it buys the most
-diagnostic power.
+A checkout dashboard shows the error rate rising and the p99 latency at 800 ms. The chart proves that something is wrong. It cannot say which of 30 services is slow, which query, or which customers are affected, unless someone added those dimensions in advance. Every extra dimension, log line and stored trace also costs money and memory. Reliability work then adds a second question: how much failure the service may have before people stop shipping features, and who gets woken up when that allowance runs out. How do you collect enough telemetry to explain a failure nobody predicted, at a cost you can pay, and turn it into targets and pages that people act on?
 
-This document is layered per concept: intuition -> how it works -> real-world usage ->
-**trade-offs**. The trade-off paragraphs and the dedicated comparison section near the end
-are the parts worth memorizing.
+> [!TIP]
+> **Reading map.** About 59 minutes. The first nine sections cover what to collect and how to store it. If you already run Prometheus and know RED and USE, start at [SLI, SLO, SLA and error budgets](#sli-slo-sla-and-error-budgets), where the reliability half begins. [Graceful degradation and resilience patterns](#graceful-degradation-and-resilience-patterns) mostly recalls patterns that earlier topics built, so skip it if you have read those.
 
 ---
 
 ## Monitoring versus observability
 
-**Intuition.** *Monitoring* answers questions you thought of in advance: "is CPU > 80%?",
-"is error rate > 1%?" You define dashboards and alerts ahead of time. *Observability* is
-the property of being able to answer questions you did **not** anticipate — "why are
-requests from Android users in Frankfurt on API v3 slow only when the cart has > 20
-items?" — without shipping new code. The classic phrasing: monitoring is for
-*known-unknowns*; observability is for *unknown-unknowns*.
+*Used to decide which questions telemetry must answer before a failure and which only after, which sets later cost choices.*
 
-**How it works.** Observability comes from rich, high-cardinality, high-dimensional
-telemetry that you can slice arbitrarily after the fact. A pre-aggregated counter
-`http_errors_total` tells you errors went up; a wide structured event with 50 attributes
-(user tier, region, build id, feature flags, DB shard, upstream) lets you *ask why*
-without a redeploy. Charity Majors' framing: prefer **wide events** with many dimensions
-over many narrow pre-aggregated metrics.
+*Used to decide which questions telemetry must answer in advance and which it must answer after the fact, which sets every cost choice later.*
 
-**Trade-offs.**
-- **Gain:** ability to debug novel failures fast (lower MTTR), especially in
-  microservices where the failure is an emergent interaction, not a single crashed box.
-- **Give up:** cost and cardinality. High-dimensional data is expensive to store and
-  index; unbounded cardinality can bankrupt a metrics system (see the cardinality
-  section).
-- **When to lean monitoring:** stable, well-understood systems (a single DB, a batch
-  job) where the failure modes are enumerable and cheap dashboards suffice.
-- **When to lean observability:** distributed microservices, high change velocity, novel
-  failure modes, tight MTTR requirements. Modern practice: do both — cheap aggregate
-  metrics for alerting, rich events/traces for investigation.
+Monitoring answers questions someone wrote down before the failure, and observability answers the ones nobody wrote down.
+
+A dashboard can tell you that CPU is above 80% or that the error rate is above 1%, because someone chose those checks ahead of time. **Monitoring** is that practice: dashboards and alerts defined in advance for failure modes you already know.
+
+Now suppose requests from Android users in Frankfurt on API v3 are slow, and only when the cart holds more than 20 items. No predefined chart has a cart-size axis. **Observability** is the property of a system that lets you answer that question from data you already collected, without shipping new code. A common way to put the difference: monitoring covers *known-unknowns*, and observability covers *unknown-unknowns*.
+
+The answer has to come from telemetry you can slice by any dimension after the fact. A pre-aggregated counter such as `http_errors_total` tells you that errors went up and nothing more, because the per-request details were summed away before storage. A **wide event** keeps those details: one structured record per request with many attributes, for example 50 of them (user tier, region, build ID, feature flags, database shard, upstream service). Filtering those records by cart size answers the Frankfurt question without a redeploy. Data of this shape is high-dimensional, because each event has many attributes, and high-cardinality, because an attribute such as user ID takes millions of distinct values. Charity Majors argues for this shape: prefer wide events with many dimensions over many narrow pre-aggregated metrics.
+
+Observability buys faster diagnosis of novel failures, which lowers MTTR, the mean time to recover that [fundamentals](/study/system-design/fundamentals-and-framework#availability-math-mtbf-mttr-and-the-cost-of-nines) defined. The gain is largest in microservices, where a failure is often an emergent interaction between services rather than one crashed machine. You pay in storage and indexing, and unbounded cardinality can bankrupt a metrics system, as the [metrics section](#metrics-counters-gauges-histograms-and-cardinality) shows. Lean on monitoring for a stable, well-understood system such as a single database or a batch job, where the failure modes can be listed and cheap dashboards cover them. Lean on observability for distributed microservices with high change velocity, novel failure modes and tight MTTR requirements. Modern practice does both: cheap aggregate metrics for alerting, and rich events and traces for investigation.
+
+Choosing what to collect starts with where you watch from: inside the process, or from outside it as a user would.
 
 ---
 
 ## White-box versus black-box monitoring, synthetic monitoring and RUM
 
-**Intuition.** There are two vantage points to watch a system from. **White-box** monitoring
-looks *from inside the process* — signals the code emits about its own guts (queue depth, GC
-pauses, cache hit rate, connection-pool waiters). **Black-box** monitoring looks *from the
-outside as a user would* — you fire a request at the front door and see what comes back,
-with zero knowledge of internals. The Google SRE dichotomy: white-box tells you *why* it is
-sick; black-box tells you *whether users can actually reach it right now*. You need both,
-and they catch different failures.
+*Used to choose external probes that page on user-facing reachability and internal signals that explain the cause.*
 
-**Why you can't skip black-box.** Every white-box signal comes from *your* process. If DNS
-is misconfigured, the CDN is down, a load balancer certificate expired, or a whole region is
-unroutable, your process may be perfectly healthy and reporting green — while every real user
-gets an error. A white-box dashboard literally cannot see a failure that happens *before the
-request reaches your code*. Black-box probes sit outside that boundary and catch exactly
-those third-party, network, DNS, TLS, and edge failures.
+*Used to decide which probes page on user reachability and which signals explain internal cause, so paging covers failures that happen before your code runs.*
 
-**Two flavors of black-box telemetry:**
-- **Synthetic monitoring (active probing).** Scripted robots hit your endpoints on a schedule
-  (uptime pings, a full scripted login-and-checkout journey) from multiple geographic
-  vantage points. It answers "is the critical path up *right now*, from Frankfurt, over the
-  real internet?" — and it works even at 3 a.m. with zero real traffic, so it detects an
-  outage before the first customer does. Downside: it is a fixed script — it only tests the
-  journeys you thought to script and gives no visibility into the actual population of users.
-- **Real User Monitoring (RUM, passive).** Telemetry captured *from real browsers/apps* —
-  actual page-load times, Core Web Vitals, JS errors, per-device/geo/browser breakdowns. It
-  reflects the true user population (that one slow Android build in one region) but only
-  reports on paths users actually exercised, and goes quiet exactly when traffic dies —
-  which is when you most need a signal.
+A process can report healthy while every user gets an error, so you need probes from outside the process as well as signals from inside it.
 
-**Trade-off.** White-box + RUM give root cause and real-population truth but are blind to
-"the door is locked before anyone reaches my code." Synthetic/black-box catches
-up-or-down and external-dependency failures with a constant heartbeat but tells you nothing
-about *why* and can't see the long tail of real-user diversity. The senior answer is: page
-on black-box/synthetic "is the user journey up" as the outermost safety net, use white-box
-+ RUM to diagnose and to understand the real population, and never rely on only one.
+Suppose a load balancer's TLS certificate expires at night. Every request fails at the edge, before it reaches your code, and your service's own metrics stay green because the service receives nothing to fail on. **White-box monitoring** reads the signals code emits about its own internals: queue depth, GC pauses, cache hit ratio, connection-pool waiters. Every white-box signal comes from your process, so it cannot see a failure that happens before the request reaches your code.
+
+**Black-box monitoring** watches from outside, as a user would: it sends a request to the front door and checks what comes back, with no knowledge of internals. In the Google SRE framing, white-box tells you *why* the system is sick, and black-box tells you *whether users can reach it right now*. You need both, because they catch different failures. Black-box probes sit outside the boundary white-box cannot cross, so they catch DNS misconfiguration, a CDN outage, an expired load-balancer certificate, an unroutable region, and other third-party, network, TLS and edge failures.
+
+Black-box telemetry comes in two forms, and each one exists because the other has a blind spot. At 3 a.m. real traffic can drop to zero, so a signal built from real user requests has nothing to report. **Synthetic monitoring** fills that gap with active probing: scripted robots call your endpoints on a schedule, from an uptime ping to a full scripted login-and-checkout journey, from several geographic vantage points. It answers whether the critical path is up right now, from Frankfurt, over the real internet. Because it runs with zero real traffic, it detects an outage before the first customer does. Its limit is the script: it tests only the journeys someone thought to write down, and it shows nothing about the actual population of users.
+
+Now suppose one Android build in one region loads pages slowly. No script runs that build, so the synthetic probes stay green. **Real User Monitoring (RUM)** captures telemetry passively from real browsers and apps: actual page-load times, Core Web Vitals, JavaScript errors, broken down by device, geography and browser. It reflects the true user population, including that slow build. It reports only on paths users exercised, though, and it goes quiet exactly when traffic dies, which is when you most need a signal.
+
+White-box signals and RUM give root cause and the real-population picture, and both are blind when the door is locked before anyone reaches your code. Synthetic probes give a constant heartbeat for up-or-down and external-dependency failures, and they tell you nothing about why, or about the long tail of real-user diversity. Page on a synthetic or black-box check that the user journey is up, as the outermost safety net. Use white-box signals and RUM to diagnose and to understand the real population. Relying on only one of them leaves a whole class of failure unseen.
+
+Inside the process, telemetry takes three shapes with very different costs: metrics, logs and traces.
 
 ---
 
 ## The three pillars: metrics, logs, and traces
 
-**Intuition.** The three pillars are three *complementary* views of the same system:
+*Used to pick the signal for each job: metrics to detect and page, traces to localize, logs to explain the root cause.*
 
-- **Metrics** — numeric time series (counters, gauges, histograms), cheap, aggregatable,
-  great for dashboards and alerts. "*How much / how many / how fast*, over time."
-- **Logs** — discrete, timestamped event records, high detail, great for root-cause
-  forensics. "*What exactly happened at this moment.*"
-- **Traces** — the causal path of one request across many services, with timing per hop.
-  "*Where did the time/error go across the call graph.*"
+*Used to pick the signal for each job: metrics to detect and page, traces to localize the hop, logs to explain the root cause.*
+
+Metrics tell you that something is wrong and page you, traces tell you where, and logs tell you why.
+
+Return to the 800 ms p99. A metric shows the error rate up and the p99 latency at 800 ms, and an alert fires. A trace of one slow request shows the time going to the `payment-svc -> fraud-db` span. That service's logs give the cause: the `fraud-db` connection pool is exhausted, with N waiters. The three signals are complementary views of the same system:
+
+- Metrics are numeric time series (counters, gauges, histograms). They are cheap and aggregatable, which makes them the basis for dashboards and alerts. They answer how much, how many and how fast, over time.
+- Logs are discrete, timestamped event records with high detail, used for root-cause forensics. They answer what exactly happened at one moment.
+- Traces record the causal path of one request across many services, with the timing of each hop. They answer where the time or the error went in the call graph.
 
 ```mermaid
 flowchart TD
@@ -109,10 +74,7 @@ flowchart TD
     LOGS -->|"root cause: exact error/context"| L_OUT["fraud-db: connection pool exhausted, N waiters"]
 ```
 
-The canonical workflow: **metrics tell you *that* something is wrong and page you; traces
-tell you *where*; logs tell you *why*.** Correlation IDs stitch all three together.
-
-**How it works / cost profile.**
+A correlation ID carried by all three signals for one request stitches them together; the [logging section](#structured-logging-and-correlation-ids) builds it. The three differ most in cost per unit and in how they fail at volume:
 
 | Pillar  | Data shape          | Cost per unit | Cardinality risk | Query pattern            | Retention typical |
 |---------|---------------------|---------------|------------------|--------------------------|-------------------|
@@ -120,115 +82,80 @@ tell you *where*; logs tell you *why*.** Correlation IDs stitch all three togeth
 | Logs    | Text/JSON events    | Medium-high   | Low-medium       | Search / filter          | Days-weeks        |
 | Traces  | Span trees          | High (raw)    | Medium           | Per-request drill-down   | Days (sampled)    |
 
-**Trade-offs.**
-- **Metrics:** cheapest and most aggregatable, ideal for alerting and SLOs, but they are
-  *pre-aggregated* — you lose per-request detail and cannot slice by a dimension you
-  didn't add as a label. Adding labels blows up cardinality.
-- **Logs:** maximum detail, arbitrary structure, but expensive at volume and slow to
-  query at scale; unstructured logs are a nightmare to correlate.
-- **Traces:** unmatched for latency attribution across services, but heavy — almost always
-  sampled, so you may not have the trace for *this specific* incident.
-- **Modern convergence:** OpenTelemetry treats all three as unified signals, and vendors
-  (Honeycomb, wide events; Grafana's metrics-logs-traces correlation; ClickHouse-backed
-  stores) increasingly derive metrics from events and link traces<->logs automatically.
-  Some argue "three pillars" is dated and the real unit is the **wide event** you can
-  aggregate (metric), read (log), or connect (trace).
+Metrics are the cheapest and most aggregatable signal, which makes them the place for alerting and SLOs. They are pre-aggregated, so per-request detail is gone, and you cannot slice by a dimension you did not add as a label. Adding labels raises cardinality. Logs carry maximum detail in any structure you like, and they are expensive at volume and slow to query at scale; unstructured logs are hard to correlate. Traces attribute latency across services better than either, and they are heavy. Almost every system samples them, so the trace for this specific incident may be gone.
+
+The pillars are converging. OpenTelemetry treats all three as one set of signals. Vendors follow the same direction: Honeycomb builds on wide events, Grafana correlates metrics, logs and traces, and ClickHouse-backed stores increasingly derive metrics from events and link traces to logs automatically. Some practitioners argue that "three pillars" is dated and that the real unit is the wide event, which you can aggregate into a metric, read as a log, or connect into a trace.
+
+Metrics stay the cheapest pillar until one label multiplies their series count, so their types and labels come next.
 
 ---
 
 ## Metrics: counters, gauges, histograms and cardinality
 
-**Intuition.** A metric is a named number sampled over time, tagged with **labels**
-(dimensions). `http_requests_total{service="checkout", method="POST", status="500"}`.
+*Used to choose metric types that aggregate correctly and labels that stay bounded, so time-series storage stays affordable.*
 
-**Metric types.**
-- **Counter** — monotonically increasing (requests served, bytes sent). You query its
-  *rate* (`rate()`), never its absolute value.
-- **Gauge** — a value that goes up and down (queue depth, memory in use, temperature).
-- **Histogram** — buckets of observations (request durations), letting you compute
-  percentiles (p50/p90/p99). Prometheus histograms are cumulative buckets; you compute
-  quantiles at query time with `histogram_quantile()`.
-- **Summary** — client-side computed quantiles; cheaper to query but *not aggregatable*
-  across instances (you cannot average percentiles). Prefer histograms when you need to
-  aggregate across replicas.
+*Used to choose metric types that aggregate correctly and labels that stay bounded, which keeps the metrics store from running out of memory.*
 
-**Percentiles matter more than averages.** A mean latency of 50ms can hide that 1% of
-requests take 2s. Always alert and SLO on percentiles (p99, p99.9) and understand **tail
-amplification**: in a page composed of 100 *independent* backend calls, the chance that at
-least one call lands in the slow p99 tail is `1 - 0.99^100 ≈ 0.63` — so **roughly 2 in 3
-(63%) page renders** hit a p99-latency call, not "nearly every" one but far more than the
-1% intuition suggests. Push to 250 calls and it is `1 - 0.99^250 ≈ 92%`. This is the
-classic Dean and Barroso result ("The Tail at Scale"), and it is why Google measures — and
-optimizes — the "long tail" rather than the average.
+Each metric type answers a different question about a number, and each label multiplies the number of series you store.
 
-**Cardinality — the number one metrics footgun.** Cardinality = the number of unique
-label-value combinations = number of distinct time series. Each unique combination is a
-separate series stored in memory/index. `user_id` as a label with 10M users x 5 other
-labels = tens of millions of series -> OOMs the TSDB. **Rule: labels must be
-bounded/low-cardinality** (status code, region, endpoint template `/users/{id}` not
-`/users/12345`). Put high-cardinality identifiers in logs/traces (which are indexed
-differently), not metric labels.
+A metric is a named number sampled over time and tagged with **labels**, the dimensions you filter and group by. For example, `http_requests_total{service="checkout", method="POST", status="500"}` counts failed checkout POSTs. The right type depends on how the value moves and on whether you must combine it across instances.
 
-**Trade-offs.**
-- **More labels = more query power but exponential cardinality cost.** Each new label
-  multiplies series count by its distinct values.
-- **Histogram vs summary:** histograms aggregate across instances and let you change
-  quantiles at query time, but cost more series (one per bucket) and quantile accuracy
-  depends on bucket boundaries. Summaries are cheap and accurate per-instance but cannot
-  be aggregated. Interview answer: **use histograms** for anything you'll aggregate.
-- **Push vs pull collection:** Prometheus *pulls* (scrapes) targets — simple service
-  discovery, easy "is it up" (scrape fails = down), but hard for short-lived jobs and
-  through NAT/firewalls. Push (StatsD, OTLP push, Prometheus Pushgateway) suits batch
-  jobs and serverless but needs the collector to handle bursts and you lose free liveness
-  signal. Pick pull for long-lived services, push for ephemeral/batch/edge.
+A **counter** only increases, as with requests served or bytes sent. It restarts from zero when the process restarts, so you query its *rate* with `rate()` and never read its absolute value.
+
+A **gauge** goes up and down, as with queue depth, memory in use or temperature. You read its current value.
+
+A **histogram** sorts observations such as request durations into buckets, which lets you compute percentiles (p50, p90, p99). Prometheus histograms use cumulative buckets, and `histogram_quantile()` computes the quantile at query time.
+
+A **summary** computes quantiles in the client. It is cheaper to query and is *not aggregatable* across instances, because you cannot average percentiles. Prefer histograms whenever you need to aggregate across replicas.
+
+Alert and set SLOs on percentiles such as p99 and p99.9. A mean latency of 50 ms can hide 1% of requests taking 2 s. [Fundamentals](/study/system-design/fundamentals-and-framework#tail-latency-percentiles-and-coordinated-omission) worked the fan-out arithmetic. If a page makes 100 *independent* backend calls, the probability that at least one call lands in the p99 tail is `1 - 0.99^100 ≈ 0.63`. That is about 2 in 3 renders (63%): fewer than "nearly every" render, and far more than the 1% intuition suggests.
+
+At 250 calls the probability is `1 - 0.99^250 ≈ 92%`. This **tail amplification** is the classic Dean and Barroso result ("The Tail at Scale"), and it is why Google measures and optimizes the long tail rather than the average.
+
+### What a label costs: series multiplication
+
+Suppose an engineer adds `user_id` as a label to debug one customer. With 10M users and 5 other labels, each user creates its own set of series, tens of millions in total, and the time-series database (TSDB) runs out of memory. **Cardinality** is the number of unique label-value combinations, which equals the number of distinct time series. Each combination is a separate series stored in memory and in the index, so each new label multiplies the series count by its number of distinct values.
+
+The rule follows from that multiplication: every label must be bounded and low-cardinality, such as status code, region, or the endpoint template `/users/{id}` rather than `/users/12345`. High-cardinality identifiers belong in logs and traces, which index them per event instead of creating a series for each value. More labels buy more query power, and the series count grows exponentially with them.
+
+The histogram-or-summary choice has the same shape. Histograms aggregate across instances and let you change the quantile at query time. They cost more series, one per bucket, and their quantile accuracy depends on where the bucket boundaries fall. Summaries are cheap to query and accurate per instance and cannot be aggregated. Use a histogram for anything you will aggregate. How the numbers reach the store, by pull or by push, is a separate choice covered with [Prometheus](#prometheus-grafana-and-the-metrics-stack).
+
+Metrics drop per-request detail by design, so that detail lives in logs, which need structure before anyone can search them.
 
 ---
 
 ## Structured logging and correlation IDs
 
-**Intuition.** A log is a record of an event. **Structured logging** means emitting logs
-as key-value/JSON (`{"ts":..., "level":"ERROR", "trace_id":"abc", "user_tier":"gold",
-"msg":"payment declined", "err_code":"INSUFFICIENT_FUNDS"}`) instead of free-text
-`"payment declined for user"`. Structure makes logs *queryable and aggregatable* rather
-than requiring brittle regex/grep.
+*Used to make logs queryable and to join one request's logs and trace across every service by trace ID.*
 
-**Correlation / trace IDs.** In a distributed system one user action fans out across
-dozens of services. A **correlation ID** (or `trace_id`) generated at the edge (API
-gateway) and propagated via headers (e.g., W3C `traceparent`) through every downstream
-call lets you gather *all* logs for one request across all services. Without it, logs
-from 30 services are unjoinable noise. This is the glue that connects logs to traces
-(same `trace_id`) and lets you jump from a trace span straight to that span's logs.
+*Used to make logs queryable, and to join one request's logs across services through the same trace ID that traces use.*
 
-**How it works at scale.** Apps log to stdout -> a collector/agent (Fluent Bit, Vector,
-OTel Collector) ships to a store (Elasticsearch/OpenSearch, Loki, ClickHouse, Splunk,
-CloudWatch Logs). **Loki** indexes only labels (cheap) and brute-forces the log body;
-Elasticsearch indexes everything (fast arbitrary search, expensive). Log **levels**
-(DEBUG/INFO/WARN/ERROR) and **sampling** control volume.
+A log line becomes queryable when it is structured, and joinable across services when it carries the request's ID.
 
-**Trade-offs.**
-- **Structured vs unstructured:** structured is queryable, machine-parseable, and
-  correlatable but more verbose and requires discipline (schema drift is real).
-  Unstructured is easy to write, painful to operate at scale.
-- **Log everything vs sample:** full logs give complete forensics but at high volume cost
-  10x+ metrics and can dominate the observability bill. Sample/aggregate high-volume INFO
-  logs; always keep ERRORs. Dynamic sampling (keep 100% of errors, 1% of successes) is
-  common.
-- **Index-heavy (Elasticsearch) vs index-light (Loki):** ES gives fast full-text search
-  at high storage/compute cost; Loki is cheap to store but slow for ad-hoc body search.
-  Pick ES/OpenSearch when investigation speed dominates, Loki when volume/cost dominates
-  and you mostly filter by labels.
-- **PII risk:** logs are the top source of accidental PII/secret leakage; structured
-  logging plus field-level redaction is a compliance requirement, not a nicety.
+The line `"payment declined for user"` names no user, no reason and no request. Finding every such line takes a brittle regex that breaks when someone rewords the message. **Structured logging** emits each event as key-value pairs or JSON instead: `{"ts":..., "level":"ERROR", "trace_id":"abc", "user_tier":"gold", "msg":"payment declined", "err_code":"INSUFFICIENT_FUNDS"}`. Each field can be filtered and aggregated, so counting declines by `err_code` for gold-tier users becomes a query rather than a grep.
+
+One user action can fan out across 30 services, and each service writes its own logs. Without a shared key, the logs from those 30 services cannot be joined, and the request's story is scattered noise. A **correlation ID** is that key: an ID generated at the edge, usually the API gateway, and propagated in headers (for example W3C `traceparent`) through every downstream call, so you can gather *all* logs for one request across all services. When the correlation ID is the `trace_id`, the same value connects the logs to the trace, and you can jump from a trace span straight to that span's logs.
+
+At scale, applications log to stdout, and an agent or collector (Fluent Bit, Vector, the OTel Collector) ships the lines to a store: Elasticsearch/OpenSearch, Loki, ClickHouse, Splunk or CloudWatch Logs. Stores differ in what they index. Loki indexes only labels, which is cheap, and brute-forces the log body at query time. Elasticsearch indexes everything, which makes arbitrary search fast and storage expensive. Log levels (DEBUG, INFO, WARN, ERROR) and sampling control volume.
+
+Structured logs are queryable, machine-parseable and correlatable, and they cost verbosity and discipline, because schema drift is real. Unstructured logs are easy to write and painful to operate at scale. Logging everything gives complete forensics, but at high volume logs cost 10x or more what metrics cost and can dominate the observability bill. Sample or aggregate high-volume INFO logs and always keep ERRORs. Dynamic sampling, keeping 100% of errors and 1% of successes, is common. Pick Elasticsearch/OpenSearch when investigation speed dominates, because full-text search is fast at high storage and compute cost. Pick Loki when volume and cost dominate and you mostly filter by labels, accepting slow ad-hoc search of log bodies.
+
+> [!WARNING]
+> Redaction is easy to file as a later cleanup step, and that is how personal data ends up in a 30-day log store. Logs are the top source of accidental PII and secret leakage. Structured logging makes field-level redaction possible, because a collector can mask or drop a named field before storage, and that redaction is a compliance requirement.
+
+The trace ID joins a request's logs; the trace itself records how long each hop took, which is what the 780 ms timeline page was missing.
 
 ---
 
 ## Distributed tracing and OpenTelemetry
 
-**Intuition.** A **trace** represents one request's journey through the system as a tree
-of **spans**. Each span = one unit of work (an HTTP handler, a DB query, an RPC) with a
-start time, duration, attributes, and a parent span id. The root span is the edge
-request; children are downstream calls. Traces answer "where did the 800ms go?" and
-"which service returned the error?" in a call graph humans can't hold in their head.
+*Used to split one request's latency into per-hop spans and to supply the context that sampling, exemplars, and backend choice build on.*
+
+*Used to split one request's latency into per-hop spans, which settles the 780 ms page and feeds the sampling and exemplar choices that follow.*
+
+A trace splits one request's total time into per-hop records, so a 780 ms request shows which hop spent the time.
+
+The timeline page from the previous topic shipped with a 780 ms p99 while every service's average looked healthy. An average over all requests hides the slow ones, and a per-service metric cannot say which downstream call made one particular request slow. What was missing is a record, for each request, of what every hop cost. The figure shows one 780 ms checkout request recorded that way.
 
 ```mermaid
 flowchart TD
@@ -241,59 +168,51 @@ flowchart TD
     checkout --> inventory["inventory-svc — 60ms"]
 ```
 
-**Context propagation.** The magic is passing the `trace_id` + `span_id` across process
-boundaries. The **W3C Trace Context** standard (`traceparent`/`tracestate` HTTP headers)
-is the modern portable format (older: B3 for Zipkin). **Baggage** propagates arbitrary
-key-value context (e.g., `tenant_id`) alongside the trace so downstream services can tag
-their own telemetry.
+Each box is a **span**: one unit of work, such as an HTTP handler, a database query or an RPC, with a start time, a duration, attributes and the ID of its parent span. The root span is the edge request, and its children are downstream calls.
 
-**OpenTelemetry (OTel).** The vendor-neutral CNCF standard (merger of OpenTracing +
-OpenCensus) for generating traces, metrics, and logs. Components:
-- **SDKs/auto-instrumentation** per language emit spans.
-- **OTLP** — the wire protocol.
-- **OTel Collector** — a pipeline (receivers -> processors -> exporters) that ingests,
-  batches, filters, samples, and fans out telemetry to backends. Decouples apps from
-  vendors (swap Jaeger for Datadog without touching app code).
-- **Backends:** Jaeger, Zipkin, Tempo, Datadog, Honeycomb, X-Ray.
+A **trace** is the tree of spans for one request. Read this one top-down: `checkout-svc` spent 740 ms, `payment-svc` spent 520 ms of that, and the `fraud-db` query spent 480 ms inside `payment-svc`. The other two children took 40 ms and 60 ms, so the slow span is the fraud query. A trace answers "where did the 780 ms go?" and "which service returned the error?" in a call graph too large to hold in your head.
 
-**Trade-offs.**
-- **Gain:** cross-service latency attribution and dependency mapping that metrics/logs
-  can't give; kills "it's not my service" finger-pointing.
-- **Give up:** instrumentation effort (though auto-instrumentation helps), performance
-  overhead (context propagation + span creation), and *cost* — raw traces are huge, so
-  you sample (next section) and may miss the incident's trace.
-- **OTel vs vendor agent:** OTel avoids lock-in and unifies signals but is younger, more
-  DIY, and you run the Collector yourself. A proprietary agent (Datadog) is turnkey but
-  locks you in and bills aggressively. Modern default: instrument with OTel, export
-  wherever.
-- **Jaeger vs Zipkin vs Tempo:** Zipkin is the simplest/oldest; Jaeger is the CNCF
-  standard with richer UI and adaptive sampling; **Grafana Tempo** stores traces in
-  object storage (very cheap) and relies on trace-id lookup from logs/metrics rather than
-  heavy indexing — cheap but you need exemplars/logs to find the trace.
+The tree exists only if each service knows which trace and which parent a call belongs to. `payment-svc` creates its span in its own process. Unless the incoming call tells it the trace ID and the caller's span ID, its span floats free and the tree breaks at that hop. **Context propagation** passes the `trace_id` and `span_id` across every process boundary along with the call. So the answer to what a request must carry through every hop is its trace ID and its parent span ID.
+
+The **W3C Trace Context** standard carries those IDs in the `traceparent` and `tracestate` HTTP headers, and it is the modern portable format; the older B3 headers did the same job for Zipkin.
+
+Downstream services sometimes need request context that is not timing, such as the tenant a request belongs to, so they can tag their own telemetry. **Baggage** propagates arbitrary key-value pairs, for example `tenant_id`, alongside the trace. It travels in headers to every hop, so keep it small and free of sensitive values.
+
+Instrumenting 30 services with each vendor's own agent ties every service to that vendor. **OpenTelemetry (OTel)** is the vendor-neutral CNCF standard, formed by merging OpenTracing and OpenCensus, for generating traces, metrics and logs. Per-language SDKs and auto-instrumentation emit spans. OTLP is the wire protocol. The OTel Collector is a pipeline of receivers, processors and exporters that ingests, batches, filters, samples and fans out telemetry to backends such as Jaeger, Zipkin, Tempo, Datadog, Honeycomb and X-Ray. Because applications talk only to the Collector, you can swap Jaeger for Datadog without touching application code.
+
+```mermaid
+flowchart LR
+    sdk["SDKs / auto-instrumentation"] -->|"OTLP"| recv["Collector receivers"]
+    recv --> proc["Collector processors: batch, filter, sample"]
+    proc --> exp["Collector exporters"]
+    exp --> backends["Jaeger, Zipkin, Tempo, Datadog, Honeycomb, X-Ray"]
+```
+
+### What tracing costs: overhead, lock-in and backends
+
+The 780 ms trace above holds six spans, and a request that touches 30 services produces at least 30, each with timestamps and attributes, on every request. Tracing gives cross-service latency attribution and dependency mapping that metrics and logs cannot give, and it ends "it's not my service" finger-pointing. The price is instrumentation effort, which auto-instrumentation reduces, and performance overhead from context propagation and span creation. The larger price is cost: raw traces are huge, so you sample them, as the next section describes, and you may miss the incident's trace.
+
+OTel avoids lock-in and unifies the signals. It is younger and more do-it-yourself, and you run the Collector yourself. A proprietary agent such as Datadog's is turnkey, locks you in, and bills aggressively. The modern default is to instrument with OTel and export wherever you like.
+
+Backends differ in what they index. Zipkin is the simplest and oldest. Jaeger is the CNCF standard, with a richer UI and adaptive sampling. Grafana Tempo stores traces in object storage, which is very cheap, with minimal indexing. The cheapest way in is a trace ID from logs, metrics or exemplars, and TraceQL search covers the rest at a higher query cost.
+
+Raw traces are the heaviest signal, so most of them are dropped on purpose, and the question becomes when to decide which ones to keep.
 
 ---
 
 ## Sampling: head-based versus tail-based
 
-**Intuition.** Keeping every trace at scale (millions/sec) is prohibitively expensive and
-mostly redundant — 99% of requests are healthy and identical. **Sampling** keeps a
-representative or interesting subset.
+*Used to keep rare error and slow traces while dropping most healthy ones inside a fixed pipeline budget.*
 
-**Head-based sampling.** Decide at the *start* of the trace (at the root, before you know
-the outcome), usually **probabilistically** by hashing the trace id (e.g., keep 1%).
-Because the decision is deterministic on trace id, either the whole trace is kept or none
-of it — no broken traces. Cheap, simple, stateless, done in the SDK.
-*Downside:* you cannot say "keep all errors/slow traces" because you decide before you
-know if it errored. You will drop most of the rare, interesting traces.
+*Used to keep the error and slow traces that matter while dropping most healthy ones, within a fixed pipeline budget.*
 
-**Tail-based sampling.** Buffer all spans of a trace until it completes, *then* decide
-based on the whole trace: keep it if it errored, if latency > p99, if it touched a
-specific tenant, etc. Done in the Collector (stateful). Captures the interesting traces.
-*Downside:* the Collector must hold all in-flight spans in memory and reassemble traces
-across nodes — expensive, stateful, hard to operate at scale, and adds latency to the
-decision (you buffer until the trace ends).
+Deciding before a trace finishes is cheap and blind to errors, and deciding after it finishes keeps the errors at the price of memory.
 
-**Trade-offs summary.**
+Keeping every trace at scale, millions per second, is prohibitively expensive and mostly redundant, because 99% of requests are healthy and look alike. **Sampling** keeps a representative or interesting subset.
+
+The cheapest place to decide is the root span, when the request arrives. **Head-based sampling** decides there, before the outcome is known, usually probabilistically by hashing the trace ID (keep 1%, for example). The decision is deterministic on the trace ID, and the root's decision also travels downstream in the `traceparent` sampled flag. When every service honors the flag or hashes the same trace ID, either the whole trace is kept or none of it, and no trace is broken. It is cheap, simple and stateless, and it runs in the SDK. Its blind spot follows from its timing: it decides before it knows whether the request errored, so it cannot keep all errors, and it drops most of the rare, interesting traces.
+
+Suppose instead you must store every trace that contains an error, and errors are rare. A 1% head sample keeps about 1 in 100 of them. **Tail-based sampling** waits: it buffers all spans of a trace until the trace completes, then decides on the whole trace, keeping it if it errored, if its latency exceeded p99, or if it touched a specific tenant. It runs in the Collector and is stateful, and it captures the interesting traces. The Collector must hold all in-flight spans in memory and reassemble traces across nodes, which is expensive and hard to operate at scale, and the decision is delayed until the trace ends.
 
 | Aspect            | Head-based (probabilistic)     | Tail-based                          |
 |-------------------|--------------------------------|-------------------------------------|
@@ -304,61 +223,52 @@ decision (you buffer until the trace ends).
 | Broken traces     | Never                          | Possible if spans routed to diff nodes without consistent-hash on trace id |
 | Best when         | Uniform traffic, cost-sensitive| Need to catch rare errors/slow tails|
 
-Common production pattern: **head-sample aggressively to protect the pipeline, then
-tail-sample** in the Collector to guarantee all error/slow traces survive. Also emit
-**exemplars**. An exemplar is a first-class Prometheus/OpenTelemetry feature: a concrete
-`trace_id` attached to a *specific sample inside a histogram bucket* (e.g. one of the
-requests that landed in the p99 latency bucket). So when you see the p99 spike on a
-dashboard, clicking it jumps straight to an *actual slow trace* for that spike — it is the
-fix for "I have the metric showing something is slow, but head-sampling already dropped the
-trace I need." Exemplars survive sampling because the kept trace is the one the metric links
-to.
+A common production pattern combines them: head-sample aggressively to protect the pipeline, then tail-sample in the Collector to keep the error and slow traces. The OpenTelemetry docs describe this pairing for very high-volume services. The tail stage sees only what the head stage kept, so its guarantee to keep every error covers only traces the head sampler passed.
+
+### Where tail sampling breaks: split traces and the trace you need
+
+Spread tail sampling over 10 Collector instances behind a plain load balancer, and the spans of one trace land on different instances. No instance sees the whole trace, and each decides on a fragment, which is the table's "Possible" broken-trace row. One Collector cannot hold every in-flight span for a large system, so a fleet is unavoidable. The fix is a routing step that hashes the trace ID, so every span of one trace reaches the same instance.
+
+A second gap remains. A dashboard shows a p99 spike, and the trace you need to explain it was dropped by head sampling. An **exemplar** closes that gap: a concrete `trace_id` attached to a *specific sample inside a histogram bucket*, for example one of the requests that landed in the p99 latency bucket. Exemplars are a first-class Prometheus and OpenTelemetry feature. Clicking the spike jumps straight to an actual slow trace for that spike.
+
+Exemplars survive sampling because the kept trace is the one the metric links to. OpenTelemetry's default exemplar filter, `TraceBased`, makes a measurement eligible only when it is recorded inside a sampled trace. Prometheus stores exemplars only when started with `--enable-feature=exemplar-storage`; it is off by default. The link holds only while the trace is stored, so a tail sampler that later drops that trace as healthy leaves its exemplar pointing at nothing.
+
+Sampling decides which data survives; deciding which measurements to look at first is the job of three checklists.
 
 ---
 
 ## RED, USE, and the Four Golden Signals
 
-Three checklists for "what do I actually measure?" — they are complementary lenses, not
-competitors.
+*Used to choose the first metrics for every service and every resource, exposing user pain and emerging saturation.*
 
-**RED (services / request-driven, per Tom Wilkie):**
-- **R**ate — requests per second.
-- **E**rrors — failed requests per second (or error ratio).
-- **D**uration — latency distribution (percentiles).
-RED is the *user's / customer's* view of a service and maps directly to SLIs. Apply it
-uniformly to every request-serving microservice for a consistent operational view.
+*Used to choose the first metrics for every service and every resource, so both user pain and a saturated resource show up.*
 
-**USE (resources / machine view, per Brendan Gregg):**
-- **U**tilization — % time the resource was busy (CPU, disk, NIC).
-- **S**aturation — extra work that can't be serviced yet (run-queue length, queue depth).
-- **E**rrors — error events for that resource.
-USE is applied to every *resource* (CPU, memory, disk, network, connection pools). Great
-for finding a *saturated resource* bottleneck. Gregg: "solves ~80% of server issues with
-5% of effort."
+RED watches a service from the user's side, USE watches each resource from the machine's side, and the Four Golden Signals add saturation to RED.
 
-**Four Golden Signals (Google SRE):** Latency, Traffic, Errors, **Saturation**.
-Essentially RED + saturation. This is the most quoted checklist for user-facing services.
+Checkout's error rate rises while every CPU sits well below its limit: a request-level view sees the pain, and a machine-level view sees nothing. Reverse it, with a connection pool full of waiters while requests still succeed, and the machine-level view sees the problem first. The three checklists below answer one question, what to measure first, and they are complementary lenses rather than competitors.
 
-**Trade-offs / when to use which.**
-- **RED / Golden Signals** for request-driven services and SLOs (the outside-in, user
-  view). Won't tell you *which resource* is the bottleneck.
-- **USE** for infrastructure and stateful/queue-driven systems (the inside-out, machine
-  view). Won't tell you if users are unhappy.
-- **RED is weak for batch/streaming/queue workers** (no "requests"); there, measure queue
-  lag/consumer lag, throughput, and USE on the workers.
-- Best practice: **RED for the service boundary + USE for its resources**, so you catch
-  both "users are seeing errors" and "the connection pool is saturated."
+**RED**, from Tom Wilkie, measures three things for every request-serving service: Rate (requests per second), Errors (failed requests per second, or the error ratio) and Duration (the latency distribution, as percentiles). RED is the customer's view of a service, and it maps directly to SLIs. Applied uniformly to every microservice, it gives a consistent operational view.
+
+**USE**, from Brendan Gregg, measures three things for every resource (CPU, memory, disk, network, connection pools): Utilization (the percentage of time the resource was busy), Saturation (extra work it cannot service yet, such as run-queue length or queue depth) and Errors (error events for that resource). It finds the saturated resource behind a bottleneck. Gregg reports that it "solves about 80% of server issues with 5% of the effort."
+
+Google SRE's **Four Golden Signals** are Latency, Traffic, Errors and Saturation, which is RED plus saturation. It is the most quoted checklist for user-facing services.
+
+Use RED or the Golden Signals for request-driven services and SLOs, the outside-in view. They will not name the bottleneck resource. Use USE for infrastructure and for stateful or queue-driven systems, the inside-out view. It will not tell you whether users are unhappy. RED is weak for batch, streaming and queue workers, which have no requests; there, measure queue lag or [consumer lag](/study/system-design/message-queues-and-async#consumer-groups-offsets-backpressure-and-consumer-lag), throughput, and USE on the workers. The usual combination is RED at the service boundary and USE on its resources, which catches both "users are seeing errors" and "the connection pool is saturated."
+
+Those checklists need a system that collects, stores and queries the numbers, and in open source that system is usually Prometheus.
 
 ---
 
 ## Prometheus, Grafana and the metrics stack
 
-**Intuition.** Prometheus is the de-facto open-source metrics system: a **pull-based**
-time-series database that scrapes `/metrics` HTTP endpoints, stores samples locally, and
-is queried with **PromQL**. Grafana is the visualization/dashboard layer on top (and over
-logs/traces too).
+*Used to decide how metrics are collected, queried, alerted on, retained, and scaled past one Prometheus server.*
 
-**Architecture.**
+*Used to pick how metrics are collected, stored, alerted on and scaled past one server, and what each step costs to run.*
+
+Prometheus pulls metrics from each target, stores them locally and evaluates alert rules, and it needs other systems to scale past one server.
+
+A checkout pod exposes its counters as plain text at a `/metrics` HTTP endpoint. **Prometheus**, the de facto open-source metrics system, is a pull-based time-series database: on a fixed interval it scrapes that endpoint and stores the samples locally. Grafana is the visualization and dashboard layer on top, and it reads logs and traces too.
+
 ```mermaid
 flowchart LR
     app["app /metrics"] -->|scrape| prom["Prometheus"]
@@ -369,46 +279,36 @@ flowchart LR
     prom -->|"query (PromQL)"| grafana["Grafana"]
     lts -->|"query (PromQL)"| grafana
 ```
-- **PromQL** computes `rate()`, aggregations, `histogram_quantile()` at query time.
-- **Recording rules** precompute expensive queries; **alerting rules** fire to
-  **Alertmanager**, which handles grouping, deduplication, silencing, and routing.
-- **Scaling out:** a single Prometheus is vertically limited and non-HA. **Thanos**,
-  **Cortex**, **Grafana Mimir**, and **VictoriaMetrics** add long-term object-storage
-  retention, global query across many Prometheus instances, HA, and downsampling.
 
-**Trade-offs.**
-- **Pull (Prometheus) vs push (StatsD/OTLP):** pull gives free liveness detection and
-  simple central config, but struggles with short-lived jobs, serverless, and clients
-  behind NAT (hence Pushgateway as an awkward bridge). Push handles ephemeral workloads
-  but shifts burst-handling and auth to the receiver and loses the free "target down"
-  signal.
-- **Local Prometheus vs Thanos/Mimir/Cortex:** local is dead simple and low-latency but
-  caps retention and has no HA/global view. The horizontally scalable options add
-  operational complexity and object-storage latency but give 13-month retention,
-  multi-tenancy, and dedup. Pick plain Prometheus for a single cluster/team; Mimir/Thanos
-  for org-wide, long-retention, HA metrics.
-- **Self-hosted vs managed (Grafana Cloud, Amazon Managed Prometheus, Datadog):**
-  self-hosting is cheaper at scale and avoids lock-in but is real operational load
-  (you're now running a stateful, cardinality-sensitive distributed DB). Managed is
-  turnkey but per-series/per-ingest billing can dwarf infra cost.
+Queries run in PromQL, Prometheus's query language, which computes `rate()`, aggregations and `histogram_quantile()` at query time. That flexibility has a cost: a dashboard panel computing a fleet-wide p99 recomputes it from raw samples on every refresh. A **recording rule** precomputes an expensive query on a schedule and stores the result as a new series.
+
+Alerting rules evaluate in Prometheus too. One failing database can trip the same alert on every pod that uses it, and dozens of pages for one cause is noise. **Alertmanager** receives the fired alerts and handles grouping, deduplication, silencing and routing to PagerDuty or Slack.
+
+A single Prometheus is vertically limited and non-HA: its history fits on one server's disk, and when that server dies its alerts stop. Thanos, Cortex, Grafana Mimir and VictoriaMetrics, fed by `remote_write`, add long-term retention, global query across many Prometheus instances and HA, and Thanos also downsamples. Thanos, Cortex and Mimir keep long-term data in object storage.
+
+### What each choice costs: pull, scale-out and managed services
+
+Prometheus pulls. Pull gives simple service discovery and central configuration, plus free liveness detection: a failed scrape means the target is down. Pull struggles with short-lived jobs, serverless functions and clients behind NAT or firewalls, and the Prometheus Pushgateway exists as an awkward bridge for them. Push (StatsD, OTLP push, Pushgateway) handles batch jobs, serverless and edge workloads. It shifts burst handling and authentication to the receiver, which must absorb bursts, and it loses the free "target down" signal. Pick pull for long-lived services in a cluster, and push for ephemeral, batch, serverless and edge workloads.
+
+A local Prometheus is simple and low-latency, and it caps retention and has no HA or global view. The horizontally scalable options add operational complexity and object-storage latency, and in return give retention of a year or more, multi-tenancy and deduplication. Pick plain Prometheus for a single cluster or team, and Mimir or Thanos for org-wide, long-retention, HA metrics.
+
+Self-hosting is cheaper at scale and avoids lock-in, and it is real operational load, because you are now running a stateful, cardinality-sensitive distributed database. Managed services (Grafana Cloud, Amazon Managed Service for Prometheus, Datadog) are turnkey, and their per-series or per-ingest billing can dwarf the infrastructure cost.
+
+With the numbers collected, the next question is what target they should meet and how much failure that target allows.
 
 ---
 
 ## SLI, SLO, SLA and error budgets
 
-**Definitions (memorize the distinction).**
-- **SLI (Indicator)** — a *measured* number describing service quality, usually a ratio
-  of *good events / valid events*. E.g., "fraction of HTTP requests served < 300ms and
-  non-5xx." Prefer good/total ratios; prefer percentiles over averages.
-- **SLO (Objective)** — the *target* for an SLI over a window. E.g., "99.9% of requests
-  succeed over 28 days." Internal goal.
-- **SLA (Agreement)** — a *contract* with customers that adds **consequences** (refunds,
-  penalties) for missing an SLO. The litmus test: *"what happens if we miss it?"* If money
-  changes hands, it's an SLA. Your internal SLO should be **stricter** than your SLA (keep
-  a safety margin).
+*Used to turn request counts into an SLI, a target, and an error budget whose remaining allowance drives release policy and alerts.*
 
-**Worked example — computing an availability SLI and its budget burn.** Say you define the
-SLI in PromQL as the fraction of non-5xx requests over the 28-day window:
+*Used to turn request counts into an SLI, a budget and a remaining allowance, which burn-rate alerts and launch freezes then act on.*
+
+An SLO turns into a count of failures the service may spend, and the count left decides whether to ship features or fix reliability.
+
+Over a 28-day window a service handled 1,000,000,000 requests, and 700,000 of them returned 5xx. [Fundamentals](/study/system-design/fundamentals-and-framework#sla-slo-sli-and-error-budgets) defined the three terms: the SLI is measured, the SLO is the target for it over a window, and the SLA is the contract that adds consequences. Here they become numbers. Measure the SLI as a ratio of good events to valid events, for example "fraction of HTTP requests served < 300ms and non-5xx," and prefer percentiles over averages. The SLO is an internal goal such as "99.9% of requests succeed over 28 days." The SLA adds refunds or penalties for missing it, and the test is "what happens if we miss it?" If money changes hands, it is an SLA. Keep the internal SLO stricter than the SLA, as a safety margin.
+
+Written in PromQL, the availability SLI is the fraction of non-5xx requests over the 28-day window:
 
 ```promql
 sum(rate(http_requests_total{status!~"5.."}[28d]))
@@ -416,28 +316,17 @@ sum(rate(http_requests_total{status!~"5.."}[28d]))
 sum(rate(http_requests_total[28d]))
 ```
 
-Plug in numbers. Over 28 days the service saw **1,000,000,000** requests and **700,000** of
-them returned 5xx. Good = 1,000,000,000 − 700,000 = 999,300,000.
+Plug in the counts. Good = 1,000,000,000 − 700,000 = 999,300,000.
 
-- SLI = 999,300,000 / 1,000,000,000 = **0.99930 = 99.93%**.
-- SLO = **99.9%**, so the allowed failures = 0.1% × 1,000,000,000 = **1,000,000** (the total
-  error budget for the window).
-- Failures used = 700,000. Budget consumed = 700,000 / 1,000,000 = **70% of the 28-day
-  budget** — you are *meeting* the SLO (99.93% ≥ 99.9%) but have already burned 70% of your
-  budget with a week still to go.
+- SLI = 999,300,000 / 1,000,000,000 = 0.99930 = 99.93%.
+- SLO = 99.9%, so the allowed failures = 0.1% × 1,000,000,000 = 1,000,000, the total error budget for the window.
+- Failures used = 700,000. Budget consumed = 700,000 / 1,000,000 = 70% of the 28-day budget. The service is *meeting* the SLO (99.93% ≥ 99.9%) and has already burned 70% of its budget with a week still to go. Read the counts as a window budgeted for 1,000,000,000 requests, with 700,000 failures reached on day 21.
 
-That last number is precisely what the burn-rate alerting section acts on: 70% consumed with
-time left is a "slow burn" you'd want a ticket for, not a page. This is how an abstract
-good/total ratio turns into a concrete reliability-vs-velocity decision.
+That last number is what the burn-rate alerting section acts on. Spending 70% with time left is a slow burn that deserves a ticket, and it does not deserve a page. This is how an abstract good/total ratio turns into a concrete decision between reliability and feature velocity.
 
-**Error budget.** `error_budget = 1 - SLO`. A 99.9% SLO permits 0.1% failures = the
-budget. Over 30 days that's ~43m 12s of allowed downtime; 99.99% -> ~4m 19s; 99.999% ->
-~26s. The budget is the **bridge between reliability and velocity**: as long as budget
-remains, ship features fast; when it's exhausted, freeze risky launches and spend
-engineering on reliability. It turns "how reliable?" from a religious argument into a
-data-driven policy jointly owned by product and SRE.
+The budget is `error_budget = 1 - SLO`. A 99.9% SLO permits 0.1% failures. Over 30 days that is about 43m 12s of allowed downtime; 99.99% allows about 4m 19s, and 99.999% about 26s. The budget links reliability to velocity: while budget remains, ship features fast; when it is exhausted, freeze risky launches and spend engineering time on reliability. Product and SRE own that policy jointly, so "how reliable?" is settled by data instead of argued from conviction.
 
-**The "nines" cheat sheet (downtime per 30-day month):**
+The nines, as downtime per 30-day month and per year:
 
 | Availability | Downtime / month | Downtime / year |
 |--------------|------------------|-----------------|
@@ -446,47 +335,40 @@ data-driven policy jointly owned by product and SRE.
 | 99.99%(4 nines) | ~4.32 min | ~52.6 min  |
 | 99.999%(5 nines)| ~25.9 s   | ~5.26 min  |
 
-**Trade-offs.**
-- **Higher SLO = exponentially higher cost.** Each extra nine typically requires
-  multi-region, more redundancy, and heroics. Don't buy nines users can't perceive — if
-  the client network is 99.9%, a 99.999% backend is invisible. Set SLOs from **what users
-  actually need**, not from current best-case performance.
-- **Too-tight SLO:** constant alert firing, budget always red, team burns out, velocity
-  frozen. **Too-loose SLO:** users unhappy but dashboards green.
-- **Over-achieving is also a trap:** if you consistently beat your SLO, users come to
-  depend on the *actual* performance (Google deliberately injects downtime into Chubby to
-  break false dependencies). Advertise conservatively; keep margin.
-- **Few SLOs, defensible ones.** Start loose, tighten over time. Too many SLOs dilute
-  focus and no one can defend them.
+### What the target costs: extra nines and over-achievement
+
+Each extra nine cuts the monthly allowance by a factor of ten, from 43.2 minutes to 4.32, and the cost of meeting it rises steeply. An extra nine typically requires multi-region deployment, more redundancy, and heroics. Do not buy nines users cannot perceive: if the client network is 99.9% available, a 99.999% backend is invisible to them. Set SLOs from what users need, not from the service's current best-case performance.
+
+An SLO that is too tight fires alerts constantly, keeps the budget red, burns the team out and freezes velocity. An SLO that is too loose leaves users unhappy while the dashboards stay green. Keep few SLOs, and make each one defensible: too many SLOs dilute focus, and no one can defend them. Start loose and tighten over time.
+
+> [!WARNING]
+> Beating the SLO every month looks like free reliability, and it creates a hidden dependency. Users build on the availability you deliver, not the one you promised, so they come to rely on it. Google's Chubby lock service introduced planned outages because it was overly available, which flushed out services that had wrongly assumed it would never go down. Advertise conservatively and keep a margin.
+
+A budget helps only if someone hears when it is burning fast, and a static error threshold hears either too much or too little.
 
 ---
 
 ## Alerting: symptom versus cause, and burn-rate alerts
 
-**Intuition.** An alert should mean: "a human needs to act *now*." The two failure modes
-are **missing real problems** (low recall) and **alert fatigue** from noise (low
-precision). Fatigue is dangerous: teams start ignoring pages and miss the real one.
+*Used to page only when the error budget burns fast enough to need a human now, and to route slow burns and causes elsewhere.*
 
-**Symptom vs cause alerting.** Alert on **symptoms users feel** (elevated error ratio,
-latency SLO burn) — not on **causes** (CPU 90%, a full disk, one pod restarting). High
-CPU may be totally fine if users are happy; a symptom alert catches problems regardless of
-cause and generates far fewer false pages. Keep cause signals for *dashboards and
-investigation*, not paging. Rule of thumb: **page on symptoms, ticket/dashboard on
-causes.**
+*Used to page only when the error budget is burning fast enough to need a human now, and to send slower burns to tickets.*
 
-**Burn-rate alerting on SLOs.** Instead of a static "error rate > 1%" threshold (which
-either pages too much or misses slow burns), alert on how fast you're **consuming the
-error budget**. Burn rate = 1 means you'll exactly exhaust the budget by the end of the
-SLO window; burn rate = 14.4 means you'll exhaust it in ~1/14.4 of the window (~2 days of a
-30-day window) — equivalently, it burns ~2% of the budget in a single hour (which is why the
-table below pairs 14.4x with "2% budget consumed" over a 1-hour window).
+Page on symptoms that burn the error budget fast, and send causes and slow burns to tickets and dashboards.
 
-**Multi-window, multi-burn-rate (the recommended pattern, from the SRE Workbook).**
-Combine a long and short window (short ~= 1/12 of long) at multiple burn rates so you get
-*fast* paging for severe burns and *slow* tickets for gentle ones, with the short window
-confirming the burn is still active (kills false positives, fast reset).
+An alert should mean that a human needs to act now. It fails in two directions: it misses a real problem (low recall), or it fires on noise (low precision). Noise is the dangerous one, because a team paged too often starts ignoring pages and misses the real one. That failure is **alert fatigue**.
 
-Recommended for a 99.9% SLO:
+A node's CPU reaches 90% during a batch job while every request still succeeds, and a CPU alert wakes someone for nothing. Alert on symptoms users feel, such as a rising error ratio or latency SLO burn, rather than on causes such as CPU at 90%, a full disk or one pod restarting. High CPU may be fine while users are happy. A symptom alert catches a problem whatever its cause and generates far fewer false pages. Keep cause signals for dashboards and investigation: page on symptoms, ticket or dashboard the causes.
+
+A static threshold on the error rate fails in a measurable way. Take a 99.9% SLO over 30 days and a rule that pages when the error rate over the previous 10 minutes reaches 0.1%. One such page fires on an event that consumes only 0.02% of the monthly budget. The SRE Workbook notes that this rule could fire 144 times a day, every day, without anyone acting, while the service still meets its SLO. Tighten the threshold and it stays noisy; loosen it and it misses a slow burn.
+
+Alert on how fast the budget is being consumed instead. Burn rate, as [fundamentals](/study/system-design/fundamentals-and-framework#slo-windows-error-budgets-and-target-costs) introduced it, compares the current bad-event rate with the rate the SLO can sustain. A burn rate of 1 exhausts the budget exactly at the end of the SLO window. A burn rate of 14.4 exhausts it in about 1/14.4 of the window, roughly 2 days of a 30-day window. Equivalently, it burns about 2% of the budget in a single hour, which is why the table below pairs 14.4x with 2% consumed over a 1-hour window.
+
+### Where one window breaks: multi-window, multi-burn-rate
+
+A 1-hour window at 14.4x pages within the hour of a sharp outage. After the errors stop, the hour's average stays above the threshold, so the alert keeps firing for up to an hour. **Multi-window, multi-burn-rate alerting**, the pattern the SRE Workbook recommends, pairs each long window with a short one, about 1/12 of its length, and fires only when both exceed the burn rate. The long window shows that enough budget burned to matter. The short window confirms that the burn is still happening, which kills false positives and resets fast: in the workbook's example the alert stops 5 minutes after the errors stop, rather than 60.
+
+Several burn rates run side by side, so a severe burn pages fast and a gentle one opens a ticket. The recommended starting point for a 99.9% SLO:
 
 | Severity | Long window | Short window | Burn rate | Budget consumed |
 |----------|-------------|--------------|-----------|-----------------|
@@ -494,97 +376,56 @@ Recommended for a 99.9% SLO:
 | Page     | 6 hours     | 30 min       | 6         | 5%              |
 | Ticket   | 3 days      | 6 hours      | 1         | 10%             |
 
-**Trade-offs.**
-- **Static threshold vs burn rate:** static is simple to reason about but you're forced to
-  choose between noisy (tight) and blind-to-slow-burns (loose). Burn-rate alerts balance
-  precision, recall, detection time, and reset time — at the cost of more parameters to
-  tune and a mental model people must learn.
-- **Page vs ticket vs log:** page only for user-impacting, act-now events; over-paging is
-  the leading cause of on-call burnout. A naive per-minute threshold could fire 144
-  times/day while still *meeting* the SLO — pure noise.
-- **Anomaly-detection / ML alerts:** catch unforeseen patterns but are notorious for false
-  positives and are hard to explain during an incident; use sparingly and prefer
-  SLO-based symptom alerts as the paging backbone.
+A static threshold is simple to reason about, and it forces a choice between noisy (tight) and blind to slow burns (loose). Burn-rate alerts balance precision, recall, detection time and reset time, at the cost of more parameters to tune and a model people must learn. Page only for user-impacting events that need action now, because over-paging is the leading cause of on-call burnout. Anomaly-detection and ML alerts catch unforeseen patterns, and they produce many false positives and are hard to explain during an incident. Use them sparingly, with SLO-based symptom alerts as the paging backbone.
+
+Alerts tell people when to act; health checks tell machines, and a load balancer acting on a badly designed check can remove a whole fleet.
 
 ---
 
 ## Health checks and probes
 
-**Intuition.** A health check lets an orchestrator/load balancer decide whether to send
-traffic to an instance. Kubernetes formalizes three probe types:
+*Used to separate restart, routing, and startup decisions so a shared-dependency failure does not take out the whole fleet.*
 
-- **Liveness** — "is the process wedged? if so, restart it." A failed liveness probe
-  *kills and restarts* the container.
-- **Readiness** — "can it serve traffic right now?" A failed readiness probe *removes it
-  from the load-balancer* (but doesn't kill it) — used during warm-up, or when a
-  dependency is temporarily down.
-- **Startup** — "has a slow-starting app finished booting?" Gates liveness/readiness so
-  slow starters aren't killed prematurely.
+*Used to let Kubernetes restart wedged processes and route around unready ones, without turning a shared-dependency blip into a fleet outage.*
 
-**Shallow vs deep checks.** A **shallow** check returns 200 if the process is up. A
-**deep** check verifies dependencies (DB reachable, cache reachable). Deep readiness
-checks are powerful but dangerous: if a shared DB blips and *every* instance's deep check
-fails simultaneously, the LB pulls the entire fleet out and you turn a minor blip into a
-total outage — a **correlated-failure / cascading** trap.
+A probe that checks a shared dependency can fail every instance at once, so keep liveness local and make readiness about this instance alone.
 
-**Trade-offs.**
-- **Liveness misconfiguration is a classic outage cause:** if a liveness probe depends on
-  a downstream (or has too tight a timeout), a downstream slowdown makes k8s restart-loop
-  the whole fleet, amplifying the incident. Keep **liveness shallow and local**; put
-  dependency checks in **readiness**.
-- **Deep vs shallow readiness:** deep gives accurate routing but risks correlated
-  fleet-wide removal; shallow is safe but may route to a broken instance. Mitigation: make
-  readiness reflect *this instance's* ability, degrade gracefully, and never let a shared
-  dependency fail all instances at once (e.g., fail-open, or use load-shedding instead).
-- **Probe frequency/timeout:** aggressive probes detect failures fast but add load and
-  cause flapping; lax probes are stable but slow to react.
+A shared database blips for 10 seconds. Every service instance runs a readiness probe that does a deep database check, so every instance fails at the same moment and the load balancer pulls the entire fleet. The database recovers in 10 seconds, and the outage lasts until the probes pass again. [Scalability](/study/system-design/scalability-and-load-balancing#health-checks-and-failover) introduced liveness and readiness checks for load-balancer membership. Kubernetes formalizes three probe types, each answering a different question:
+
+- Liveness asks whether the process is wedged. A failed liveness probe *kills and restarts* the container.
+- Readiness asks whether the instance can serve traffic right now. A failed readiness probe *removes it from the load balancer* without killing it, which suits warm-up, or a dependency that is temporarily down.
+- A **startup probe** asks whether a slow-starting app has finished booting. It gates liveness and readiness, so slow starters are not killed prematurely.
+
+A shallow check returns 200 if the process is up. A deep check also verifies dependencies, such as whether the database and the cache are reachable. Deep readiness checks give accurate routing and carry the trap the opening showed: when a shared dependency blips and every instance's deep check fails at once, the load balancer pulls the whole fleet and a minor blip becomes a total outage. This is a correlated, cascading failure built from health checks.
+
+> [!WARNING]
+> Pointing liveness at the database looks like extra safety, and it is a classic outage cause. If a liveness probe depends on a downstream, or has too tight a timeout, a downstream slowdown makes Kubernetes restart-loop the whole fleet and amplifies the incident. Keep liveness shallow and local, and keep readiness to this instance's own ability to serve.
+
+A shallow readiness check is safe and may route to a broken instance; a deep one routes accurately and risks fleet-wide removal. The mitigation is to make readiness reflect *this instance's* ability to serve: its own connection pool, warm-up state and loaded config count, and a shared database does not. When the shared dependency is down, the instance keeps serving what it can, fails open, or sheds load, because an error response for some requests beats removing every instance for all of them. Probe frequency and timeout trade the same way: aggressive probes detect failures fast and add load and flapping, and lax probes are stable and slow to react.
+
+Removing one sick instance is a single defense; keeping one sick dependency from spreading through the call graph takes several more.
 
 ---
 
 ## Graceful degradation and resilience patterns
 
-**Intuition.** The intro promised systems that *degrade gracefully*. That does not happen by
-accident — it is a small toolbox of patterns that keep one sick dependency from taking down
-the whole system. The mental model: a failure is a fire, and each pattern is a firebreak
-that stops the fire from spreading up the call graph. (These are covered in more depth in
-the dedicated resilience/fault-tolerance system-design topics; here is the compact version
-you must be able to reason about when an interviewer says "how do you make this resilient?")
+*Used to choose which pattern stops which kind of failure spread, and when to fall back or fail open.*
 
-**The core patterns.**
-- **Timeouts.** Never wait forever on a downstream call. A caller with no timeout, talking to
-  a hung dependency, ties up a thread/connection per request until its own pool is exhausted —
-  the outage propagates *upward*. Every network call needs a bounded timeout.
-- **Timeout budgets.** In a call chain A -> B -> C, the timeout must *shrink* as you go
-  deeper. If the user-facing budget is 1000ms and A already spent 200ms before calling B,
-  B should be given at most ~800ms, and C less again. A common bug is a leaf service with a
-  longer timeout than its caller — the caller gives up while the leaf keeps working,
-  wasting the very capacity you're trying to protect.
-- **Retries with exponential backoff and jitter.** Retrying a failed call helps with a
-  transient blip — but naive immediate retries cause a **retry storm**: the downstream is
-  already struggling, and every caller piles on 3x the load at the worst moment,
-  guaranteeing it stays down. Fix: wait an exponentially growing delay between attempts
-  (e.g. 100ms, 200ms, 400ms) *plus random jitter* so retries from thousands of clients don't
-  synchronize into a thundering herd. Also cap total attempts and never retry
-  non-idempotent writes blindly.
-- **Circuit breaker.** Wraps a downstream call in a state machine. **Closed** = calls pass
-  through normally. If failures cross a threshold, it trips to **Open** = calls fail
-  *immediately* (fail-fast) without even trying the sick dependency, giving it room to
-  recover and freeing the caller's threads. After a cool-down it goes **Half-Open** = lets a
-  few trial calls through; success closes it, failure re-opens it. This is what stops a slow
-  dependency from consuming all of the caller's threads.
-- **Bulkhead.** Named after a ship's watertight compartments: isolate resources per
-  dependency so one flooding compartment can't sink the ship. Give each downstream its own
-  bounded thread pool / connection pool. Then a hang in `recommendations-svc` exhausts only
-  its own small pool, and calls to `payment-svc` keep flowing — instead of one slow
-  dependency draining a single shared pool and stalling *every* endpoint.
-- **Load shedding.** When you are over capacity, deliberately reject a fraction of requests
-  fast (HTTP 429/503) to protect the rest — serving 80% of traffic well beats melting down
-  and serving 0%. Prefer to shed low-priority work first (drop a recommendations widget,
-  keep checkout).
-- **Backpressure.** Instead of accepting unbounded work and drowning, signal *upstream* to
-  slow down (bounded queues that block/reject when full, gRPC/reactive flow control). It
-  pushes the "too much load" problem to the edge where it can be shed cheaply rather than
-  letting queues grow without bound deep inside the system.
+*Used to recall which pattern stops which kind of spread, and to choose fail-open or fail-closed for each feature.*
+
+A failing dependency spreads by holding its callers' threads and connections, and each resilience pattern except retries removes that fuel at one boundary.
+
+Suppose `recommendations-svc` hangs. Each checkout page that calls it holds a thread until the call returns, which it never does. Within seconds the shared thread pool is full, and calls to `payment-svc` stall too, although `payment-svc` is healthy. Graceful degradation does not happen by accident: it comes from a small toolbox of patterns that keep one sick dependency from taking down the whole system. Picture the failure as a fire moving up the call graph, with callers' threads and connections as its fuel, and each pattern as a firebreak that removes fuel at one boundary. The picture stops working for retries, which add fuel unless backoff and a cap bound them.
+
+Earlier topics built each pattern from its own failure case, and the [resilience deep-dive](/study/system-design/resilience-tradeoffs-deep-dive#circuit-breakers) takes them further. This section recalls what each one stops.
+
+Timeouts come first. A caller with no timeout, talking to a hung dependency, ties up a thread or connection per request until its own pool is exhausted, and the outage propagates *upward*. Every network call needs a bounded timeout, as the [networking topic](/study/system-design/networking-and-protocols#timeouts-retries-with-backoff-and-jitter-and-circuit-breaking) set out.
+
+In a call chain A -> B -> C, the timeout must *shrink* with depth, which makes it a **timeout budget**. If the user-facing budget is 1000 ms and A has already spent 200 ms before calling B, B gets at most about 800 ms, and C less again. A common bug is a leaf service with a longer timeout than its caller: the caller gives up while the leaf keeps working, wasting the capacity the timeouts were meant to protect. A propagated deadline carries the shrinking budget down the chain.
+
+Retries help with a transient blip and hurt during an overload. Naive immediate retries let every caller add load at the worst moment; at three attempts per call the struggling dependency receives 3x its traffic, a retry storm that keeps it down. Wait an exponentially growing delay between attempts (for example 100 ms, 200 ms, 400 ms) plus random jitter, so retries from thousands of clients do not synchronize into a thundering herd. Cap total attempts, and never retry non-idempotent writes blindly.
+
+A [circuit breaker](/study/system-design/networking-and-protocols#failing-fast-with-circuit-breakers-and-bulkheads) wraps a downstream call in a state machine. Closed passes calls through normally. When failures cross a threshold, it trips to Open, where calls fail immediately without touching the sick dependency, which gives it room to recover and frees the caller's threads. After a cool-down it moves to Half-Open and lets a few trial calls through; success closes it, and failure re-opens it. The breaker is what stops a slow dependency from consuming all of the caller's threads.
 
 ```mermaid
 stateDiagram-v2
@@ -595,286 +436,209 @@ stateDiagram-v2
     HalfOpen --> Open: trial call fails
 ```
 
-**Trade-offs.**
-- **Retries: availability vs amplification.** Retries mask transient faults and raise success
-  rate, but every retry multiplies load — the exact wrong thing during an overload. Combine
-  with circuit breakers and backoff+jitter, and only retry idempotent operations. The
-  condition that flips it: if the downstream is *saturated* (not blipping), retries make it
-  strictly worse — shed instead.
-- **Circuit breaker sensitivity.** A tight threshold trips early and protects the caller but
-  causes false trips on a brief blip (you fail requests that would have succeeded); a loose
-  threshold rarely false-trips but lets the caller bleed threads longer before protecting
-  itself. Tune per dependency criticality.
-- **Load shedding vs autoscaling.** Shedding is instant (protects you *now*) but drops user
-  requests; autoscaling preserves all requests but takes minutes to warm — useless against a
-  sudden spike. Real systems shed to survive the seconds while autoscaling catches up.
-- **Fail-open vs fail-closed.** When a dependency fails, decide per feature: a
-  fraud-check might **fail-closed** (block the risky action) while a recommendations widget
-  **fails-open** (render the page without it). The right default depends on whether the
-  dependency is a safety gate or an enhancement.
+A breaker trips on a failure threshold, and until it trips, slow calls still hold threads in the pool the caller shares across all its dependencies. A bulkhead, named after a ship's watertight compartments and covered in the [microservices topic](/study/system-design/microservices-monolith-api-design#resilience-patterns-circuit-breaker-bulkhead-backoff-and-jitter), gives each downstream its own bounded thread or connection pool. A hang in `recommendations-svc` then exhausts only its own small pool, and calls to `payment-svc` keep flowing, instead of one slow dependency draining a shared pool and stalling every endpoint.
+
+[Load shedding](/study/system-design/scalability-and-load-balancing#backpressure-and-load-shedding) handles total overload. When the service is over capacity, it rejects a fraction of requests fast, with HTTP 429 or 503, to protect the rest, because serving 80% of traffic well beats melting down and serving 0%. Shed low-priority work first: drop the recommendations widget and keep checkout.
+
+Backpressure moves the overload to the edge. Instead of accepting unbounded work, the system signals upstream to slow down, with bounded queues that block or reject when full, or gRPC and reactive flow control. The excess load then reaches the edge, where it can be shed cheaply, rather than growing queues without bound deep inside the system.
+
+### What each pattern costs: amplification, false trips and fail-open
+
+At three attempts per call, a dependency already at its limit receives up to 3x its normal load. Retries trade availability against amplification. They mask transient faults and raise the success rate, and every retry multiplies load, which is the wrong thing during an overload. Combine them with circuit breakers and backoff plus jitter, and retry only idempotent operations. The condition that flips the decision: if the downstream is *saturated* rather than blipping, retries make it strictly worse, so shed instead.
+
+Circuit-breaker sensitivity trades protection against false trips. A tight threshold trips early and protects the caller, and on a brief blip it fails requests that would have succeeded. A loose threshold rarely trips falsely and lets the caller bleed threads longer before it protects itself. Tune the threshold per dependency, by how critical that dependency is.
+
+Load shedding is instant and drops user requests. Autoscaling preserves every request and takes minutes to warm up, which is useless against a sudden spike. Real systems shed to survive the seconds while autoscaling catches up.
+
+When a dependency fails, choose per feature whether to fail closed or to [fail open](/study/system-design/rate-limiting-and-consistent-hashing#option-a-centralized-store-redis--memcached). A fraud check might fail closed and block the risky action, while a recommendations widget fails open and the page renders without it. The right default depends on whether the dependency is a safety gate or an enhancement.
+
+Patterns contain a failure automatically, and people still have to respond to it, which takes owners, roles and a process.
 
 ---
 
 ## On-call and incident management
 
-**Intuition.** Someone must own production 24/7 and respond when alerts fire. Good on-call
-is *sustainable* (won't burn people out) and incidents are handled with a *structured
-process* so chaos doesn't compound.
+*Used to staff incident response sustainably, assign roles, and measure detection, acknowledgment, and recovery times.*
 
-**Practices.**
-- **Rotations:** follow-the-sun (regional handoffs, no night pages) vs single-region
-  weekly rotations. Follow-the-sun is humane at global scale but needs staff in multiple
-  timezones. Cap page volume (Google's guideline: <= ~2 incidents per on-call shift so
-  there's time to do it *well*).
-- **Severity levels (SEV):** SEV1 = major outage/all-hands; SEV5 = minor. Severity drives
-  who's paged and escalation speed.
-- **Incident Command System (ICS):** for big incidents, separate roles — **Incident
-  Commander** (coordinates, decides, doesn't fix), **Ops/Subject-matter leads** (fix),
-  **Communications lead** (updates stakeholders/status page), **Scribe** (timeline). One
-  person doing all four is how incidents spiral.
-- **MTTx metrics:** MTTD (detect), MTTA (acknowledge), MTTR (resolve/recover), MTBF
-  (between failures). Observability primarily attacks MTTD and MTTR.
+*Used to staff and run incident response so it stays sustainable, and to measure it by detection and recovery times.*
 
-**Trade-offs.**
-- **Escalate early vs hero-solo:** pulling in an IC and more responders has coordination
-  cost but prevents a single tired engineer from thrashing; for anything user-visible and
-  non-trivial, structure wins.
-- **Automate remediation (auto-rollback, auto-restart) vs human-in-loop:** automation
-  slashes MTTR but can act on a false signal and *cause* an outage (or mask a real bug).
-  Automate safe, well-understood mitigations (rollback a bad deploy, drain a bad host);
-  keep humans for ambiguous ones.
-- **Runbooks:** every alert should link a runbook. Runbooks speed response and reduce
-  reliance on tribal knowledge, but stale runbooks are worse than none — they need
-  maintenance discipline.
+Sustainable on-call caps the incidents each shift must absorb, and a large incident needs separate people to coordinate, fix, communicate and record.
+
+Google's SRE book measures one on-call incident, from root-cause analysis and remediation through the postmortem and bug fixes, at about 6 hours on average. A 12-hour shift therefore fits at most 2 incidents, so Google's guideline caps page volume at about 2 incidents per shift, leaving time to handle each one well. Someone must own production 24/7 and respond when alerts fire, and a structured process keeps the chaos of an incident from compounding.
+
+Rotations come in two shapes. Follow-the-sun rotations hand off between regions so nobody is paged at night, which is humane at global scale and needs staff in several time zones. Single-region weekly rotations need fewer people and include night pages. Severity levels set the response: SEV1 is a major outage that pulls in everyone, SEV5 is minor, and the severity decides who is paged and how fast the incident escalates.
+
+In a large incident, one engineer who is fixing the database, updating the status page, answering executives and keeping the timeline does all four badly. The **Incident Command System (ICS)** separates those roles. The Incident Commander coordinates and decides and does not fix. Operations or subject-matter leads fix. A Communications lead updates stakeholders and the status page. A Planning lead or Scribe records the timeline. One person doing all four is how incidents spiral.
+
+Incident response is measured by four times: MTTD (time to detect), MTTA (time to acknowledge), MTTR (time to resolve or recover) and MTBF (time between failures). Observability mainly shortens MTTD and MTTR, because you detect faster and diagnose faster.
+
+Escalating early costs coordination, and it keeps one tired engineer from thrashing alone; for anything user-visible and non-trivial, structure wins. Automated remediation, such as auto-rollback or auto-restart, cuts MTTR, and it can act on a false signal and *cause* an outage, or mask a real bug. Automate safe, well-understood mitigations such as rolling back a bad deploy or draining a bad host, and keep humans in the loop for ambiguous ones. Every alert should link a runbook, because runbooks speed response and reduce reliance on tribal knowledge. Stale runbooks are worse than none, so they need maintenance discipline.
+
+When the incident is over, the team has to learn from it without giving anyone a reason to hide what happened.
 
 ---
 
 ## Blameless postmortems
 
-**Intuition.** After a significant incident, write a **postmortem**: timeline, impact,
-root cause(s), what went well/poorly, and concrete action items. **Blameless** means you
-analyze *systems and contributing factors*, not individuals — because in a blame culture
-people hide information and you stop learning. Assume everyone acted reasonably given the
-information they had.
+*Used to turn an incident into owned, tracked system fixes while keeping people willing to report honestly.*
 
-**How it works.** Triggers (SEV threshold, data loss, customer impact, manual mitigation).
-Focus on **contributing factors and systemic fixes** (why did the guardrail not catch it?
-why did the alert not fire? why did the deploy pass CI?), not "person X ran the wrong
-command." Action items get owners and due dates and are tracked to completion; a
-postmortem with no completed follow-ups is theater.
+*Used to turn an incident into tracked fixes to the system, which works only when people report honestly what they did.*
 
-**Trade-offs.**
-- **Blameless vs accountability:** blameless does *not* mean no accountability — it means
-  accountability is to *fix the system*, not to punish. Overcorrecting into "no one is
-  ever responsible" loses urgency; the balance is "accountable for follow-through, not
-  for the honest mistake."
-- **Depth vs cost:** deep root-cause analysis (5 whys, causal analysis) takes senior time;
-  reserve full postmortems for high-severity/recurring incidents, lightweight ones for the
-  rest. Writing a postmortem for everything causes fatigue and box-ticking.
-- **Single root cause vs contributing factors:** mature orgs reject "the one root cause"
-  framing — complex outages are always multiple contributing factors; fixing only the
-  "trigger" leaves the latent conditions in place.
+A postmortem produces fixes only when people report honestly what they did, and they report honestly only when the analysis examines systems rather than individuals.
+
+An engineer runs a command that drops a production table. In a team that punishes the engineer, the next person who makes a similar mistake hides it, and the organization stops learning. A **postmortem** is the written analysis after a significant incident: the timeline, the impact, the root causes, what went well and what went poorly, and concrete action items.
+
+Blameless means the postmortem analyzes systems and contributing factors, and it assumes everyone acted reasonably given the information they had. Postmortems are triggered by criteria set in advance, such as a SEV threshold, data loss, customer impact or a manual mitigation. The analysis asks why the guardrail did not catch the mistake, why the alert did not fire, and why the deploy passed CI, rather than recording that person X ran the wrong command. Action items get owners and due dates and are tracked to completion. A postmortem whose follow-ups never get done is theater.
+
+> [!WARNING]
+> Blameless is often read as "nobody is accountable." Accountability remains, and it is directed at fixing the system and following through, not at punishing an honest mistake. Overcorrecting into "no one is ever responsible" loses urgency; the balance is accountability for follow-through, not for the honest mistake.
+
+Depth costs senior time. A deep root-cause analysis, with techniques such as the 5 whys or causal analysis, takes hours of experienced engineers. Reserve full postmortems for high-severity or recurring incidents and write lightweight ones for the rest; a postmortem for everything causes fatigue and box-ticking. Mature organizations also reject the framing of "the one root cause." Complex outages always have multiple contributing factors, and fixing only the trigger leaves the latent conditions in place.
+
+Postmortems learn from failures that already happened; chaos engineering causes small failures on purpose, to learn before a large one.
 
 ---
 
 ## Chaos engineering
 
-**Intuition.** You don't actually know your system is resilient until you break it on
-purpose. Chaos engineering **injects controlled failure** (kill instances, add latency,
-drop packets, exhaust CPU, fail a dependency, black-hole an AZ) to *validate* that
-redundancy, failover, timeouts, retries, and graceful degradation work — *before* a real
-outage does the experiment for you. Pioneered by Netflix's **Chaos Monkey** / Simian Army;
-formalized as "Principles of Chaos."
+*Used to prove redundancy, failover, and degradation by breaking one thing under a stop condition before a real failure does.*
 
-**How it works.** 1) Define **steady state** (a measurable healthy metric, e.g., orders/sec
-within normal band). 2) Hypothesize it holds under a fault. 3) Inject the fault, ideally
-**in production** with a small **blast radius**. 4) Measure; if steady state breaks, you
-found a weakness. Start in staging, small blast radius, with an automatic **abort/stop**
-condition and business-hours "game days." Tools: Chaos Monkey, Gremlin, AWS Fault
-Injection Service, LitmusChaos, Chaos Mesh.
+*Used to prove that redundancy, failover, timeouts and degradation work, by breaking one thing on purpose under a stop condition.*
 
-**Trade-offs.**
-- **Prod vs staging:** prod experiments find *real* emergent failures (real traffic, real
-  data, real dependencies) that staging never reproduces — but risk real customer impact.
-  Mitigate with tiny blast radius, feature-flag kill switches, off-peak timing, and strong
-  observability to detect and abort. Staging is safe but low-fidelity.
-- **Prerequisite: observability + resilience first.** Running chaos without good
-  monitoring or before you have redundancy just causes outages you can't explain. Chaos is
-  a *validation* tool, not a substitute for building resilience.
-- **Automated continuous chaos vs scheduled game days:** continuous (Chaos Monkey always
-  killing instances) keeps resilience honest and forces good design, but needs mature
-  guardrails; scheduled game days are safer to adopt and better for org learning but
-  provide only point-in-time assurance.
+A failover path is proven only after it has been seen to work, so chaos engineering injects a controlled failure and checks that the system's healthy behavior holds.
+
+A team has three replicas, a circuit breaker and a recommendations fallback, and has never watched any of them fire. **Chaos engineering** injects controlled failure, such as killing instances, adding latency, dropping packets, exhausting CPU, failing a dependency or black-holing an AZ, to *validate* that redundancy, failover, timeouts, retries and graceful degradation work, before a real outage runs the experiment for you. Netflix pioneered it with Chaos Monkey and the Simian Army, and the "Principles of Chaos" formalized it.
+
+An experiment runs four phases. Define the **steady state**: a measurable output that shows normal behavior, such as orders per second within the normal band. Hypothesize that the steady state holds under a specific fault. Inject the fault, ideally in production, with a small blast radius, meaning a small share of users and systems the experiment can affect. Measure: if the steady state breaks, you found a weakness.
+
+```mermaid
+flowchart LR
+    steady["Define steady state"] --> hyp["Hypothesize it holds under a fault"]
+    hyp --> inject["Inject the fault, small blast radius"]
+    inject --> measure["Measure steady state"]
+    measure -->|"holds"| keep["Hypothesis survives: record it"]
+    measure -->|"breaks or abort condition fires"| stop["Stop the fault, fix the weakness"]
+```
+
+Start in staging, with a small blast radius, an automatic abort or stop condition, and business-hours "game days." Tools include Chaos Monkey, Gremlin, AWS Fault Injection Service, LitmusChaos and Chaos Mesh.
+
+Production experiments find *real* emergent failures, from real traffic, data and dependencies, that staging never reproduces, and they risk real customer impact. Limit that risk with a tiny blast radius, feature-flag kill switches, off-peak timing and strong observability to detect trouble and abort. Staging is safe and low-fidelity. Chaos also has a prerequisite: run it without good monitoring, or before you have redundancy, and it only causes outages you cannot explain. It validates resilience and is no substitute for building it. Continuous chaos, with Chaos Monkey always killing instances, keeps resilience honest and forces good design, and it needs mature guardrails. Scheduled game days are safer to adopt and better for organizational learning, and they give only point-in-time assurance.
+
+Chaos tests whether capacity survives a lost instance; sizing that capacity in the first place is arithmetic.
 
 ---
 
 ## Capacity planning and back-of-envelope estimation
 
-**Intuition.** Capacity planning answers "how much hardware do we need to serve projected
-load at our SLO, with headroom for spikes and failures?" Interviews love the
-back-of-envelope version.
+*Used to size compute, pools, and storage for peak load plus the loss of a failure domain.*
 
-**Estimation toolkit.**
-- **Peak vs average:** peak is often 2-5x average; a **daily peak factor** of ~2-3x and
-  seasonal spikes (Black Friday 10x) drive sizing. Size for peak + headroom, not average.
-- **Little's Law:** `concurrency L = arrival rate lambda x latency W`. At 10k req/s with
-  50ms latency, average in-flight requests = 10000 x 0.05 = **500 concurrent** — drives
-  thread/connection pool sizing.
-- **Headroom / N+1 / N+2:** never plan to 100% utilization. Keep instances so that losing
-  1 (N+1) or an entire AZ (N+2 / lose-one-of-three) still serves peak. If you run 3 AZs
-  and must survive one failing, each AZ runs at <= ~66% of its capacity so the other two
-  absorb the load — that's the real cost of resilience.
-- **Storage growth:** `bytes/event x events/s x seconds x retention x replication`. E.g.,
-  1KB logs x 50k eps x 86400 x 30 days x 3 replicas ~= **~388 TB/month** raw — which is
-  exactly why you sample logs.
-- **Utilization target:** aim for ~50-70% steady-state CPU so bursts and failovers have
-  room; queues grow non-linearly (M/M/1: latency ~ 1/(1-utilization)) so latency explodes
-  as you approach 100%.
+*Used to size instances, pools and storage for peak load plus failure headroom, and to show in numbers why logs get sampled.*
 
-**Trade-offs.**
-- **Over-provision vs autoscale:** static over-provisioning guarantees headroom and simple
-  behavior but wastes money; autoscaling saves cost but has *lag* (minutes to warm) — bad
-  for sudden spikes, so keep a warm baseline + burst autoscaling, and pre-scale for known
-  events.
-- **Vertical vs horizontal headroom:** bigger boxes reduce coordination but raise
-  blast-radius per failure; more small boxes give finer failover granularity at higher
-  overhead.
+Size for peak load plus the loss of a failure domain, at a utilization low enough that queues stay short.
+
+A service peaks at 10k req/s with 50 ms latency. By [Little's Law](/study/system-design/scalability-and-load-balancing#backpressure-and-load-shedding), `concurrency L = arrival rate lambda x latency W`, so the average number of in-flight requests is 10000 x 0.05 = 500 concurrent, and the thread and connection pools must be sized to hold them. Capacity planning answers how much hardware serves the projected load at the SLO, with headroom for spikes and failures.
+
+Size for the peak, not the average. Peak is often 2-5x average: a daily peak factor of about 2-3x, plus seasonal spikes (Black Friday at 10x), drives sizing, and the plan covers peak plus headroom.
+
+Never plan to 100% utilization. Keep enough instances that losing one (N+1) or a whole AZ (N+2, or lose-one-of-three) still serves peak, as [N+1 redundancy](/study/system-design/scalability-and-load-balancing#n-plus-one-redundancy-and-capacity-planning) set out. If you run 3 AZs and must survive one failing, each AZ runs at no more than about 66% of its capacity, so the other two can absorb its load. That idle third is the real cost of resilience.
+
+Storage grows as `bytes/event x events/s x seconds x retention x replication`. For example, 1KB logs x 50k eps x 86400 x 30 days x 3 replicas ≈ 388 TB/month raw, which is exactly why you sample logs.
+
+Aim for about 50-70% steady-state CPU, so bursts and failovers have room. Queues grow non-linearly with utilization: in an M/M/1 queue, latency grows as 1/(1-utilization), so latency explodes as utilization approaches 100%, and past 100% the queue grows without bound, as [fundamentals](/study/system-design/fundamentals-and-framework#queueing-saturation-and-littles-law) derived.
+
+Static over-provisioning guarantees headroom and simple behavior, and it wastes money. Autoscaling saves cost and has lag, minutes to warm up, which is bad for sudden spikes. Keep a warm baseline plus burst autoscaling, and pre-scale for known events. Headroom also has a shape: bigger boxes reduce coordination and raise the blast radius of each failure, while more small boxes give finer failover granularity at higher overhead.
+
+The 388 TB a month is one line of the telemetry bill, and the whole bill has a few dominant drivers and levers.
 
 ---
 
 ## Cardinality and the cost of observability
 
-**Intuition.** Observability is not free; at scale the telemetry bill can rival or exceed
-the production infrastructure bill. The dominant cost drivers are **cardinality**
-(distinct metric series), **log volume**, and **trace retention**. Controlling them
-without going blind is a core design skill.
+*Used to keep the telemetry bill below its diagnostic value through bounded dimensions, sampling, aggregation, filtering, and tiered retention.*
 
-**Cardinality economics.** Each distinct label-combination is a stored series. Adding one
-unbounded label (`user_id`, `request_id`, `url` with ids) can explode from thousands to
-millions of series, OOMing Prometheus and multiplying a managed vendor's per-series bill.
-Vendors bill on active time series, ingested GB, and events; a single careless label can
-10x a bill overnight.
+*Used to keep the telemetry bill below the diagnostic value it buys, by bounding labels, sampling, aggregating and tiering retention.*
 
-**Techniques to control cost.**
-- **Bound labels** (defined in the metrics section): keep only low-cardinality dimensions as
-  labels, templatize URLs, move high-cardinality IDs to traces/logs. The economic point the
-  metrics section doesn't make: because managed vendors bill **per active time series**, a
-  single unbounded label doesn't just OOM Prometheus — it linearly multiplies your monthly
-  invoice by that label's distinct-value count (add `user_id` with 10M values and you are
-  now billed for ~10M series where you had one).
-- **Sampling:** head + tail for traces; dynamic log sampling (keep all errors, 1% of
-  successes). Note the billing units differ by signal — metrics bill per series, logs and
-  events bill per **ingested GB**, so the cheapest lever depends on which signal dominates
-  your bill.
-- **Aggregation / pre-aggregation at the edge** (OTel Collector, recording rules) to
-  reduce series before storage.
-- **Tiered retention & downsampling:** raw for days, downsampled (5m/1h rollups) for
-  months; hot storage (SSD) for recent, cheap object storage for old (Thanos/Mimir/Tempo).
-- **Drop/filter** noisy, unused metrics and debug logs in the pipeline.
+At scale the telemetry bill can rival or exceed the production infrastructure bill, and series count, log volume and trace retention drive it.
 
-**Trade-offs.**
-- **Fidelity vs cost — the central tension.** More dimensions/retention/traces = faster,
-  deeper debugging (lower MTTR) but higher cost. Under-instrument and you're blind during
-  incidents (MTTR explodes, which is *also* expensive); over-instrument and you burn cash
-  on data no one queries.
-- **Aggregate (metrics) vs raw (events):** pre-aggregation is cheap and fast for known
-  questions but destroys the ability to ask new ones; raw wide events keep flexibility at
-  higher cost. Honeycomb-style advocates keep raw events and sample; Prometheus-style keep
-  cheap aggregates and accept limited slicing.
-- **Sampling vs completeness:** sampling slashes cost but you may lack the trace/log for
-  *this* incident; mitigate with tail-sampling of errors and exemplars linking metrics to
-  kept traces.
-- **DIY vs managed cost curve:** managed vendors are cheap to start and painful at scale
-  (per-series billing punishes cardinality); self-hosted flips the curve — high ops effort
-  but far cheaper per GB at large volume. Many orgs move from Datadog to
-  self-hosted/ClickHouse-backed stacks once the bill dominates.
+Managed vendors bill per active time series. Add `user_id` with 10M values to one metric and you are billed for about 10M series where you had one, so a single unbounded label linearly multiplies the monthly invoice by its number of distinct values. The dominant cost drivers are cardinality (distinct metric series), log volume and trace retention. Controlling them without going blind is a core design skill.
+
+One unbounded label, such as `user_id`, `request_id` or a `url` with IDs in it, can take a metric from thousands of series to millions. It runs Prometheus out of memory, and it multiplies a managed vendor's per-series bill. Vendors bill on active time series, ingested GB and events, so a single careless label can 10x a bill overnight.
+
+Every cost lever removes or shrinks data before it is stored and billed, without losing what an investigation needs.
+
+- **At the source:** bound labels as the [metrics section](#metrics-counters-gauges-histograms-and-cardinality) described. Keep only low-cardinality dimensions as labels, templatize URLs, and move high-cardinality IDs to traces and logs.
+- **In the pipeline:** sample traces with head plus tail sampling, and sample logs dynamically, keeping all errors and 1% of successes. Pre-aggregate at the edge with the OTel Collector and recording rules to reduce series before storage. Drop or filter noisy, unused metrics and debug logs.
+- **In storage:** tier retention and downsample. Keep raw data for days and, where the backend downsamples (Thanos does), 5m or 1h rollups for months. Keep recent data on hot SSD storage and old data on cheap object storage (Thanos, Mimir, Tempo).
+
+The billing units differ by signal. Metrics bill per series, while logs and events bill per ingested GB, so the cheapest lever depends on which signal dominates your bill.
+
+### What cutting costs: fidelity, flexibility and the vendor curve
+
+Cut trace retention from 7 days to 1 and trace storage drops by about 86%, and an incident noticed on day 2 has no traces left to read. Fidelity against cost is the central tension. More dimensions, retention and traces give faster, deeper debugging and a lower MTTR, at higher cost. Under-instrument and you are blind during incidents, and MTTR explodes, which is *also* expensive; over-instrument and you burn cash on data no one queries.
+
+Pre-aggregated metrics are cheap and fast for known questions, and they destroy the ability to ask new ones. Raw wide events keep that flexibility at higher cost. Honeycomb-style advocates keep raw events and sample them; Prometheus-style practice keeps cheap aggregates and accepts limited slicing. Sampling cuts cost, and you may lack the trace or log for *this* incident; tail-sampling errors and linking metrics to kept traces through exemplars reduce that risk.
+
+The vendor cost curve bends the other way at scale. Managed vendors are cheap to start and painful at scale, because per-series billing punishes cardinality. Self-hosting flips the curve: high operational effort, and far cheaper per GB at large volume. Many organizations move from Datadog to self-hosted or ClickHouse-backed stacks once the bill dominates.
+
+Several of these levers run in the OTel Collector, one of the newer patterns that push instrumentation lower and cheaper.
 
 ---
 
 ## Modern patterns: OTel pipelines, eBPF, and AI observability
 
-**Intuition.** The field is consolidating and pushing instrumentation lower and cheaper.
+*Used to place OTel, eBPF, columnar stores, and LLM telemetry by what each one sees and misses.*
 
-- **OpenTelemetry as the universal standard.** Instrument once (OTel SDK), export
-  anywhere. The **Collector** becomes a central control plane for filtering, sampling,
-  redaction, tail-sampling, and routing — decoupling apps from backends and letting you
-  swap vendors freely. This is the strongly recommended modern default.
-- **eBPF-based observability (Cilium/Hubble, Pixie, Parca, Grafana Beyla).** Kernel-level
-  instrumentation captures network, syscall, and even HTTP/gRPC telemetry **without code
-  changes or sidecars** — auto-generated RED metrics and traces. *Trade-off:* zero-code
-  and low-overhead, but kernel-version-dependent, limited to what's visible at the syscall
-  layer (can't see business context/attributes an app would add), and needs privileged
-  access.
-- **Columnar/ClickHouse-backed backends** (SigNoz, ClickStack, Grafana's stores) for
-  cheap high-cardinality wide-event storage — the "one store for logs+traces+metrics"
-  trend, undercutting per-series vendor pricing.
-- **AI / LLM observability.** GenAI apps need new signals: **token usage/cost per
-  request**, **prompt/response capture**, **latency/streaming (time-to-first-token)**,
-  **hallucination/quality/eval scores**, **retrieval quality** for RAG, and **guardrail
-  triggers**. OpenTelemetry has emerging **GenAI semantic conventions** (`gen_ai.*`
-  attributes: model, tokens, temperature). Tools: LangSmith, Langfuse, Arize Phoenix,
-  OpenLLMetry. *Trade-off:* capturing full prompts/responses is invaluable for debugging
-  and eval but is a **cost and privacy/PII bomb** — sample and redact.
-- **Cell-based architecture observability.** In cell-based (partitioned isolated stacks)
-  designs, telemetry must be **tagged per cell** so you can see per-cell health, do per-cell
-  canaries, and confirm blast-radius isolation. Aggregate-only dashboards hide a single
-  sick cell.
+*Used to place OTel pipelines, eBPF, columnar stores, LLM telemetry and per-cell tagging by what each one sees and what it misses.*
 
-**Trade-offs.**
-- **Auto-instrumentation (eBPF/agents) vs manual:** auto gets you 80% coverage in minutes
-  with no code changes but misses business-level context and custom spans; manual is
-  precise and semantically rich but is real engineering effort. Modern default: auto for
-  baseline RED/infra, manual spans/attributes for the business-critical paths.
-- **Unified single store vs best-of-breed per pillar:** one store simplifies correlation
-  and billing but may be weaker per-signal than specialized tools; separate best-of-breed
-  tools are powerful individually but leave correlation to you (the exact problem OTel +
-  trace_id/exemplars solve).
+Instrumentation is consolidating into one standard pipeline and moving down into the kernel, and each move trades business context or privacy for coverage.
+
+OpenTelemetry is becoming the universal standard: instrument once with the OTel SDK and export anywhere. The Collector becomes a central control plane for filtering, sampling, redaction, tail sampling and routing, which decouples applications from backends and lets you swap vendors freely. It is the strongly recommended modern default.
+
+A team inherits 40 services in four languages with no instrumentation, and adding an SDK to each would take months. **eBPF** is a Linux kernel feature that runs small sandboxed programs on kernel events. Observability tools built on it (Cilium/Hubble, Pixie, Parca for profiling, and OpenTelemetry eBPF Instrumentation, formerly Grafana Beyla) capture network, syscall and even HTTP/gRPC telemetry *without code changes or sidecars*. They produce RED metrics and traces automatically. The approach is zero-code and low-overhead.
+
+It also has limits. It is kernel-version-dependent and needs privileged access. It sees only what is visible at the syscall layer, so it cannot see the business context and attributes an application would add.
+
+Columnar backends (ClickHouse-based SigNoz and ClickStack, and Tempo's Parquet blocks) store high-cardinality wide events cheaply. They drive the trend toward one store for logs, traces and metrics, and they undercut per-series vendor pricing.
+
+An LLM feature's cost can double while its request rate stays flat, because the change is in tokens per request, which RED metrics do not record. GenAI applications need new signals: token usage and cost per request, prompt and response capture, latency and streaming (time-to-first-token), hallucination, quality and eval scores, retrieval quality for RAG, and guardrail triggers. OpenTelemetry has emerging GenAI semantic conventions, `gen_ai.*` attributes for the model, tokens and temperature. Tools include LangSmith, Langfuse, Arize Phoenix and OpenLLMetry. Capturing full prompts and responses is invaluable for debugging and evaluation, and it is a cost and privacy (PII) bomb, so sample and redact.
+
+Now take a [cell-based](/study/system-design/scalability-and-load-balancing#cell-based-architecture) design with 20 cells, partitioned and isolated stacks. One cell fails every request, and the fleet-wide error rate reads 5%, which may look like a minor blip. Telemetry must be *tagged per cell*, so you can see per-cell health, run per-cell canaries and confirm that blast-radius isolation holds. Aggregate-only dashboards hide a single sick cell.
+
+Auto-instrumentation, through eBPF or agents, gives about 80% coverage in minutes with no code changes, and it misses business-level context and custom spans. Manual instrumentation is precise and semantically rich, and it is real engineering effort. The modern default is auto-instrumentation for baseline RED and infrastructure signals, plus manual spans and attributes on business-critical paths. One unified store simplifies correlation and billing and may be weaker per signal than specialized tools. Separate best-of-breed tools are powerful individually and leave correlation to you, which is the problem OTel, the shared `trace_id` and exemplars solve.
+
+Each section priced its own choices, and the next section lines them up with the condition that flips each one.
 
 ---
 
 ## Trade-offs and when to use what
 
-A consolidated decision guide — the heart of the interview.
+*Used to look up each major choice in this file with its default and the condition that flips it.*
 
-**Which pillar to reach for:**
-- Alert / SLO / dashboard, cheap, aggregate -> **metrics**.
-- "Where in the call graph is the latency/error?" -> **traces**.
-- "Exactly what happened and why, with full context" -> **logs** (joined by trace_id).
-- "Ask a question I didn't anticipate" -> **wide events / high-cardinality store**.
+*Used to look up each choice in this file with its default and the condition that flips it.*
 
-**Sampling:** uniform cheap traffic and cost-sensitive -> head sampling; must catch rare
-errors/slow tails -> tail sampling; usually **both** (head to protect pipeline, tail to
-keep errors) + exemplars.
+Each choice in this file has a default and a condition that flips it, and the signal to reach for depends on the question being asked.
 
-**Push vs pull metrics:** long-lived services in a cluster -> pull (Prometheus);
-ephemeral/batch/serverless/edge -> push (OTLP/StatsD/Pushgateway).
+| Question | Reach for |
+|---|---|
+| Alert, SLO or dashboard, cheap and aggregate | Metrics |
+| Where in the call graph is the latency or error? | Traces |
+| Exactly what happened and why, with full context | Logs, joined by `trace_id` |
+| A question nobody anticipated | Wide events in a high-cardinality store |
 
-**Alerting:** page on **symptoms** (SLO burn), ticket/dashboard on **causes**; use
-multi-window multi-burn-rate for the paging backbone; never page on raw resource metrics.
+| Decision | Default | Flips when |
+|---|---|---|
+| Sampling | Head sampling for uniform, cheap, cost-sensitive traffic | You must catch rare errors or slow tails: tail sampling. Usually both (head to protect the pipeline, tail to keep errors), plus exemplars |
+| Push or pull metrics | Pull (Prometheus) for long-lived services in a cluster | Ephemeral, batch, serverless or edge workloads: push (OTLP, StatsD, Pushgateway) |
+| Alerting | Page on symptoms (SLO burn); ticket or dashboard the causes; multi-window, multi-burn-rate as the paging backbone | Never page on raw resource metrics |
+| SLO targets | Derive from user needs; keep the internal SLO stricter than the SLA; few defensible SLOs; start loose and tighten; keep a safety margin | Extra nines users cannot perceive: do not chase them |
+| Metrics scale | Plain Prometheus for a single cluster or team | Org-wide, long-retention or HA: Thanos, Mimir, Cortex, VictoriaMetrics, or a managed service |
+| Log store | Loki when volume and cost dominate and you filter by labels | Investigation speed dominates: Elasticsearch/OpenSearch. Unified high-cardinality: ClickHouse-backed |
+| Build or buy | Managed vendor when starting out or at small volume (turnkey) | Large volume where the bill dominates: self-hosted OTel plus ClickHouse (cheaper per GB, high operational cost) |
+| Instrumentation | eBPF or auto-instrumentation for baseline coverage, fast | Business-critical paths and custom context: manual OTel spans and attributes. Instrument with OTel either way to avoid lock-in |
+| Health checks | Liveness shallow and local (restart only wedged processes); readiness reflects this instance's ability to serve | Never use deep checks that fail the whole fleet on a shared-dependency blip |
+| Reliability or velocity | Govern with an error budget: budget remaining, ship | Budget exhausted: freeze and invest in reliability |
 
-**SLO targets:** derive from user needs, keep internal SLO stricter than the SLA, few
-defensible SLOs, start loose and tighten, keep a safety margin, don't chase invisible
-nines.
-
-**Metrics scale:** single cluster/team -> plain Prometheus; org-wide/long-retention/HA ->
-Thanos/Mimir/Cortex/VictoriaMetrics or a managed service.
-
-**Log store:** investigation speed dominates -> Elasticsearch/OpenSearch; volume/cost
-dominates and you filter by labels -> Loki; unified high-cardinality -> ClickHouse-backed.
-
-**Build vs buy:** starting out / small volume -> managed vendor (turnkey); large volume
-where the bill dominates -> self-hosted/OTel + ClickHouse (cheaper per GB, high ops cost).
-
-**Instrumentation:** baseline coverage fast -> eBPF/auto-instrumentation; business-critical
-paths and custom context -> manual OTel spans/attributes. Instrument with **OTel** either
-way to avoid lock-in.
-
-**Health checks:** liveness shallow+local (restart only truly wedged processes); readiness
-reflects this-instance serve-ability; avoid deep checks that fail the whole fleet on a
-shared-dependency blip.
-
-**Reliability vs velocity:** govern with an **error budget** — budget remaining -> ship;
-budget exhausted -> freeze and invest in reliability.
+Taken together, the choices form one loop: telemetry detects and explains failures, SLOs and error budgets decide how much failure is acceptable, and incident practice turns each failure into a fix to the system.
 
 ---
 
@@ -882,7 +646,7 @@ budget exhausted -> freeze and invest in reliability.
 
 - "Walk me through debugging a latency spike in a 30-service system using the three
   pillars." (metrics page -> trace localizes -> logs root-cause, joined by trace_id).
-- "We generate 5M spans/sec and can't store them all — design the sampling strategy."
+- "We generate 5M spans/sec and can't store them all. Design the sampling strategy."
   (head to protect pipeline + tail to keep all errors/slow + exemplars; cost math).
 - "Our Prometheus keeps OOMing. What happened and how do you fix it?" (cardinality
   explosion from an unbounded label; bound/templatize labels, move IDs to traces/logs).
@@ -894,7 +658,7 @@ budget exhausted -> freeze and invest in reliability.
   dependency reliability, error-budget policy).
 - "How would you observe a RAG/LLM feature?" (token cost, TTFT, retrieval quality, eval
   scores, prompt capture with redaction, GenAI semantic conventions).
-- "Metrics vs logs vs traces for an SLO — which and why?" (metrics: cheap, aggregatable,
+- "Metrics vs logs vs traces for an SLO: which and why?" (metrics: cheap, aggregatable,
   the SLI computation lives here).
 - "Push vs pull for a fleet of Lambda functions?" (push/OTLP; pull can't scrape ephemeral).
 - "How do you run chaos safely in production?" (steady-state hypothesis, small blast
@@ -916,23 +680,30 @@ budget exhausted -> freeze and invest in reliability.
   https://grafana.com/blog/2018/08/02/the-red-method-how-to-instrument-your-services/
 - OpenTelemetry docs: Signals, Sampling (head vs tail), Collector, Trace Context —
   https://opentelemetry.io/docs/concepts/
+- OpenTelemetry Metrics SDK specification, ExemplarFilter (default `TraceBased`) —
+  https://opentelemetry.io/docs/specs/otel/metrics/sdk/
 - W3C Trace Context standard — https://www.w3.org/TR/trace-context/
 - Charity Majors et al., *Observability Engineering* (O'Reilly) — wide events,
   high-cardinality, monitoring vs observability.
 - Martin Kleppmann, *Designing Data-Intensive Applications* — reliability, monitoring,
   fault tolerance concepts.
+- Jeffrey Dean and Luiz André Barroso, "The Tail at Scale," *Communications of the ACM*,
+  February 2013.
 - Netflix, "Principles of Chaos Engineering" / Chaos Monkey & Simian Army —
   https://principlesofchaos.org/ ; https://netflixtechblog.com/
 - Prometheus docs (data model, histograms, remote_write) — https://prometheus.io/docs/
+- Prometheus feature flags, `exemplar-storage` —
+  https://prometheus.io/docs/prometheus/latest/feature_flags/
+- Kubernetes documentation, "Liveness, Readiness, and Startup Probes."
 - Grafana Mimir / Loki / Tempo docs — https://grafana.com/docs/
 - AWS Well-Architected — Operational Excellence & Reliability pillars;
   Amazon Builders' Library, "Instrumenting distributed systems for operational visibility"
   — https://aws.amazon.com/builders-library/
 - OpenTelemetry GenAI semantic conventions —
-  https://opentelemetry.io/docs/specs/semconv/gen-ai/
+  https://github.com/open-telemetry/semantic-conventions-genai
 - ByteByteGo / Alex Xu, *System Design Interview* Vol 1 & 2 and blog (metrics/monitoring,
   observability) — https://bytebytego.com/
-- eBPF observability: Cilium/Hubble, Pixie, Grafana Beyla docs.
+- eBPF observability: Cilium/Hubble, Pixie, OpenTelemetry eBPF Instrumentation (formerly Grafana Beyla) docs.
 - YouTube: ByteByteGo ("Observability vs Monitoring", "SLI SLO SLA"), Hussein Nasser
   (tracing/logging), Gaurav Sen (system design), "Jordan has no life" (SRE/observability
   interview walkthroughs).
