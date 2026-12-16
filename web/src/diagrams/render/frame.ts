@@ -30,16 +30,29 @@ export interface FrameParts {
   minWidth?: number;
   /** Extra figure attributes (pre-escaped), e.g. a family's initial state. */
   attrs?: string;
+  /** Optional 3D view (spec §3.4): adds the 2D / 3D toggle, the scene host and the scene data. */
+  view3d?: { family: "globe" | "bars"; scene?: unknown };
 }
 
 export function frame(spec: DiagramSpec, parts: FrameParts): string {
   const style = parts.minWidth ? ` style="--dg-minw:${Math.round(parts.minWidth * 0.8)}px"` : "";
   const responsive = parts.canvas.includes("dg-narrow") ? " dg-r" : "";
+  const v3 = parts.view3d;
+  const toggle3d = v3
+    ? buttonGroup("View", [
+        { text: "2D", pressed: true, attrs: `data-view3d="2d"` },
+        { text: "3D", pressed: false, attrs: `data-view3d="3d"` },
+      ])
+    : "";
+  const host3d = v3
+    ? `<div class="dg-3d" data-family3d="${v3.family}" hidden><div class="dg-3d-bar"><button type="button" class="dg-btn dg-btn-quiet" data-reset3d>Reset view</button><span class="dg-3d-hint">Drag to turn</span></div></div>`
+    : "";
+  const sceneAttr = v3?.scene ? ` data-scene="${esc(JSON.stringify(v3.scene))}"` : "";
   return [
-    `<figure class="dg dg-${spec.family}${responsive}" data-dg="${esc(spec.id)}" data-family="${spec.family}"${parts.attrs ? ` ${parts.attrs}` : ""}${style}>`,
+    `<figure class="dg dg-${spec.family}${responsive}" data-dg="${esc(spec.id)}" data-family="${spec.family}"${parts.attrs ? ` ${parts.attrs}` : ""}${sceneAttr}${style}>`,
     `<figcaption class="dg-head"><span class="dg-title">${esc(spec.title)}</span><span class="dg-kind">${esc(parts.kind)}</span></figcaption>`,
-    parts.controls ? `<div class="dg-controls">${parts.controls}</div>` : "",
-    `<div class="dg-canvas">${parts.canvas}</div>`,
+    parts.controls || toggle3d ? `<div class="dg-controls">${parts.controls ?? ""}${toggle3d}</div>` : "",
+    `<div class="dg-canvas">${parts.canvas}${host3d}</div>`,
     parts.caption !== undefined ? `<p class="dg-cap" aria-live="polite">${esc(parts.caption)}</p>` : "",
     parts.after ?? "",
     `<details class="dg-text"><summary>Text version</summary><ol>${parts.text.map((t) => `<li>${esc(t)}</li>`).join("")}</ol></details>`,

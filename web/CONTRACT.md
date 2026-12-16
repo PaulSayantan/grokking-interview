@@ -3715,18 +3715,26 @@ Rollout is one topic at a time, in the order the owner marks topics revised. Top
 block), plus a latency ladder, an availability-nines composer and a saturation curve with Little's
 Law, which are new.
 
+Topic 2, `scalability-and-load-balancing`, replaces all 51 of its Mermaid blocks (flows, sequences
+and state machines) and adds seven figures: six simulations (scaling curve, balancer arena, Maglev
+table, flash-sale overload, token bucket, capacity calculator) and a GSLB flow with a globe view.
+Block 24 (the hash ring) is a simulation that replaces its Mermaid block.
+
 ### 17.1 Files
 
 | File | Role |
 |---|---|
-| `src/diagrams/schema.ts` | Spec types per family (`flow`, `ladder`, `nines`, `saturation`) and `validateSpec(spec, topic, stem)` |
+| `src/diagrams/schema.ts` | Spec types per family (`flow`, `ladder`, `nines`, `saturation`, `sequence`, `state`, `sim`) and `validateSpec(spec, topic, stem)`, which also checks text fit and route safety |
+| `src/diagrams/text.ts` | `textWidth`, `wrap`: the width estimate `validateSpec` uses to reject text that overflows its box (title 13.5px semibold, other lines 11px mono at 0.6em, 20px of padding) |
+| `src/diagrams/sim/*.ts` | Pure simulation math (`scaling`, `ring`, `maglev`, `capacity`, `overload`, `arena`, `geo`), shared by the build renderers, the client and the 3D views |
 | `src/diagrams/hash.ts` | `normalizeMermaid`, `mermaidHash`. Build time only (`node:crypto`). |
 | `src/diagrams/math.ts` | The source's formulas and the plot geometry. Pure, shared by the renderers and the client, so the static figure and the live one agree. |
 | `src/diagrams/registry.ts` | `import.meta.glob("./system-design/*/*.ts")` → `SPECS`, `byHash(topic, hash)`, `anchored(topic)` |
-| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers) plus one renderer per family. Each is a pure function from spec to HTML string and is deterministic. |
+| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers, the optional 2D/3D toggle) plus one renderer per family. `graph.ts` holds the shared node/edge markup and orthogonal routing; `sim.ts` dispatches to `sim-<kind>.ts`. Each is a pure function from spec to HTML string and is deterministic. |
 | `src/diagrams/system-design/<topic>/<stem>.ts` | One spec per figure. A replacement is named `NN-…`; a new figure is named `new-…`. |
 | `plugins/rehype-mermaid.mjs` | Replaces a matching block with `renderSpec(spec)` and inserts the anchored specs (§17.3) |
-| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. |
+| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. Sims and 3D views load as lazy chunks from `src/scripts/dg/` (`index.ts` maps each sim kind to its module; `globe.ts` and `bars3d.ts` are the WebGL views). |
+| `scripts/diagram-blocks.mjs` | `node scripts/diagram-blocks.mjs <topic> [--json] [--only 3,7-9]`: every Mermaid block with its index, line, hash, heading and the spec that claims it |
 | `src/styles/diagrams.css` | The Instrument look: tokens only (§8), so every theme and accent applies |
 
 The study page imports `@/styles/diagrams.css` and loads `@/scripts/diagrams` as a module, a
@@ -3777,11 +3785,34 @@ Every figure has this shape:
   - **saturation**: `input[data-k=rho][data-band][data-cap-curve][data-cap-band]`, and each SVG's
     `data-geom="x0 x1 yTop yBot"` for its `.dg-dot` and `.dg-guide`. Little's Law uses
     `[data-k=tp|lat|inflight]`.
+  - **flow** (topic 2 additions): node `shape` (`store`, `decision`, `pill`) and `tone`; edge
+    `label` and `dashed`; `groups`; a mode may light an explicit `edges` list (`data-edges`)
+    instead of every edge between lit nodes. Edges are routed orthogonally from `fromSide`/`toSide`
+    hints, or follow a hand `d` path. The client sets `fig.dataset.mode` and dispatches `dg:mode`.
+  - **sequence**: Prev / Next / Play / All over `steps` (messages, replies, lost messages, self
+    calls, notes) grouped into optional frames. Play advances every 1600 ms and stops when the
+    figure leaves the page. Phones get a numbered step list instead of lanes.
+  - **state**: one button per event; only events valid in the current state are enabled; Reset
+    returns to the initial state. The phone layout drops edge labels (the buttons name them).
+  - **sim**: `data-sim="<kind>"` selects the lazy module. Each sim renders its full default state
+    at build time and reads its inputs from `data-*` on its controls.
+- **3D views (D7).** A spec with `view3d` (`{ family: "globe", sites, legs, failing? }` on a flow,
+  `{ family: "bars" }` on the arena) gets a View 2D / 3D button group (`button[data-view3d]`), a
+  hidden host `<div class="dg-3d" data-family3d="…">` with a Reset-view button, and, for the
+  globe, its scene as JSON in `data-scene`.
+  - three.js loads only when the reader presses 3D. The button is disabled, with a title saying
+    why, when WebGL is missing or Save-Data is on.
+  - The 2D figure stays the poster, the fallback and the source of the text version. The 3D view
+    follows the same controls (`dg:mode`, the arena's `dg:frame`), re-themes on theme or accent
+    changes, renders only while on screen and in 3D view, and jumps instead of animating under
+    reduced motion.
+  - Labels are CSS2D elements (`.dg-gl`) clamped inside the stage; phones get smaller labels.
 - **Phones (spec §4 amendment).**
   - A figure with a `.dg-narrow` SVG gets `dg-r`. Each `.dg` is an inline-size container named
     `dg`, and at `@container dg (max-width: 600px)` the wide SVG hides and the narrow one shows.
   - The ladder, nines and saturation renderers generate their narrow layout. A flow hand-places
-    it in `spec.narrow` (`validateSpec` requires a box for every node and one path per edge).
+    it in `spec.narrow` (`validateSpec` requires a box for every node and one route per edge; a
+    `null` route is auto-routed), or sets `narrow: "stack"` to stack its nodes in one column.
   - A flow without `narrow` keeps one SVG, which stays ≥ 80% of its width and scrolls sideways.
 - **Copy.** Every caption, number and qualifier comes from the topic's own prose (spec D3).
   Option labels are written as people write targets ("99.9%"), never as computed values.
@@ -3801,7 +3832,9 @@ Every figure has this shape:
 - **Not built in topic 1:**
   - **Expand** (no topic-1 figure is large enough to need it).
   - **Text-size scaling.** Figures already fill the column, which is the spec's cap.
-  - **3D (D7).** It starts with topic 2.
+  - **3D (D7).** It started with topic 2 (§17.3 "3D views"): a globe on the GSLB flow and bars
+    on the balancer arena. three.js is a lazy chunk of about 138 KB gzipped, under the 150 KB
+    budget.
 
 ### 17.5 Tests
 
@@ -3812,3 +3845,7 @@ Every figure has this shape:
   - per figure: determinism, the markup contract, the wide + narrow pair, unique ids and escaping;
   - the plugin's replace, fallback and anchored insertion;
   - the drift check (§17.2).
+- **`diagrams-sim.test.ts`**: each simulation's worked examples (Amdahl 15.4 at N=63, 3 of 14
+  ring keys move, 16 of 20 under hash % N, 10 of 31 Maglev slots change, 62 + 1 servers for
+  80k QPS, Little's Law, backlog and bucket arithmetic), the arena's determinism and outcomes,
+  globe arcs staying above the surface, and the 3D markup contract.

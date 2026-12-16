@@ -110,5 +110,14 @@ export function renderFlow(spec: FlowSpec): string {
     ...spec.edges.map((e) => `${name(e.from)} → ${name(e.to)}${e.label ? ` (${e.label})` : ""}`),
   ];
 
-  return frame(spec, { kind: "flow", controls, canvas: svg, caption: initial.caption, text, minWidth: spec.w });
+  return frame(spec, {
+    kind: "flow",
+    controls,
+    canvas: svg,
+    caption: initial.caption,
+    text,
+    minWidth: spec.w,
+    view3d: spec.view3d ? { family: "globe", scene: spec.view3d } : undefined,
+    attrs: spec.view3d ? `data-mode="${esc(initial.id)}"` : undefined,
+  });
 }

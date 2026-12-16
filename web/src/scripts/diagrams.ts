@@ -23,6 +23,7 @@ import {
   satY,
   waitingMultiplier,
 } from "../diagrams/math";
+import { SIMS } from "./dg/index";
 
 type El = HTMLElement | SVGElement;
 
@@ -67,6 +68,8 @@ function initFlow(fig: HTMLElement): void {
       for (const n of qa<SVGGElement>(fig, ".dg-n[data-id]")) lit(n, on.has(n.dataset.id ?? ""));
       lightEdges(fig, new Set((b.dataset.edges ?? "").split(" ").filter(Boolean)));
       setCaption(fig, b.dataset.caption);
+      fig.dataset.mode = b.dataset.mode ?? "";
+      fig.dispatchEvent(new CustomEvent("dg:mode", { detail: b.dataset.mode }));
     });
   }
 }
@@ -287,8 +290,59 @@ const INIT: Record<string, (fig: HTMLElement) => void> = {
   saturation: initSaturation,
 };
 
+/* ------------------------------------------------------------ 3D views */
+/**
+ * The 2D / 3D toggle (spec §3.4): three.js loads only when a reader asks for
+ * 3D, the device has WebGL, and Save-Data is off. Otherwise the 2D figure
+ * stays, with the reason in the caption's place.
+ */
+function webgl(): boolean {
+  try {
+    const c = document.createElement("canvas");
+    return !!(c.getContext("webgl2") || c.getContext("webgl"));
+  } catch {
+    return false;
+  }
+}
+
+function init3d(fig: HTMLElement): void {
+  const buttons = qa<HTMLButtonElement>(fig, "button[data-view3d]");
+  const host = q<HTMLElement>(fig, ".dg-3d");
+  if (!buttons.length || !host) return;
+  let mounted = false;
+  for (const b of buttons) {
+    b.addEventListener("click", async () => {
+      const want = b.dataset.view3d === "3d";
+      if (want && !mounted) {
+        const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+        if (!webgl() || saveData) {
+          b.disabled = true;
+          b.title = saveData ? "3D is off while Data Saver is on" : "3D needs WebGL, which this browser does not offer";
+          return;
+        }
+        const kind = host.dataset.family3d;
+        const mod = kind === "globe" ? await import("./dg/globe") : await import("./dg/bars3d");
+        mod.mount(fig, host);
+        mounted = true;
+      }
+      press(buttons, b);
+      fig.dataset.view = want ? "3d" : "2d";
+      host.hidden = !want;
+      fig.dispatchEvent(new CustomEvent("dg:view", { detail: want ? "3d" : "2d" }));
+    });
+  }
+}
+
 function initAll(): void {
   for (const fig of qa<HTMLElement>(document, "figure.dg:not([data-dg-ready])")) {
+    if (q(fig, "button[data-view3d]")) init3d(fig);
+    if (fig.dataset.family === "sim") {
+      const load = SIMS[fig.dataset.sim ?? ""];
+      if (!load) continue;
+      fig.dataset.dgReady = "1";
+      void load().then((init) => init(fig));
+      continue;
+    }
     const init = INIT[fig.dataset.family ?? ""];
     if (!init) continue;
     fig.dataset.dgReady = "1";

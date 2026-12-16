@@ -7,9 +7,11 @@
  * (`source.kind === "new"`). Families are added as topics first need them.
  */
 
+import type { Algorithm } from "./sim/arena";
+import type { ScalingModel } from "./sim/scaling";
 import { textWidth } from "./text";
 
-export type Family = "flow" | "ladder" | "nines" | "saturation" | "sequence" | "state";
+export type Family = "flow" | "ladder" | "nines" | "saturation" | "sequence" | "state" | "sim";
 
 export interface MermaidSource {
   kind: "mermaid";
@@ -116,8 +118,34 @@ export interface FlowNarrow {
   edges?: (EdgeRoute | null)[];
 }
 
+/**
+ * Optional WebGL globe view of a flow (spec §3.4, D7): each node that has a
+ * site gets a lat/lon; each mode lists the legs to trace. The 2D flow stays
+ * the poster, the fallback and the source of the text version.
+ */
+export interface GlobeScene {
+  family: "globe";
+  sites: Record<
+    string,
+    {
+      lat: number;
+      lon: number;
+      label: string;
+      eyebrow: string;
+      illustrative?: boolean;
+      /** Label anchor relative to the marker (CSS2DObject.center): [0.5, 0.5] centres it; [-0.05, 0.5] puts it right of the point. */
+      anchor?: [number, number];
+    }
+  >;
+  /** Legs per mode id, as [from, to] node ids. */
+  legs: Record<string, [string, string][]>;
+  /** Legs drawn as failing (red) per mode id. */
+  failing?: Record<string, [string, string][]>;
+}
+
 export interface FlowSpec extends Base {
   family: "flow";
+  view3d?: GlobeScene;
   w: number;
   h: number;
   nodes: FlowNode[];
@@ -287,7 +315,93 @@ export interface SaturationSpec extends Base {
   captions: { curve: string; band: string; little: string };
 }
 
-export type DiagramSpec = FlowSpec | LadderSpec | NinesSpec | SaturationSpec | SequenceSpec | StateSpec;
+/* ---------------------------------------------------------------- sims */
+/*
+ * Simulations (spec §3.3 "sim", CONTRACT §17.4): one bespoke module per
+ * concept, with the same build-time render + client enhance contract as the
+ * other families. `sim` names the module.
+ */
+
+interface SimBase extends Base {
+  family: "sim";
+  /** Shown under the figure: what is illustrative and where the numbers come from. */
+  note: string;
+}
+
+export interface ScalingSim extends SimBase {
+  sim: "scaling";
+  maxN: number;
+  n0: number;
+  yMax: number;
+  models: { id: string; label: string; model: ScalingModel; caption: string }[];
+  initial: string;
+  /** Required capacity line, e.g. 61.5 server-equivalents. */
+  target: { value: number; label: string };
+  /** Planning rate per server-equivalent, e.g. 1,300 QPS. */
+  perEquivalent: number;
+}
+
+export interface RingSim extends SimBase {
+  sim: "ring";
+  size: number;
+  nodes: { id: string; pos: number }[];
+  /** Keys on the ring; `label` keys are the section's worked examples. */
+  keys: { pos: number; label?: boolean }[];
+  /** The backend the "remove" control takes away. */
+  remove: string;
+  /** Virtual nodes per backend in the vnode view (illustrative placement). */
+  vnodes: number;
+  /** hash % N example: key, old and new divisor, and the key range counted. */
+  modulo: { key: number; from: number; to: number; keys: number };
+  captions: { base: string; removed: string; vnodes: string; vnodesRemoved: string; modulo: string };
+}
+
+export interface MaglevSim extends SimBase {
+  sim: "maglev";
+  backends: string[];
+  /** Table size (prime). */
+  m: number;
+  remove: string;
+  /** Slot the example flow X hashes to. */
+  flowSlot: number;
+  captions: { base: string; removed: string };
+}
+
+export interface CapacitySim extends SimBase {
+  sim: "capacity";
+  presets: { id: string; label: string; peak: number; perServer: number; target: number; spares: number; caption: string }[];
+  little: { id: string; label: string; rps: number; latencyMs: number; limit: number; caption: string }[];
+}
+
+export interface OverloadSim extends SimBase {
+  sim: "overload";
+  capacity: number;
+  arrivals: number;
+  /** Seconds until new instances are ready. */
+  warmup: number;
+  captions: { accept: string; shed: string };
+}
+
+export interface BucketSim extends SimBase {
+  sim: "bucket";
+  size: number;
+  rate: number;
+  burst0: number;
+  maxBurst: number;
+  caption: string;
+}
+
+export interface ArenaSim extends SimBase {
+  sim: "arena";
+  /** WebGL bars: backends × recent ticks of in-flight work (spec §3.4 "bars"). */
+  view3d?: { family: "bars" };
+  algorithms: { id: Algorithm; label: string; caption: string }[];
+  initial: Algorithm;
+}
+
+export type SimSpec = ScalingSim | RingSim | MaglevSim | CapacitySim | OverloadSim | BucketSim | ArenaSim;
+
+export type DiagramSpec = FlowSpec | LadderSpec | NinesSpec | SaturationSpec | SequenceSpec | StateSpec | SimSpec;
 
 /* -------------------------------------------------------------- checks */
 
@@ -351,6 +465,16 @@ export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: s
         for (const i of m.edges ?? []) if (!(i >= 0 && i < spec.edges.length)) p.push(`${where}: mode "${m.id}" lights missing edge ${i}`);
       }
       if (spec.initial && !spec.modes.some((m) => m.id === spec.initial)) p.push(`${where}: initial mode "${spec.initial}" not found`);
+      if (spec.view3d) {
+        for (const id of Object.keys(spec.view3d.sites)) if (!ids.has(id)) p.push(`${where}: globe site "${id}" is not a node`);
+        for (const [mode, legs] of Object.entries({ ...spec.view3d.legs, ...(spec.view3d.failing ?? {}) })) {
+          if (!spec.modes.some((m) => m.id === mode)) p.push(`${where}: globe legs for unknown mode "${mode}"`);
+          for (const [a, b] of legs) if (!spec.view3d.sites[a] || !spec.view3d.sites[b]) p.push(`${where}: globe leg ${a}→${b} needs two sites`);
+        }
+        for (const st of Object.values(spec.view3d.sites)) {
+          if (!(Math.abs(st.lat) <= 90 && Math.abs(st.lon) <= 180)) p.push(`${where}: globe site "${st.label}" has a bad lat/lon`);
+        }
+      }
       const nw = spec.narrow;
       if (nw && nw !== "stack") {
         for (const id of ids) {
@@ -425,6 +549,39 @@ export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: s
         if (!(x.n >= 1 && Number.isInteger(x.n))) p.push(`${where}: example "${x.id}" needs an integer n ≥ 1`);
         if (!spec.choices.includes(x.a)) p.push(`${where}: example "${x.id}" availability must be one of the choices`);
         if (!x.caption.trim()) p.push(`${where}: example "${x.id}" has no caption`);
+      }
+      break;
+    }
+    case "sim": {
+      if (!spec.note?.trim()) p.push(`${where}: a simulation needs a note`);
+      const caps = (xs: { caption: string }[]) => xs.forEach((x, i) => !x.caption?.trim() && p.push(`${where}: item ${i} has no caption`));
+      switch (spec.sim) {
+        case "scaling":
+          if (!spec.models.some((m) => m.id === spec.initial)) p.push(`${where}: initial model not found`);
+          if (!(spec.n0 >= 1 && spec.n0 <= spec.maxN)) p.push(`${where}: n0 out of range`);
+          caps(spec.models);
+          break;
+        case "ring":
+          if (!spec.nodes.some((n) => n.id === spec.remove)) p.push(`${where}: remove target not found`);
+          for (const x of [...spec.nodes.map((n) => n.pos), ...spec.keys.map((k) => k.pos)]) {
+            if (!(x >= 0 && x < spec.size)) p.push(`${where}: ring position ${x} out of range`);
+          }
+          break;
+        case "maglev":
+          if (!spec.backends.includes(spec.remove)) p.push(`${where}: remove target not found`);
+          if (!(spec.flowSlot >= 0 && spec.flowSlot < spec.m)) p.push(`${where}: flow slot out of range`);
+          break;
+        case "capacity":
+          caps(spec.presets);
+          caps(spec.little);
+          break;
+        case "arena":
+          if (!spec.algorithms.some((a) => a.id === spec.initial)) p.push(`${where}: initial algorithm not found`);
+          caps(spec.algorithms);
+          break;
+        case "overload":
+        case "bucket":
+          break;
       }
       break;
     }

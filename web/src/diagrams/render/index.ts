@@ -5,6 +5,7 @@ import { renderLadder } from "./ladder";
 import { renderNines } from "./nines";
 import { renderSaturation } from "./saturation";
 import { renderSequence } from "./sequence";
+import { renderSim } from "./sim";
 import { renderState } from "./state";
 
 export function renderSpec(spec: DiagramSpec): string {
@@ -21,5 +22,7 @@ export function renderSpec(spec: DiagramSpec): string {
       return renderSequence(spec);
     case "state":
       return renderState(spec);
+    case "sim":
+      return renderSim(spec);
   }
 }
