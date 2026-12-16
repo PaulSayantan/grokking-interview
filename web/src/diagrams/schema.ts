@@ -7,7 +7,9 @@
  * (`source.kind === "new"`). Families are added as topics first need them.
  */
 
-export type Family = "flow" | "ladder" | "nines" | "saturation";
+import { textWidth } from "./text";
+
+export type Family = "flow" | "ladder" | "nines" | "saturation" | "sequence" | "state";
 
 export interface MermaidSource {
   kind: "mermaid";
@@ -35,26 +37,56 @@ interface Base {
 
 /* ---------------------------------------------------------------- flow */
 
-export interface FlowNode {
-  id: string;
+export interface Box {
   x: number;
   y: number;
   w: number;
   h: number;
-  /** Small mono label above the title, e.g. "1 · R". */
-  eyebrow?: string;
-  /** One or two lines; the first is the title, the second a mono detail. */
-  lines: string[];
 }
 
-export interface FlowEdge {
-  from: string;
-  to: string;
-  /** SVG path data, hand-routed. */
-  d: string;
-  label?: string;
+/** A box side for edge ports: top, right, bottom, left. */
+export type Side = "t" | "r" | "b" | "l";
+
+export interface FlowNode extends Box {
+  id: string;
+  /** Small mono label above the title, e.g. "1 · R". */
+  eyebrow?: string;
+  /** One to three lines; the first is the title, the rest mono detail. */
+  lines: string[];
+  /** box (default), store (data store), decision (a question), pill (a start or end point). */
+  shape?: "box" | "store" | "decision" | "pill";
+  /** Semantic accent: ok (correct), bad (failure), warn (caution). */
+  tone?: "ok" | "bad" | "warn";
+}
+
+/** Routing hints for an auto-routed edge (used when `d` is omitted). */
+export interface EdgeRoute {
+  /** Hand-routed SVG path data; when omitted the edge is routed orthogonally between the boxes. */
+  d?: string;
+  fromSide?: Side;
+  toSide?: Side;
+  /** Port position along the side, 0..1 (default 0.5). */
+  ff?: number;
+  tf?: number;
   lx?: number;
   ly?: number;
+  /** Text anchor of a hand-placed label (default middle). */
+  lanchor?: "start" | "middle" | "end";
+  /** Run a hand-placed label up a vertical line (for side gutters). */
+  lrot?: boolean;
+}
+
+export interface FlowEdge extends EdgeRoute {
+  from: string;
+  to: string;
+  label?: string;
+  dashed?: boolean;
+}
+
+/** A labelled container drawn behind its nodes (Mermaid subgraph). */
+export interface FlowGroup extends Box {
+  id: string;
+  label: string;
 }
 
 export interface FlowMode {
@@ -62,22 +94,26 @@ export interface FlowMode {
   label: string;
   /** Visual group for the control row, e.g. "Walk" or "Level". */
   group?: string;
-  /** Node ids lit in this mode; an edge is lit when both its ends are. */
+  /** Node ids lit in this mode. */
   on: string[];
+  /** Edge indices lit in this mode; default: every edge whose two ends are lit. */
+  edges?: number[];
   /** D3 teaching copy: one or two sentences supported by the topic's prose. */
   caption: string;
 }
 
 /**
- * A second, hand-placed layout for narrow figures (phones): node boxes by id
- * and one routed edge per `edges` entry, in the same order. Shown instead of
- * the wide layout when the figure is ≤ 600 px wide (CSS container query).
+ * A second, hand-placed layout for narrow figures (phones): node boxes by id,
+ * optional group boxes, and optional per-edge routing (same order as `edges`;
+ * omitted or null entries are auto-routed). Shown instead of the wide layout
+ * when the figure is ≤ 600 px wide (CSS container query, CONTRACT §17).
  */
 export interface FlowNarrow {
   w: number;
   h: number;
-  nodes: Record<string, { x: number; y: number; w: number; h: number }>;
-  edges: { d: string; lx?: number; ly?: number }[];
+  nodes: Record<string, Box>;
+  groups?: FlowGroup[];
+  edges?: (EdgeRoute | null)[];
 }
 
 export interface FlowSpec extends Base {
@@ -86,11 +122,89 @@ export interface FlowSpec extends Base {
   h: number;
   nodes: FlowNode[];
   edges: FlowEdge[];
-  narrow?: FlowNarrow;
+  groups?: FlowGroup[];
+  /**
+   * Phone layout: hand-placed boxes, or "stack" to stack the nodes in array
+   * order (for chains; skip edges use side gutters).
+   */
+  narrow?: FlowNarrow | "stack";
   modes: FlowMode[];
   /** Mode shown in the static figure (defaults to the first). */
   initial?: string;
   /** Text version, one item per line; generated from nodes when omitted. */
+  text?: string[];
+}
+
+/* ------------------------------------------------------------ sequence */
+
+export interface SeqParticipant {
+  id: string;
+  label: string;
+  /** Optional second header line (mono). */
+  detail?: string;
+}
+
+export type SeqStep =
+  | {
+      kind?: "msg";
+      from: string;
+      to: string;
+      label: string;
+      /** A response (dashed line). */
+      reply?: boolean;
+      /** The message fails or times out (ends in a cross). */
+      lost?: boolean;
+      /** Step narration; defaults to the label. */
+      caption?: string;
+    }
+  | { kind: "self"; at: string; label: string; caption?: string }
+  | { kind: "note"; over: string[]; text: string; tone?: "warn" | "bad" | "ok"; caption?: string };
+
+/** An alt/else-style frame around a run of steps (inclusive indices). */
+export interface SeqFrame {
+  label: string;
+  from: number;
+  to: number;
+}
+
+export interface SequenceSpec extends Base {
+  family: "sequence";
+  participants: SeqParticipant[];
+  steps: SeqStep[];
+  frames?: SeqFrame[];
+  /** Caption for the whole exchange (static figure and "All steps"). */
+  intro: string;
+  text?: string[];
+}
+
+/* --------------------------------------------------------------- state */
+
+export interface StateNode extends Box {
+  id: string;
+  label: string;
+  detail?: string;
+  tone?: "ok" | "bad" | "warn";
+  /** What being in this state means, from the prose. */
+  caption: string;
+}
+
+export interface StateTransition extends EdgeRoute {
+  from: string;
+  to: string;
+  /** The event that fires this transition (button text and edge label). */
+  event: string;
+  caption?: string;
+}
+
+export interface StateSpec extends Base {
+  family: "state";
+  w: number;
+  h: number;
+  states: StateNode[];
+  start: string;
+  transitions: StateTransition[];
+  narrow?: { w: number; h: number; nodes: Record<string, Box>; transitions?: (EdgeRoute | null)[] };
+  intro: string;
   text?: string[];
 }
 
@@ -173,11 +287,33 @@ export interface SaturationSpec extends Base {
   captions: { curve: string; band: string; little: string };
 }
 
-export type DiagramSpec = FlowSpec | LadderSpec | NinesSpec | SaturationSpec;
+export type DiagramSpec = FlowSpec | LadderSpec | NinesSpec | SaturationSpec | SequenceSpec | StateSpec;
 
 /* -------------------------------------------------------------- checks */
 
+
 const finite = (n: unknown) => typeof n === "number" && Number.isFinite(n);
+const boxOk = (b: Box | undefined) => !!b && [b.x, b.y, b.w, b.h].every(finite) && b.w > 0 && b.h > 0;
+/** Horizontal room for a node's text: 12 px left padding, 8 px right. */
+const ROOM = 20;
+
+function fitProblems(where: string, id: string, w: number, lines: string[], eyebrow?: string): string[] {
+  const p: string[] = [];
+  lines.forEach((l, i) => {
+    const tw = textWidth(l, i === 0 ? "title" : "mono");
+    if (tw > w - ROOM) p.push(`${where}: "${id}" line "${l}" needs ~${Math.ceil(tw + ROOM)} px, box is ${w}`);
+  });
+  if (eyebrow && textWidth(eyebrow, "label") > w - ROOM) p.push(`${where}: "${id}" eyebrow overruns its box`);
+  return p;
+}
+
+function routeProblems(where: string, what: string, r: EdgeRoute | null | undefined): string[] {
+  if (!r) return [];
+  const p: string[] = [];
+  for (const f of [r.ff, r.tf]) if (f !== undefined && !(f >= 0 && f <= 1)) p.push(`${where}: ${what} port fraction must be in [0, 1]`);
+  if (r.d !== undefined && !/^M[\d\s.,MLHVQCZ-]+$/i.test(r.d)) p.push(`${where}: ${what} has unsafe path data`);
+  return p;
+}
 
 export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: string): string[] {
   const p: string[] = [];
@@ -199,26 +335,76 @@ export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: s
       for (const n of spec.nodes) {
         if (ids.has(n.id)) p.push(`${where}: duplicate node "${n.id}"`);
         ids.add(n.id);
-        if (![n.x, n.y, n.w, n.h].every(finite)) p.push(`${where}: node "${n.id}" has a non-finite box`);
-        if (!n.lines.length) p.push(`${where}: node "${n.id}" has no label`);
+        if (!boxOk(n)) p.push(`${where}: node "${n.id}" has a bad box`);
+        if (!n.lines.length || n.lines.length > 3) p.push(`${where}: node "${n.id}" needs 1 to 3 lines`);
+        p.push(...fitProblems(where, n.id, n.w, n.lines, n.eyebrow));
       }
-      for (const e of spec.edges) {
+      spec.edges.forEach((e, i) => {
         if (!ids.has(e.from) || !ids.has(e.to)) p.push(`${where}: edge ${e.from}→${e.to} references a missing node`);
-      }
+        p.push(...routeProblems(where, `edge ${i}`, e));
+      });
+      for (const g of spec.groups ?? []) if (!boxOk(g)) p.push(`${where}: group "${g.id}" has a bad box`);
       if (!spec.modes.length) p.push(`${where}: a flow needs at least one mode`);
       for (const m of spec.modes) {
         if (!m.caption.trim()) p.push(`${where}: mode "${m.id}" has no caption`);
         for (const id of m.on) if (!ids.has(id)) p.push(`${where}: mode "${m.id}" lights missing node "${id}"`);
+        for (const i of m.edges ?? []) if (!(i >= 0 && i < spec.edges.length)) p.push(`${where}: mode "${m.id}" lights missing edge ${i}`);
       }
       if (spec.initial && !spec.modes.some((m) => m.id === spec.initial)) p.push(`${where}: initial mode "${spec.initial}" not found`);
-      if (spec.narrow) {
+      const nw = spec.narrow;
+      if (nw && nw !== "stack") {
         for (const id of ids) {
-          const b = spec.narrow.nodes[id];
-          if (!b || ![b.x, b.y, b.w, b.h].every(finite)) p.push(`${where}: narrow layout is missing a box for node "${id}"`);
+          const b = nw.nodes[id];
+          if (!boxOk(b)) p.push(`${where}: narrow layout is missing a box for node "${id}"`);
+          else {
+            const n = spec.nodes.find((x) => x.id === id)!;
+            p.push(...fitProblems(`${where} (narrow)`, id, b.w, n.lines, n.eyebrow));
+          }
         }
-        for (const id of Object.keys(spec.narrow.nodes)) if (!ids.has(id)) p.push(`${where}: narrow layout has unknown node "${id}"`);
-        if (spec.narrow.edges.length !== spec.edges.length) p.push(`${where}: narrow layout needs one edge per edge`);
+        for (const id of Object.keys(nw.nodes)) if (!ids.has(id)) p.push(`${where}: narrow layout has unknown node "${id}"`);
+        if (nw.edges && nw.edges.length !== spec.edges.length) p.push(`${where}: narrow layout needs one edge per edge`);
+        (nw.edges ?? []).forEach((r, i) => p.push(...routeProblems(where, `narrow edge ${i}`, r)));
       }
+      break;
+    }
+    case "sequence": {
+      const ids = new Set(spec.participants.map((x) => x.id));
+      if (ids.size !== spec.participants.length) p.push(`${where}: duplicate participant`);
+      if (spec.participants.length < 2) p.push(`${where}: a sequence needs at least two participants`);
+      if (!spec.steps.length) p.push(`${where}: a sequence needs steps`);
+      if (!spec.intro?.trim()) p.push(`${where}: a sequence needs an intro caption`);
+      spec.steps.forEach((st, i) => {
+        const refs = st.kind === "self" ? [st.at] : st.kind === "note" ? st.over : [st.from, st.to];
+        for (const r of refs) if (!ids.has(r)) p.push(`${where}: step ${i} references missing participant "${r}"`);
+        if (st.kind === "note" && !(st.over.length >= 1 && st.over.length <= 2)) p.push(`${where}: note ${i} spans one or two participants`);
+        if (st.kind !== "note" && st.kind !== "self" && st.from === st.to) p.push(`${where}: step ${i} sends to itself; use kind "self"`);
+      });
+      for (const f of spec.frames ?? []) {
+        if (!(f.from >= 0 && f.to < spec.steps.length && f.from <= f.to)) p.push(`${where}: frame "${f.label}" has a bad step range`);
+      }
+      break;
+    }
+    case "state": {
+      const ids = new Set<string>();
+      for (const n of spec.states) {
+        if (ids.has(n.id)) p.push(`${where}: duplicate state "${n.id}"`);
+        ids.add(n.id);
+        if (!boxOk(n)) p.push(`${where}: state "${n.id}" has a bad box`);
+        if (!n.caption?.trim()) p.push(`${where}: state "${n.id}" has no caption`);
+        p.push(...fitProblems(where, n.id, n.w, [n.label, ...(n.detail ? [n.detail] : [])]));
+      }
+      if (!ids.has(spec.start)) p.push(`${where}: start state "${spec.start}" not found`);
+      spec.transitions.forEach((t, i) => {
+        if (!ids.has(t.from) || !ids.has(t.to)) p.push(`${where}: transition ${t.from}→${t.to} references a missing state`);
+        if (!t.event.trim()) p.push(`${where}: transition ${i} has no event`);
+        p.push(...routeProblems(where, `transition ${i}`, t));
+      });
+      const nw = spec.narrow;
+      if (nw) {
+        for (const id of ids) if (!boxOk(nw.nodes[id])) p.push(`${where}: narrow layout is missing a box for state "${id}"`);
+        if (nw.transitions && nw.transitions.length !== spec.transitions.length) p.push(`${where}: narrow layout needs one route per transition`);
+      }
+      if (!spec.intro?.trim()) p.push(`${where}: a state machine needs an intro caption`);
       break;
     }
     case "ladder": {

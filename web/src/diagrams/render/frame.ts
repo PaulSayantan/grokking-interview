@@ -28,13 +28,15 @@ export interface FrameParts {
    * on narrow screens instead (CSS container query, CONTRACT §17).
    */
   minWidth?: number;
+  /** Extra figure attributes (pre-escaped), e.g. a family's initial state. */
+  attrs?: string;
 }
 
 export function frame(spec: DiagramSpec, parts: FrameParts): string {
   const style = parts.minWidth ? ` style="--dg-minw:${Math.round(parts.minWidth * 0.8)}px"` : "";
   const responsive = parts.canvas.includes("dg-narrow") ? " dg-r" : "";
   return [
-    `<figure class="dg dg-${spec.family}${responsive}" data-dg="${esc(spec.id)}" data-family="${spec.family}"${style}>`,
+    `<figure class="dg dg-${spec.family}${responsive}" data-dg="${esc(spec.id)}" data-family="${spec.family}"${parts.attrs ? ` ${parts.attrs}` : ""}${style}>`,
     `<figcaption class="dg-head"><span class="dg-title">${esc(spec.title)}</span><span class="dg-kind">${esc(parts.kind)}</span></figcaption>`,
     parts.controls ? `<div class="dg-controls">${parts.controls}</div>` : "",
     `<div class="dg-canvas">${parts.canvas}</div>`,

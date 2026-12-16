@@ -46,6 +46,18 @@ function lit(el: El, on: boolean): void {
 }
 
 /* ---------------------------------------------------------------- flow */
+
+/** Light the edges whose `data-e` index is in `on`, swapping each path's marker. */
+function lightEdges(fig: HTMLElement, on: Set<string>): void {
+  for (const e of qa<SVGElement>(fig, "[data-e]")) {
+    const isOn = on.has(e.dataset.e ?? "");
+    lit(e, isOn);
+    // Wide and narrow SVGs each scope their own marker ids.
+    const uid = e.closest("svg")?.getAttribute("data-uid");
+    if (e.tagName.toLowerCase() === "path" && uid) e.setAttribute("marker-end", `url(#${uid}-a${isOn ? "-on" : ""})`);
+  }
+}
+
 function initFlow(fig: HTMLElement): void {
   const buttons = qa<HTMLButtonElement>(fig, "button[data-mode]");
   for (const b of buttons) {
@@ -53,16 +65,88 @@ function initFlow(fig: HTMLElement): void {
       press(buttons, b);
       const on = new Set((b.dataset.on ?? "").split(" ").filter(Boolean));
       for (const n of qa<SVGGElement>(fig, ".dg-n[data-id]")) lit(n, on.has(n.dataset.id ?? ""));
-      for (const e of qa<SVGElement>(fig, "[data-from][data-to]")) {
-        const isOn = on.has(e.dataset.from ?? "") && on.has(e.dataset.to ?? "");
-        lit(e, isOn);
-        // Wide and narrow SVGs each scope their own marker ids.
-        const uid = e.closest("svg")?.getAttribute("data-uid");
-        if (e.tagName.toLowerCase() === "path" && uid) e.setAttribute("marker-end", `url(#${uid}-a${isOn ? "-on" : ""})`);
-      }
+      lightEdges(fig, new Set((b.dataset.edges ?? "").split(" ").filter(Boolean)));
       setCaption(fig, b.dataset.caption);
     });
   }
+}
+
+/* ------------------------------------------------------------ sequence */
+const PLAY_MS = 1600;
+
+function initSequence(fig: HTMLElement): void {
+  const btn = (k: string) => q<HTMLButtonElement>(fig, `button[data-seq="${k}"]`);
+  const prev = btn("prev");
+  const next = btn("next");
+  const play = btn("play");
+  const all = btn("all");
+  const count = q<HTMLOutputElement>(fig, 'output[data-k="step"]');
+  const total = Number(count?.dataset.total ?? 0);
+  const intro = q(fig, ".dg-cap")?.textContent ?? "";
+  let cur = -1; // -1 = all steps
+  let timer: number | undefined;
+
+  const show = (i: number) => {
+    cur = i;
+    fig.dataset.step = i < 0 ? "all" : String(i);
+    for (const r of qa<HTMLElement>(fig, ".dg-st[data-i]")) {
+      const k = Number(r.dataset.i);
+      r.classList.toggle("is-past", i >= 0 && k < i);
+      r.classList.toggle("is-now", i >= 0 && k === i);
+      r.classList.toggle("is-future", i >= 0 && k > i);
+    }
+    all?.setAttribute("aria-pressed", String(i < 0));
+    if (count) count.textContent = i < 0 ? `All ${total} steps` : `Step ${i + 1} of ${total}`;
+    if (prev) prev.disabled = i === 0;
+    if (next) next.disabled = i === total - 1;
+    setCaption(fig, i < 0 ? intro : (q<HTMLElement>(fig, `.dg-st[data-i="${i}"]`)?.dataset.caption ?? ""));
+  };
+  const stop = () => {
+    if (timer !== undefined) window.clearInterval(timer);
+    timer = undefined;
+    play?.setAttribute("aria-pressed", "false");
+    if (play) play.textContent = "Play";
+  };
+
+  prev?.addEventListener("click", () => {
+    stop();
+    show(cur < 0 ? total - 1 : Math.max(0, cur - 1));
+  });
+  next?.addEventListener("click", () => {
+    stop();
+    show(cur < 0 ? 0 : Math.min(total - 1, cur + 1));
+  });
+  all?.addEventListener("click", () => {
+    stop();
+    show(-1);
+  });
+  play?.addEventListener("click", () => {
+    if (timer !== undefined) return stop();
+    if (cur < 0 || cur >= total - 1) show(0);
+    play.setAttribute("aria-pressed", "true");
+    play.textContent = "Pause";
+    timer = window.setInterval(() => {
+      // Stop when the figure leaves the page (ClientRouter swap) or the last step shows.
+      if (!fig.isConnected || cur >= total - 1) return stop();
+      show(cur + 1);
+    }, PLAY_MS);
+  });
+}
+
+/* --------------------------------------------------------------- state */
+function initState(fig: HTMLElement): void {
+  const events = qa<HTMLButtonElement>(fig, "button[data-t]");
+  const reset = q<HTMLButtonElement>(fig, "button[data-reset]");
+  const start = fig.dataset.state ?? "";
+  const go = (state: string, via: string | null, caption: string | undefined) => {
+    fig.dataset.state = state;
+    for (const n of qa<SVGGElement>(fig, ".dg-n[data-id]")) lit(n, n.dataset.id === state);
+    lightEdges(fig, new Set(via === null ? [] : [via]));
+    for (const b of events) b.disabled = b.dataset.from !== state;
+    setCaption(fig, caption);
+  };
+  for (const b of events) b.addEventListener("click", () => go(b.dataset.to ?? start, b.dataset.t ?? null, b.dataset.caption));
+  reset?.addEventListener("click", () => go(start, null, reset.dataset.caption));
 }
 
 /* -------------------------------------------------------------- ladder */
@@ -196,6 +280,8 @@ function initSaturation(fig: HTMLElement): void {
 
 const INIT: Record<string, (fig: HTMLElement) => void> = {
   flow: initFlow,
+  sequence: initSequence,
+  state: initState,
   ladder: initLadder,
   nines: initNines,
   saturation: initSaturation,

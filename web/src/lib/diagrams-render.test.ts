@@ -142,6 +142,67 @@ describe("renderers", () => {
   });
 });
 
+describe("topic 2 families", () => {
+  const T2 = "scalability-and-load-balancing";
+
+  it("flow: explicit mode edges, auto routes and a single-mode flow without controls", () => {
+    const s = spec(`${T2}/01-request-path`) as FlowSpec;
+    const html = renderSpec(s);
+    expect(html).toContain('data-mode="read" data-on="app cache data" data-edges="5 6"');
+    expect(html).toContain('data-mode="sync" data-on="app data" data-edges="9"');
+    // An auto-routed edge: cli right side (124) straight to dns left side, 2 px short.
+    expect(html).toMatch(/<path class="dg-e is-on" d="M124 44 L146 44" data-e="0"/);
+    const one = { ...s, modes: [s.modes[0]] };
+    const single = renderSpec(one);
+    expect(single).not.toContain('class="dg-controls"');
+    expect(single).not.toContain("is-off");
+  });
+
+  it("flow: the stack phone layout routes skip edges through the right gutter", () => {
+    const s = spec(`${T2}/01-request-path`) as FlowSpec;
+    const html = renderSpec({ ...s, narrow: "stack" });
+    const narrow = html.match(/<svg class="dg-svg dg-narrow"[\s\S]*?<\/svg>/)?.[0] ?? "";
+    // cache → data skips queue: right side out (314), gutter 20 px past the arrow tip (336), back into data's right side.
+    expect(narrow).toMatch(/d="M314 [\d.]+ L336 [\d.]+ L336 [\d.]+ L316 [\d.]+" data-e="6"/);
+    expect(narrow).toContain('transform="rotate(-90');
+  });
+
+  it("sequence: numbered rows, controls, frames-free list view, lost messages", () => {
+    const s = spec(`${T2}/26-active-probes`);
+    const html = renderSpec(s);
+    expect(html).toContain('data-family="sequence" data-step="all"');
+    for (const k of ["prev", "next", "play", "all"]) expect(html).toContain(`data-seq="${k}"`);
+    expect(count(html, '<g class="dg-st" data-i=')).toBe(8);
+    expect(count(html, '<li class="dg-st')).toBe(8);
+    expect(count(html, "dg-sq-x")).toBe(3);
+    expect(html).toContain('<ol class="dg-narrow dg-steplist">');
+    expect(html).toContain("All 8 steps");
+  });
+
+  it("sequence: frames label their run of steps in both views", () => {
+    const s = spec(`${T2}/26-active-probes`);
+    if (s.family !== "sequence") throw new Error("family");
+    const html = renderSpec({ ...s, frames: [{ label: "first probe", from: 0, to: 1 }] });
+    expect(html).toContain('<g class="dg-sq-frame">');
+    expect(html).toContain(">FIRST PROBE</text>");
+    expect(html).toContain('<li class="dg-st-frame">first probe</li>');
+  });
+
+  it("state: only transitions out of the start state are enabled", () => {
+    const s = spec(`${T2}/29-backend-states`);
+    if (s.family !== "state") throw new Error("family");
+    const html = renderSpec(s);
+    expect(html).toContain('data-state="healthy"');
+    const buttons = [...html.matchAll(/<button[^>]*data-t="(\d+)"[^>]*data-from="([^"]+)"[^>]*>/g)];
+    expect(buttons).toHaveLength(s.transitions.length);
+    for (const b of buttons) expect(b[0].includes(" disabled"), b[0]).toBe(b[2] !== "healthy");
+    expect(html).toContain("data-reset");
+    // Phone layout: no edge labels (the buttons name the events).
+    const narrow = html.match(/<svg class="dg-svg dg-narrow"[\s\S]*?<\/svg>/)?.[0] ?? "";
+    expect(narrow).not.toContain('class="dg-el');
+  });
+});
+
 /* --------------------------------------------------------------- plugin */
 
 describe("remark plugin", () => {
@@ -244,8 +305,7 @@ describe("drift against topics/system-design", () => {
         console.warn(`[diagrams] stale: ${e.spec.id} no longer matches its source diagram`);
       }
     }
-    for (const b of blocks) {
-      if (!hashes.includes(mermaidHash(b.src))) console.warn(`[diagrams] ${topic}: Mermaid block under "${b.heading}" has no spec yet`);
-    }
+    const uncovered = blocks.filter((b) => !hashes.includes(mermaidHash(b.src)));
+    if (uncovered.length) console.warn(`[diagrams] ${topic}: ${uncovered.length} of ${blocks.length} Mermaid blocks have no spec yet`);
   });
 });
