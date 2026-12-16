@@ -122,6 +122,16 @@ and 5 new domains added; counts below reflect the current READMEs.
 
 ## Session log
 
+- **Session 54 (2026-12-16) — diagram components, topic 2 (`a5c07b16`, `bfd325ec`).**
+  `scalability-and-load-balancing` replaces all 51 Mermaid blocks with tailored flow, sequence and
+  state figures, and adds seven: a scaling curve (linear, Amdahl, USL), a balancer arena (RR, WRR,
+  least connections, P2C), a Maglev table, flash-sale overload with shedding, a token bucket, a
+  capacity calculator with Little's Law, and a GSLB flow. The hash ring is a simulation. New: the
+  `sequence`, `state` and `sim` families, orthogonal edge routing, text-fit validation, and the
+  3D layer D7 (a globe on the GSLB flow, WebGL bars on the arena; three.js loads only on the 3D
+  button). `diagrams-sim.test.ts` pins each simulation's worked examples. Next: topic 3
+  `caching-and-cdn` when the owner confirms.
+
 - **Session 53 (2026-12-16) — opt-in deploys + system-design diagram components, topic 1.**
   Production deploys are now opt-in (`b14f024`): a push to `main` deploys only with a
   `Deploy: production` trailer (`web/scripts/deploy-decision.sh`, `.githooks/`, CONTRACT §9); the
