@@ -470,6 +470,118 @@ export interface JitterSim extends SimBase {
   caption: string;
 }
 
+/* Topic 4 (databases-sql-nosql-sharding-replication) simulations. */
+
+/** Leaderless quorum: N fixed replicas, W and R choices, and a sloppy write on a substitute. */
+export interface QuorumSim extends SimBase {
+  sim: "quorum";
+  /** The fixed replica set, e.g. A, B, C (N = its length). */
+  replicas: string[];
+  /** A reachable node outside the replica set. */
+  substitute: string;
+  w0: number;
+  r0: number;
+  /** What the record holds before and after the write, e.g. V1 created / V2 paid. */
+  before: string;
+  after: string;
+  record: string;
+  /** Captions for: the sets overlap, they miss, and a sloppy write. */
+  captions: { overlap: string; miss: string; sloppy: string };
+}
+
+export type IsolationVerdict = "allowed" | "prevented" | "depends";
+
+/** Isolation levels against the named anomalies, with each anomaly's concrete sequence. */
+export interface IsolationSim extends SimBase {
+  sim: "isolation";
+  anomalies: { id: string; label: string; definition: string; steps: string[] }[];
+  /** One row per level; `cells` and `verdicts` follow `anomalies` order. */
+  levels: { id: string; label: string; caption: string; cells: string[]; verdicts: IsolationVerdict[] }[];
+  initialLevel: string;
+  initialAnomaly: string;
+}
+
+/** One logical counter split over N physical keys, against a per-key write limit. */
+export interface WriteShardSim extends SimBase {
+  sim: "writeshard";
+  rate: number;
+  limit: number;
+  /** Key prefix, e.g. "sale" for sale#0 … sale#N−1. */
+  key: string;
+  keys0: number;
+  maxKeys: number;
+  captions: { ok: string; edge: string; over: string };
+}
+
+/** B+tree depth from row count and entries per page. */
+export interface BtreeSim extends SimBase {
+  sim: "btree";
+  /** Row counts the slider steps through, and the initial index. */
+  rows: number[];
+  rowsI0: number;
+  /** Entries per page choices (illustrative). */
+  fanouts: number[];
+  fanout0: number;
+  caption: string;
+}
+
+/** Page-write amplification = page size / changed bytes. */
+export interface PageWriteSim extends SimBase {
+  sim: "pagewrite";
+  pageBytes: number;
+  pageLabel: string;
+  presets: { id: string; label: string; bytes: number; caption: string }[];
+}
+
+/** N+1 sequential queries versus one query plus one batched query. */
+export interface NPlusOneSim extends SimBase {
+  sim: "nplusone";
+  orders0: number;
+  maxOrders: number;
+  rttMs0: number;
+  caption: string;
+}
+
+/** Acknowledgement policies for one write on a leader with two followers. */
+export interface ReplagSim extends SimBase {
+  sim: "replag";
+  /** Leader first, then followers. */
+  replicas: string[];
+  /** The write's log position and the one before it, e.g. P17 / P16. */
+  position: string;
+  prior: string;
+  /** What a reader sees with and without the write, e.g. paid / created. */
+  seenNew: string;
+  seenOld: string;
+  /** The follower a later read uses. */
+  readFrom: string;
+  failMs: number;
+  caption: string;
+  policies: { id: string; label: string; waits: string; has: string[]; read: string; fail: string }[];
+  initialPolicy: string;
+}
+
+/** Fan-out on write versus storing a post once for read-time retrieval. */
+export interface FanoutSim extends SimBase {
+  sim: "fanout";
+  /** Follower counts the slider steps through, and the initial index. */
+  followers: number[];
+  followersI0: number;
+  modes: { id: "push" | "pull"; label: string; caption: string }[];
+}
+
+/** TrueTime commit-wait: an uncertainty interval and a chosen commit timestamp. */
+export interface TrueTimeSim extends SimBase {
+  sim: "truetime";
+  /** First clock reading and interval half-width (ms), e.g. 105 ± 5 → 100–110. */
+  t0: number;
+  eps0: number;
+  maxEps: number;
+  /** Last clock reading the slider reaches. */
+  maxT: number;
+  captions: { wait: string; safe: string };
+}
+
 export type SimSpec =
   | ScalingSim
   | RingSim
@@ -483,7 +595,16 @@ export type SimSpec =
   | StampedeSim
   | HotKeySim
   | FreshnessSim
-  | JitterSim;
+  | JitterSim
+  | QuorumSim
+  | IsolationSim
+  | WriteShardSim
+  | BtreeSim
+  | PageWriteSim
+  | NPlusOneSim
+  | ReplagSim
+  | FanoutSim
+  | TrueTimeSim;
 
 export type DiagramSpec = FlowSpec | LadderSpec | NinesSpec | SaturationSpec | SequenceSpec | StateSpec | SimSpec;
 
@@ -694,6 +815,54 @@ export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: s
           break;
         case "jitter":
           if (!(spec.jitter0 >= 0 && spec.jitter0 <= spec.maxJitter && spec.maxJitter < spec.maxTtlS)) p.push(`${where}: jitter out of range`);
+          break;
+        case "quorum": {
+          const n = spec.replicas.length;
+          if (!(n >= 1 && spec.w0 >= 1 && spec.w0 <= n && spec.r0 >= 1 && spec.r0 <= n)) p.push(`${where}: W and R must be within 1..N`);
+          if (spec.replicas.includes(spec.substitute)) p.push(`${where}: the substitute must be outside the replica set`);
+          if (!(spec.captions.overlap.trim() && spec.captions.miss.trim() && spec.captions.sloppy.trim())) p.push(`${where}: quorum captions missing`);
+          break;
+        }
+        case "isolation": {
+          const n = spec.anomalies.length;
+          for (const l of spec.levels) if (l.cells.length !== n || l.verdicts.length !== n) p.push(`${where}: level ${l.id} needs one cell and verdict per anomaly`);
+          if (!spec.levels.some((l) => l.id === spec.initialLevel)) p.push(`${where}: initial level not found`);
+          if (!spec.anomalies.some((a) => a.id === spec.initialAnomaly)) p.push(`${where}: initial anomaly not found`);
+          for (const a of spec.anomalies) if (!a.steps.length) p.push(`${where}: anomaly ${a.id} needs steps`);
+          caps(spec.levels);
+          break;
+        }
+        case "writeshard":
+          if (!(spec.rate > 0 && spec.limit > 0 && spec.keys0 >= 1 && spec.keys0 <= spec.maxKeys)) p.push(`${where}: bad write-shard inputs`);
+          break;
+        case "btree":
+          if (!spec.rows.every((r, i) => r > 0 && (i === 0 || r > spec.rows[i - 1]))) p.push(`${where}: rows must be ascending and > 0`);
+          if (!(spec.rowsI0 >= 0 && spec.rowsI0 < spec.rows.length)) p.push(`${where}: rowsI0 out of range`);
+          if (!(spec.fanouts.every((f) => f >= 2) && spec.fanouts.includes(spec.fanout0))) p.push(`${where}: bad fan-out choices`);
+          break;
+        case "pagewrite":
+          for (const x of spec.presets) if (!(x.bytes > 0 && x.bytes <= spec.pageBytes)) p.push(`${where}: preset ${x.id} must fit the page`);
+          caps(spec.presets);
+          break;
+        case "nplusone":
+          if (!(spec.orders0 >= 1 && spec.orders0 <= spec.maxOrders && spec.rttMs0 > 0)) p.push(`${where}: bad N+1 inputs`);
+          break;
+        case "replag":
+          if (!spec.replicas.includes(spec.readFrom)) p.push(`${where}: readFrom must be a replica`);
+          if (!spec.policies.some((x) => x.id === spec.initialPolicy)) p.push(`${where}: initial policy not found`);
+          for (const x of spec.policies) {
+            if (!x.has.every((id) => spec.replicas.includes(id))) p.push(`${where}: policy ${x.id} names an unknown replica`);
+            if (!(x.waits.trim() && x.read.trim() && x.fail.trim())) p.push(`${where}: policy ${x.id} needs waits, read and fail text`);
+          }
+          break;
+        case "fanout":
+          if (!spec.followers.every((f, i) => f >= 1 && (i === 0 || f > spec.followers[i - 1]))) p.push(`${where}: followers must be ascending and >= 1`);
+          if (!(spec.followersI0 >= 0 && spec.followersI0 < spec.followers.length)) p.push(`${where}: followersI0 out of range`);
+          caps(spec.modes);
+          break;
+        case "truetime":
+          if (!(spec.eps0 >= 1 && spec.eps0 <= spec.maxEps && spec.t0 < spec.maxT)) p.push(`${where}: bad TrueTime inputs`);
+          if (!(spec.captions.wait.trim() && spec.captions.safe.trim())) p.push(`${where}: TrueTime captions missing`);
           break;
         case "overload":
         case "bucket":

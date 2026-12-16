@@ -3726,20 +3726,28 @@ stampede and its protections, hot-key load, HTTP freshness timeline, TTL jitter 
 (edge hit and miss) carries a globe view: Tokyo user and edge, an illustrative regional parent in
 Seoul, and an origin in US East.
 
+Topic 4, `databases-sql-nosql-sharding-replication`, replaces all 42 of its Mermaid blocks and adds
+nine simulations: quorum overlap (W + R > N, sloppy quorum), isolation anomalies by level, write
+sharding (24,000 increments/s over N keys), B+tree depth, page-write amplification, N+1 round
+trips, replication acknowledgement (async, one sync copy, all copies, majority), feed fan-out and
+TrueTime commit-wait. Block 24 (range consensus) carries a quorum-geography globe with
+illustrative placements. Its specs were built from an uncommitted rewrite of that topic's prose,
+by the owner's choice.
+
 ### 17.1 Files
 
 | File | Role |
 |---|---|
 | `src/diagrams/schema.ts` | Spec types per family (`flow`, `ladder`, `nines`, `saturation`, `sequence`, `state`, `sim`) and `validateSpec(spec, topic, stem)`, which also checks text fit and route safety |
 | `src/diagrams/text.ts` | `textWidth`, `wrap`: the width estimate `validateSpec` uses to reject text that overflows its box (title 13.5px semibold, other lines 11px mono at 0.6em, 20px of padding) |
-| `src/diagrams/sim/*.ts` | Pure simulation math (`scaling`, `ring`, `maglev`, `capacity`, `overload`, `arena`, `geo`, `cache`), shared by the build renderers, the client and the 3D views |
+| `src/diagrams/sim/*.ts` | Pure simulation math (`scaling`, `ring`, `maglev`, `capacity`, `overload`, `arena`, `geo`, `cache`, `db`), shared by the build renderers, the client and the 3D views |
 | `src/diagrams/hash.ts` | `normalizeMermaid`, `mermaidHash`. Build time only (`node:crypto`). |
 | `src/diagrams/math.ts` | The source's formulas and the plot geometry. Pure, shared by the renderers and the client, so the static figure and the live one agree. |
 | `src/diagrams/registry.ts` | `import.meta.glob("./system-design/*/*.ts")` → `SPECS`, `byHash(topic, hash)`, `anchored(topic)` |
-| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers, the optional 2D/3D toggle) plus one renderer per family. `graph.ts` holds the shared node/edge markup and orthogonal routing; `sim.ts` dispatches to `sim-<kind>.ts`; `sim-cache.ts` holds topic 3's six cache sims. Each is a pure function from spec to HTML string and is deterministic. |
+| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers, the optional 2D/3D toggle) plus one renderer per family. `graph.ts` holds the shared node/edge markup and orthogonal routing; `sim.ts` dispatches to `sim-<kind>.ts`; `sim-cache.ts` holds topic 3's six cache sims and `sim-db.ts` topic 4's nine. Each is a pure function from spec to HTML string and is deterministic. |
 | `src/diagrams/system-design/<topic>/<stem>.ts` | One spec per figure. A replacement is named `NN-…`; a new figure is named `new-…`. |
 | `plugins/rehype-mermaid.mjs` | Replaces a matching block with `renderSpec(spec)` and inserts the anchored specs (§17.3) |
-| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. Sims and 3D views load as lazy chunks from `src/scripts/dg/` (`index.ts` maps each sim kind to its module, e.g. the six cache kinds to `cache.ts`; `globe.ts` and `bars3d.ts` are the WebGL views). |
+| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. Sims and 3D views load as lazy chunks from `src/scripts/dg/` (`index.ts` maps each sim kind to its module, e.g. the six cache kinds to `cache.ts` and the nine database kinds to `db.ts`; `globe.ts` and `bars3d.ts` are the WebGL views). |
 | `scripts/diagram-blocks.mjs` | `node scripts/diagram-blocks.mjs <topic> [--json] [--only 3,7-9]`: every Mermaid block with its index, line, hash, heading and the spec that claims it |
 | `src/styles/diagrams.css` | The Instrument look: tokens only (§8), so every theme and accent applies |
 
@@ -3821,6 +3829,13 @@ Every figure has this shape:
     - Stacked sliders in one sim share a label width sized to its longest label, so the tracks
       line up. A legend keeps each swatch on the same line as its words.
     - A sim's readout and panels share the caption's side margins, including on phones.
+    - Topic 4 kinds: `quorum`, `isolation`, `writeshard`, `btree`, `pagewrite`, `nplusone`,
+      `replag`, `fanout`, `truetime`, prefixed `dg-qr`, `dg-iso`, `dg-ws`, `dg-bt`, `dg-pw`, `dg-n1`,
+      `dg-rl`, `dg-fo`, `dg-tt`. Their canvases are HTML, not SVG: cards and bars sized by a
+      `--w` custom property, with `@container dg` rules for phones, so no narrow SVG is needed.
+      Data the client needs beyond control attributes sits in a JSON `data-sim-data` attribute.
+    - Prose `p`, `ol` and `li` rules are overridden with `.dg .x` selectors, since `.prose`
+      styles otherwise win.
 - **3D views (D7).** A spec with `view3d` (`{ family: "globe", sites, legs, failing? }` on a flow,
   `{ family: "bars" }` on the arena) gets a View 2D / 3D button group (`button[data-view3d]`), a
   hidden host `<div class="dg-3d" data-family3d="…">` with a Reset-view button, and, for the
@@ -3882,3 +3897,7 @@ Every figure has this shape:
   at 99%; replay misses LRU 4, LFU 1, FIFO 4; 200 / 63 / 1 loads for none, single-flight and a
   lock; 24,000 → 4 × 6,000 → 63 reads/s; freshness states; 33,333 expiries per second at 30 s of
   jitter), ladder range and validation options, `####` anchoring, and block 18's globe scene.
+- **`diagrams-db.test.ts`**: topic 4's worked examples (W + R > N overlap and the sloppy miss;
+  quoted isolation cells; 24,000 / 32 = 750 and the 24-key lower bound; 4 B+tree levels for 300 M
+  rows at 500 entries per page; 16 KB / 200 B ≈ 80×; 101 calls ≈ 202 ms; 100 M feed writes; the
+  100–110 ms TrueTime interval), sim validation, and block 24's globe legs.

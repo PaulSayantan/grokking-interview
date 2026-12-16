@@ -17,7 +17,7 @@ const r1 = (n: number) => Math.round(n * 10) / 10;
 const note = (s: string) => `<p class="dg-note">${esc(s)}</p>`;
 
 /** A labelled slider with its live output. */
-function slider(label: string, k: string, min: number, max: number, step: number, value: number, shown: string, extra = ""): string {
+export function slider(label: string, k: string, min: number, max: number, step: number, value: number, shown: string, extra = ""): string {
   return (
     `<div class="dg-group dg-rangebox"><label class="dg-range"><span class="dg-glabel">${esc(label)}</span>` +
     `<input type="range" min="${min}" max="${max}" step="${step}" value="${value}" data-k="${k}"${extra}></label>` +

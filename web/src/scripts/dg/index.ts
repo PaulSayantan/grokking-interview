@@ -18,4 +18,13 @@ export const SIMS: Record<string, () => Promise<Init>> = {
   hotkey: () => import("./cache").then((m) => m.initHotKey),
   freshness: () => import("./cache").then((m) => m.initFreshness),
   jitter: () => import("./cache").then((m) => m.initJitter),
+  quorum: () => import("./db").then((m) => m.initQuorum),
+  isolation: () => import("./db").then((m) => m.initIsolation),
+  writeshard: () => import("./db").then((m) => m.initWriteShard),
+  btree: () => import("./db").then((m) => m.initBtree),
+  pagewrite: () => import("./db").then((m) => m.initPageWrite),
+  nplusone: () => import("./db").then((m) => m.initNPlusOne),
+  replag: () => import("./db").then((m) => m.initReplag),
+  fanout: () => import("./db").then((m) => m.initFanout),
+  truetime: () => import("./db").then((m) => m.initTrueTime),
 };

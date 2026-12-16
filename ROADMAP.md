@@ -122,6 +122,15 @@ and 5 new domains added; counts below reflect the current READMEs.
 
 ## Session log
 
+- **Session 56 (2026-12-17) — diagram components, topic 4 (`databases-sql-nosql-sharding-replication`).**
+  Built on the owner's rewrite (`edd72ebc`): all 42 Mermaid blocks replaced (three parallel spec
+  agents) and nine simulations added: quorum overlap with a sloppy-quorum miss, isolation anomalies
+  by level (quoted table cells), write sharding (24,000 increments/s over N keys), B+tree depth,
+  page-write amplification, N+1 round trips, replication acknowledgement (async, one sync copy, all
+  copies, majority), feed fan-out and TrueTime commit-wait. Block 24 (range consensus) gets a
+  quorum-geography globe with illustrative placements. The new sims use HTML canvases that reflow
+  on phones. `diagrams-db.test.ts` pins the worked examples. Next: topic 5 when the owner confirms.
+
 - **Session 55 (2026-12-16) — diagram components, topic 3 (`caching-and-cdn`).** Topic 2's design
   fixes landed first (`90a62301`: neutral single-mode flows, no upscaling, pills with box corners).
   `caching-and-cdn` replaces all 24 Mermaid blocks and adds seven figures: a latency ladder with
