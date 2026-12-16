@@ -77,8 +77,9 @@ interface DiagramSpec {
   // …family payload: nodes with fixed x/y/w/h, edges with explicit paths, modes,
   // steps, readouts; or for "sim", { component: "LbAlgorithms", props, poster }
   copy?: { captions?: Record<string, string>; steps?: string[] };  // D3 teaching copy
-  compact?: { w: number; h: number; layout: Record<string, { x: number; y: number }>; paths?: Record<string, string> };
-                                     // optional hand-tailored layout used below 640px: moved node positions + re-routed edges
+  narrow?: { w: number; h: number; nodes: Record<string, { x; y; w; h }>; edges: { d; lx?; ly? }[] };
+                                     // optional hand-placed phone layout (flow): node boxes + one re-routed path per edge
+                                     // (shipped as `narrow`, not `compact`; see the §4 amendment and CONTRACT §17)
   textVersion?: string[];            // optional override; otherwise generated
 }
 ```
@@ -173,6 +174,13 @@ unchanged.
 - **Phones.** A spec may provide a hand-tailored `compact` layout. Without one, the canvas
   keeps a minimum scale of 0.85 and scrolls sideways inside the figure. Sequences switch
   to a numbered step list on narrow screens, generated from the spec.
+  **Amended in topic 1 (2026-12-16):** sideways scrolling hid the values on a 390 px phone,
+  so every topic-1 figure ships a second, narrow SVG and the figure swaps to it when the
+  figure itself is ≤ 600 px wide (CSS container query, not a viewport breakpoint). Families
+  whose layout is generated (ladder, nines, saturation) build their narrow canvas themselves;
+  a flow spec hand-places it in `narrow`. The wide canvas keeps ≥ 0.8 of its natural width,
+  which a figure wider than about 606 px always has room for, so it no longer scrolls in practice.
+  Contract: CONTRACT §17.
 - **Accessibility.** Every figure carries a "Text version" generated from its spec:
   ordered steps, or "A → B (label)" edges, plus the captions. Every control is a real
   `<button>`. There are no single-character shortcuts (WCAG 2.1.4); arrow keys

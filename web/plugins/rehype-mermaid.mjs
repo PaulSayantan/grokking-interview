@@ -1,4 +1,7 @@
 import { visit } from "unist-util-visit";
+import { mermaidHash } from "../src/diagrams/hash.ts";
+import { anchored, byHash } from "../src/diagrams/registry.ts";
+import { renderSpec } from "../src/diagrams/render/index.ts";
 
 /**
  * rehype-mermaid — mark fenced ```mermaid code blocks so the client can render
@@ -30,18 +33,72 @@ function escapeHtml(s) {
     .replace(/>/g, "&gt;");
 }
 
+/*
+ * Hand-tailored diagram components (docs/superpowers/specs/
+ * 2026-12-16-system-design-diagram-components-design.md, CONTRACT §17).
+ *
+ * For system-design topics, a ```mermaid block whose normalized hash matches a
+ * spec in src/diagrams/ is replaced by that spec's static figure; any other
+ * block keeps the <pre class="mermaid"> path, so a changed source diagram
+ * falls back to Mermaid instead of showing a stale picture. Specs anchored to a
+ * heading ("new" figures) are inserted into the section they belong to.
+ */
+
+/** Topic slug when the file is a system-design concepts page, else null. */
+export function topicOf(file) {
+  const p = String(file?.path || file?.history?.[0] || "").replace(/\\/g, "/");
+  const m = p.match(/\/concepts\/system-design\/([^/]+)\.md$/);
+  return m ? m[1] : null;
+}
+
+function toText(node) {
+  if (!node) return "";
+  if (typeof node.value === "string") return node.value;
+  return (node.children || []).map(toText).join("");
+}
+
+const isSection = (n) => n.type === "heading" && (n.depth === 2 || n.depth === 3);
+
+/** Insert a topic's heading-anchored figures; returns how many landed. */
+function insertAnchored(tree, topic, file) {
+  const kids = tree.children;
+  const inserts = [];
+  anchored(topic).forEach((spec, order) => {
+    const hi = kids.findIndex((n) => isSection(n) && toText(n).trim() === spec.source.heading);
+    if (hi < 0) {
+      console.warn(`[diagrams] ${spec.id}: heading "${spec.source.heading}" not found in ${file?.path ?? topic}`);
+      return;
+    }
+    const depth = kids[hi].depth;
+    let at;
+    if (spec.source.placement === "after-heading") {
+      at = hi + 1;
+      if (kids[at]?.type === "paragraph") at += 1; // keep the italic "Used to…" line first
+    } else {
+      at = kids.findIndex((n, i) => i > hi && (n.type === "thematicBreak" || (n.type === "heading" && n.depth <= depth)));
+      if (at < 0) at = kids.length;
+    }
+    inserts.push({ at, order, node: { type: "html", value: renderSpec(spec) } });
+  });
+  // Splice from the back so earlier indices stay valid and same-anchor figures keep spec order.
+  inserts.sort((a, b) => b.at - a.at || b.order - a.order).forEach((x) => kids.splice(x.at, 0, x.node));
+  return inserts.length;
+}
+
 /** remark plugin (operates on the mdast, before Shiki highlights code). */
 export default function remarkMermaid() {
-  return (tree) => {
+  return (tree, file) => {
+    const topic = topicOf(file);
     visit(tree, "code", (node) => {
       if (node.lang !== "mermaid") return;
       const src = node.value || "";
+      const spec = topic ? byHash(topic, mermaidHash(src)) : undefined;
       // Replace the code node with a raw HTML node Shiki won't process.
       node.type = "html";
-      node.value =
-        `<pre class="mermaid" data-mermaid>${escapeHtml(src)}</pre>`;
+      node.value = spec ? renderSpec(spec) : `<pre class="mermaid" data-mermaid>${escapeHtml(src)}</pre>`;
       delete node.lang;
       delete node.meta;
     });
+    if (topic) insertAnchored(tree, topic, file);
   };
 }

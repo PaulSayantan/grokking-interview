@@ -122,6 +122,17 @@ and 5 new domains added; counts below reflect the current READMEs.
 
 ## Session log
 
+- **Session 53 (2026-12-16) — opt-in deploys + system-design diagram components, topic 1.**
+  Production deploys are now opt-in (`b14f024`): a push to `main` deploys only with a
+  `Deploy: production` trailer (`web/scripts/deploy-decision.sh`, `.githooks/`, CONTRACT §9); the
+  Netlify secrets are deleted. Diagram components (spec `docs/superpowers/specs/2026-12-16-system-design-diagram-components-design.md`,
+  CONTRACT §17): hand-tailored, interactive figures replace system-design Mermaid diagrams by
+  source hash (concepts.md untouched; a changed diagram falls back to Mermaid) and new figures are
+  anchored to headings. Topic 1 `fundamentals-and-framework` done: RESHADED flow + latency ladder,
+  availability-nines composer, saturation curve with Little's Law; each figure has a hand-placed
+  phone layout. Next: topics 2–3 (`scalability-and-load-balancing`, `caching-and-cdn`, with the 3D
+  layer D7), then topics as the owner marks them revised.
+
 - **Session 52 (2026-12-15) — reader settings + typography v2, 3 phases on `main` (`a34261f`,
   `4774966` + the phase-3 docs commit; spec `46d2ad6`, plan `019ea5d`).** Chosen in the browser
   from 12 real-content font specimens and a working reader-panel prototype

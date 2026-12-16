@@ -27,7 +27,9 @@ stated otherwise.
   do not add anything else without a fresh sign-off.
   - `remark-gfm` — GFM tables in `concepts.md` comparison sections.
   - `remark-mermaid` (`plugins/rehype-mermaid.mjs` — misnamed, it is a **remark** plugin) —
-    rewrites ` ```mermaid ` fences to `<pre class="mermaid">` **before** Shiki sees them.
+    rewrites ` ```mermaid ` fences to `<pre class="mermaid">` **before** Shiki sees them. On
+    system-design pages it first swaps in hand-tailored diagram figures and inserts the
+    heading-anchored ones (§17); this is the same plugin, not a new one.
   - `remark-katex` (`plugins/remark-katex.mjs`) — renders math to KaTeX HTML at **build time**
     (no client JS), before Shiki. Syntax is GitHub's: a ` ```math ` fence for display math and
     `` $`...`$ `` for inline math. Bare `$...$` is deliberately unsupported because ~136 prose
@@ -83,12 +85,15 @@ web/
     remark-katex.mjs       build-time KaTeX math (§1)
     rehype-plates.mjs      GRAFT 2 — the numbered plates, `figure.atl-plate` (§13.1, §15.10)
   src/
+    diagrams/              hand-tailored system-design diagram figures (§17): schema, hash,
+                           math, registry, render/<family>.ts, system-design/<topic>/<spec>.ts
     content.config.ts      'concepts' collection definition (§6)
     layouts/BaseLayout.astro   shared shell (§7)
     styles/global.css      Tailwind entry + tokens + .prose (§8) — byte-frozen at the
                            D3 re-baseline values, see §8 and §13.6
     styles/depth.css       the 3D layer (§14), plus the practice and landing depth recipes
     styles/quickcheck.css  the section quick check's styles (§15.6)
+    styles/diagrams.css    the diagram figures, "Instrument" look (§17)
     components/
       AppRail.astro            the shell's icon rail + the drawer's nav list (§7, §15)
       ShellIcons.astro         the shell's inline SVG sprite (`#si-*` symbols, §15)
@@ -115,6 +120,7 @@ web/
       study-shell.ts           the study page's scroll-spy, panels, notes, sheets (§15.10)
       quickcheck-loader.ts     the quick check's loader (§15.6)
       reader-panel.ts          the Aa Reader panel's controller (§16.6)
+      diagrams.ts              the diagram figures' controls, wired from data-* attributes (§17)
     lib/                   shared TS types + helpers, one entry each in §5; `*.test.ts`
                            beside them (vitest). The legacy-residue guards are
                            `atlas-css.test.ts` (§13) and `marketing-residue.test.ts` (§12)
@@ -3696,3 +3702,113 @@ JetBrains Mono `@import`s are gone, and only the font build reads the packages.
   every pack and matches the table, every `@font-face` has `font-display: swap`, a weight and the
   latin range, faces only for the pack's own role families, and a second run writes identical
   sheets. Its stacks are checked against `fontStack()`.
+
+## 17. Diagram components (system design)
+
+Design: `docs/superpowers/specs/2026-12-16-system-design-diagram-components-design.md` (D1–D7).
+System-design topics replace their Mermaid diagrams with hand-tailored, interactive figures, and
+add new figures where the prose has none. `topics/**/concepts.md` stays the source of truth and is
+never edited for this: each replacement claims exactly one ` ```mermaid ` block by hash.
+
+Rollout is one topic at a time, in the order the owner marks topics revised. Topic 1,
+`fundamentals-and-framework`, ships four figures: the RESHADED flow (replacing its single Mermaid
+block), plus a latency ladder, an availability-nines composer and a saturation curve with Little's
+Law, which are new.
+
+### 17.1 Files
+
+| File | Role |
+|---|---|
+| `src/diagrams/schema.ts` | Spec types per family (`flow`, `ladder`, `nines`, `saturation`) and `validateSpec(spec, topic, stem)` |
+| `src/diagrams/hash.ts` | `normalizeMermaid`, `mermaidHash`. Build time only (`node:crypto`). |
+| `src/diagrams/math.ts` | The source's formulas and the plot geometry. Pure, shared by the renderers and the client, so the static figure and the live one agree. |
+| `src/diagrams/registry.ts` | `import.meta.glob("./system-design/*/*.ts")` → `SPECS`, `byHash(topic, hash)`, `anchored(topic)` |
+| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers) plus one renderer per family. Each is a pure function from spec to HTML string and is deterministic. |
+| `src/diagrams/system-design/<topic>/<stem>.ts` | One spec per figure. A replacement is named `NN-…`; a new figure is named `new-…`. |
+| `plugins/rehype-mermaid.mjs` | Replaces a matching block with `renderSpec(spec)` and inserts the anchored specs (§17.3) |
+| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. |
+| `src/styles/diagrams.css` | The Instrument look: tokens only (§8), so every theme and accent applies |
+
+The study page imports `@/styles/diagrams.css` and loads `@/scripts/diagrams` as a module, a
+bundled file rather than an inline script, so the CSP hashes are unchanged.
+
+### 17.2 Spec identity and drift
+
+- **Hash.** CRLF → LF, trim every line, drop blank lines, SHA-256, first 16 hex chars.
+  - Whitespace-only edits keep a spec matched.
+  - Any other edit unmatches it, and the page falls back to `<pre class="mermaid">`. A page never
+    shows a stale picture.
+- **Sources.**
+  - `source: { kind: "mermaid", hash, heading }` replaces the matching block in place.
+  - `source: { kind: "new", heading, placement }` inserts a new figure after the heading (skipping
+    one leading paragraph) or at the end of its section. A section ends at the next thematic break
+    or the next heading of equal or higher rank.
+  - Same-anchor figures keep their spec order.
+- **Drift test** (`src/lib/diagrams-render.test.ts`) reads `topics/system-design/*/concepts.md`.
+  - It fails on an invalid spec, on two specs claiming one hash, and on a `new` spec whose heading
+    is gone.
+  - It only reports (`console.warn`) a stale replacement or a Mermaid block with no spec yet,
+    because the fallback is safe and content is edited in parallel.
+
+### 17.3 Markup contract
+
+Every figure has this shape:
+
+```html
+<figure class="dg dg-<family>[ dg-r]" data-dg="<topic>/<stem>" data-family="<family>" style="--dg-minw:<px>">
+  <figcaption class="dg-head">…title, family label…</figcaption>
+  <div class="dg-controls">…<div class="dg-group" role="group"> of <button aria-pressed>…</div>
+  <div class="dg-canvas"><svg class="dg-svg dg-wide">…</svg><svg class="dg-svg dg-narrow">…</svg></div>
+  <p class="dg-cap" aria-live="polite">…</p>
+  …family extras…
+  <details class="dg-text"><summary>Text version</summary><ol>…</ol></details>
+</figure>
+```
+
+- **Static first.** The build markup is the complete default state. The client only reacts to
+  controls, and reads everything from `data-*`.
+  - **flow**: `button[data-mode][data-on][data-caption]`, `.dg-n[data-id]`, `[data-from][data-to]`.
+    Each SVG has its own `data-uid`, and its markers are `<uid>-a` and `<uid>-a-on`. The narrow
+    SVG's uid ends in `-n`, so ids stay unique.
+  - **ladder**: `button[data-view]` (the figure's `data-view` switches the value labels in CSS),
+    `button[data-cmp][data-rows][data-caption]`, `.dg-row[data-i]`.
+  - **nines**: target `button[data-i][data-year][data-month][data-day]`, readouts `[data-k]`,
+    `.dg-nrow[data-i]`, the composer `[data-kind]`, `[data-k=n|a|total|formula]` and `[data-ex]`.
+  - **saturation**: `input[data-k=rho][data-band][data-cap-curve][data-cap-band]`, and each SVG's
+    `data-geom="x0 x1 yTop yBot"` for its `.dg-dot` and `.dg-guide`. Little's Law uses
+    `[data-k=tp|lat|inflight]`.
+- **Phones (spec §4 amendment).**
+  - A figure with a `.dg-narrow` SVG gets `dg-r`. Each `.dg` is an inline-size container named
+    `dg`, and at `@container dg (max-width: 600px)` the wide SVG hides and the narrow one shows.
+  - The ladder, nines and saturation renderers generate their narrow layout. A flow hand-places
+    it in `spec.narrow` (`validateSpec` requires a box for every node and one path per edge).
+  - A flow without `narrow` keeps one SVG, which stays ≥ 80% of its width and scrolls sideways.
+- **Copy.** Every caption, number and qualifier comes from the topic's own prose (spec D3).
+  Option labels are written as people write targets ("99.9%"), never as computed values.
+  - In the HTML, symbols that CSS would uppercase sit in `.dg-sym-lc`, so "ρ" never becomes "Ρ".
+  - SVG eyebrows are written in capitals and are not CSS-uppercased.
+- **Accessibility.** Controls are real `<button>`, `<input>` and `<select>` elements. Captions
+  are `aria-live="polite"`. There are no single-character shortcuts (WCAG 2.1.4). Reduced motion
+  (the OS setting or `html[data-motion="reduced"]`) turns transitions off.
+
+### 17.4 Amendments to the design spec
+
+- **`sim`.** A `sim` is a family module with the same `render` + `enhance` contract as the 2D
+  families, so it gets build-time posters for free. It may mount Preact inside `enhance`.
+- **Draft tool.** The draft tool (spec §6.1) moves to topic 2's kickoff.
+- **Phones.** Narrow canvases replace sideways scrolling (§17.3). The spec's `compact` field
+  shipped as `narrow`.
+- **Not built in topic 1:**
+  - **Expand** (no topic-1 figure is large enough to need it).
+  - **Text-size scaling.** Figures already fill the column, which is the spec's cap.
+  - **3D (D7).** It starts with topic 2.
+
+### 17.5 Tests
+
+- **`diagrams-core.test.ts`**: hash normalization, the availability, queueing and Little's Law
+  formulas (values computed by the functions, then checked against the appendix), plot geometry,
+  and `validateSpec`.
+- **`diagrams-render.test.ts`**:
+  - per figure: determinism, the markup contract, the wide + narrow pair, unique ids and escaping;
+  - the plugin's replace, fallback and anchored insertion;
+  - the drift check (§17.2).
