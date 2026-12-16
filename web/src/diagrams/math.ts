@@ -60,9 +60,9 @@ export const LADDER = { x0: 262, x1: 556, minNs: 0.5, maxNs: 2e8 } as const;
 /** The same scale in the narrow (phone) layout, where labels sit above the bars. */
 export const LADDER_NARROW = { x0: 10, x1: 236 } as const;
 
-export function ladderX(ns: number, x0: number = LADDER.x0, x1: number = LADDER.x1): number {
+export function ladderX(ns: number, x0: number = LADDER.x0, x1: number = LADDER.x1, maxNs: number = LADDER.maxNs): number {
   const lo = Math.log10(LADDER.minNs);
-  const t = (Math.log10(ns) - lo) / (Math.log10(LADDER.maxNs) - lo);
+  const t = (Math.log10(ns) - lo) / (Math.log10(maxNs) - lo);
   return x0 + Math.min(1, Math.max(0, t)) * (x1 - x0);
 }
 

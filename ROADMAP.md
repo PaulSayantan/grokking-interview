@@ -122,6 +122,16 @@ and 5 new domains added; counts below reflect the current READMEs.
 
 ## Session log
 
+- **Session 55 (2026-12-16) — diagram components, topic 3 (`caching-and-cdn`).** Topic 2's design
+  fixes landed first (`90a62301`: neutral single-mode flows, no upscaling, pills with box corners).
+  `caching-and-cdn` replaces all 24 Mermaid blocks and adds seven figures: a latency ladder with
+  range rows, and six simulations (hit-ratio calculator, eviction playground with an LRU/LFU/FIFO
+  replay, stampede with single-flight, lock, SWR and early recompute, hot-key load, HTTP freshness
+  timeline, TTL jitter spread). Block 18 (edge hit and miss) gets a globe view. New: ladder
+  `nsMax`/`maxNs` with optional budget and human view, `####` anchors for new figures, and a
+  globe packet fix for mid-frame mode clicks. `diagrams-cache.test.ts` pins the worked examples.
+  Next: topic 4 when the owner confirms.
+
 - **Session 54 (2026-12-16) — diagram components, topic 2 (`a5c07b16`, `bfd325ec`).**
   `scalability-and-load-balancing` replaces all 51 Mermaid blocks with tailored flow, sequence and
   state figures, and adds seven: a scaling curve (linear, Amdahl, USL), a balancer arena (RR, WRR,

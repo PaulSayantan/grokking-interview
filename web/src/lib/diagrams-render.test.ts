@@ -53,7 +53,7 @@ function mermaidBlocks(topic: string): { heading: string; src: string }[] {
 
 function headings(topic: string): string[] {
   return parse(readFileSync(`${TOPICS}${topic}/concepts.md`, "utf8"))
-    .children.filter((n: Node) => n.type === "heading" && (n.depth === 2 || n.depth === 3))
+    .children.filter((n: Node) => n.type === "heading" && n.depth >= 2 && n.depth <= 4)
     .map((n: Node) => text(n).trim());
 }
 

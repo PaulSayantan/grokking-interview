@@ -57,7 +57,8 @@ function toText(node) {
   return (node.children || []).map(toText).join("");
 }
 
-const isSection = (n) => n.type === "heading" && (n.depth === 2 || n.depth === 3);
+/** Headings a "new" figure can anchor to: ## to ####. A section ends at the next heading of equal or higher rank. */
+const isSection = (n) => n.type === "heading" && n.depth >= 2 && n.depth <= 4;
 
 /** Insert a topic's heading-anchored figures; returns how many landed. */
 function insertAnchored(tree, topic, file) {

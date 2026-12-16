@@ -12,4 +12,10 @@ export const SIMS: Record<string, () => Promise<Init>> = {
   capacity: () => import("./calc").then((m) => m.initCapacity),
   overload: () => import("./calc").then((m) => m.initOverload),
   bucket: () => import("./calc").then((m) => m.initBucket),
+  hitratio: () => import("./cache").then((m) => m.initHitRatio),
+  eviction: () => import("./cache").then((m) => m.initEviction),
+  stampede: () => import("./cache").then((m) => m.initStampede),
+  hotkey: () => import("./cache").then((m) => m.initHotKey),
+  freshness: () => import("./cache").then((m) => m.initFreshness),
+  jitter: () => import("./cache").then((m) => m.initJitter),
 };

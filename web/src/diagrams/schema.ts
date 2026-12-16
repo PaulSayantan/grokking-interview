@@ -243,12 +243,14 @@ export interface LadderRow {
   op: string;
   /** Optional shorter label for the canvas when `op` would overrun the bar area. */
   short?: string;
-  /** Latency in nanoseconds (drives the log-scale bar). */
+  /** Latency in nanoseconds (drives the log-scale bar); the low end when `nsMax` is set. */
   ns: number;
+  /** High end of a range ("~16–100 µs"), drawn as a lighter segment past `ns`. */
+  nsMax?: number;
   /** Value as the source prints it, e.g. "150,000 ns (150 µs)" shortened to "150 µs". */
   real: string;
-  /** The source's human-scale column (× 10^9), e.g. "about 1.7 days". */
-  human: string;
+  /** The source's human-scale column (× 10^9), e.g. "about 1.7 days". Omit when the source has none. */
+  human?: string;
 }
 
 export interface LadderCompare {
@@ -263,10 +265,12 @@ export interface LadderSpec extends Base {
   family: "ladder";
   rows: LadderRow[];
   /** A latency budget drawn as a vertical line, e.g. 200 ms p99. */
-  budget: { ns: number; label: string };
+  budget?: { ns: number; label: string };
   compares: LadderCompare[];
-  /** Caption shown with the human-scale view. */
-  humanCaption: string;
+  /** Caption shown with the human-scale view; the view toggle appears only when rows have `human`. */
+  humanCaption?: string;
+  /** Right end of the log scale in ns (default 2e8). */
+  maxNs?: number;
   note: string;
 }
 
@@ -399,7 +403,87 @@ export interface ArenaSim extends SimBase {
   initial: Algorithm;
 }
 
-export type SimSpec = ScalingSim | RingSim | MaglevSim | CapacitySim | OverloadSim | BucketSim | ArenaSim;
+/* ------------------------------------------------- topic 3: caching sims */
+
+/** Average latency = h × L_hit + (1 − h) × L_miss, with presets from the prose. */
+export interface HitRatioSim extends SimBase {
+  sim: "hitratio";
+  /** Preset hit ratio (fraction), hit and miss latency in ms; the first is the static state. */
+  presets: { id: string; label: string; h: number; hitMs: number; missMs: number; caption: string }[];
+}
+
+/** Which entry a policy evicts, and a one-time scan replayed against each policy. */
+export interface EvictionSim extends SimBase {
+  sim: "eviction";
+  /** The prose's three-entry cache: what each entry's history looks like. */
+  entries: { id: string; inserted: string; lastUsed: string; uses: string }[];
+  /** Victim per policy, as the prose states it, with a one-line reason. */
+  victims: { policy: "fifo" | "lru" | "lfu"; label: string; victim: string; caption: string }[];
+  /** Replay: a capacity, a hot set read `rounds` times, then a scan of `scan` new keys, then the hot set `after` times. */
+  replay: { capacity: number; hot: string[]; rounds: number; scan: number; after: number };
+}
+
+export type StampedeMode = "none" | "singleflight" | "lock" | "swr" | "xfetch";
+
+/** Requests that arrive while one popular key is rebuilt, and who loads, waits or reuses a copy. */
+export interface StampedeSim extends SimBase {
+  sim: "stampede";
+  rate: number;
+  rebuildMs: number;
+  /** Independent processes for local single-flight. */
+  processes: number;
+  modes: { id: StampedeMode; label: string; caption: string }[];
+  initial: StampedeMode;
+}
+
+/** One hot key against one owner's capacity; key splitting and L1 caching. */
+export interface HotKeySim extends SimBase {
+  sim: "hotkey";
+  keyRate: number;
+  nodeCapacity: number;
+  copies0: number;
+  maxCopies: number;
+  servers: number;
+  l1TtlS: number;
+  modes: { id: "owner" | "split" | "l1"; label: string; caption: string }[];
+}
+
+/** A response's age through the cache chain against each cache's freshness lifetime. */
+export interface FreshnessSim extends SimBase {
+  sim: "freshness";
+  header: string;
+  lanes: { id: string; label: string; directive: string; freshS: number }[];
+  /** Optional stale-while-revalidate grace (seconds), labelled illustrative in the note. */
+  swrS: number;
+  maxAge: number;
+  age0: number;
+  captions: { fresh: string; stale: string; swr: string };
+}
+
+/** Keys written together with one TTL expire together; jitter spreads them. */
+export interface JitterSim extends SimBase {
+  sim: "jitter";
+  keys: number;
+  maxTtlS: number;
+  jitter0: number;
+  maxJitter: number;
+  caption: string;
+}
+
+export type SimSpec =
+  | ScalingSim
+  | RingSim
+  | MaglevSim
+  | CapacitySim
+  | OverloadSim
+  | BucketSim
+  | ArenaSim
+  | HitRatioSim
+  | EvictionSim
+  | StampedeSim
+  | HotKeySim
+  | FreshnessSim
+  | JitterSim;
 
 export type DiagramSpec = FlowSpec | LadderSpec | NinesSpec | SaturationSpec | SequenceSpec | StateSpec | SimSpec;
 
@@ -538,7 +622,11 @@ export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: s
         if (!c.caption.trim()) p.push(`${where}: compare "${c.id}" has no caption`);
         for (const i of c.rows) if (!(i >= 0 && i < spec.rows.length)) p.push(`${where}: compare "${c.id}" row ${i} out of range`);
       }
-      if (!(finite(spec.budget.ns) && spec.budget.ns > 0)) p.push(`${where}: budget needs ns > 0`);
+      for (const r of spec.rows) if (r.nsMax !== undefined && !(r.nsMax > r.ns)) p.push(`${where}: row "${r.op}" nsMax must exceed ns`);
+      if (spec.budget && !(finite(spec.budget.ns) && spec.budget.ns > 0)) p.push(`${where}: budget needs ns > 0`);
+      const humans = spec.rows.filter((r) => r.human).length;
+      if (humans && (humans !== spec.rows.length || !spec.humanCaption)) p.push(`${where}: a human-scale view needs every row's human value and a humanCaption`);
+      if (spec.maxNs !== undefined && !spec.rows.every((r) => (r.nsMax ?? r.ns) <= spec.maxNs!)) p.push(`${where}: a row runs past maxNs`);
       break;
     }
     case "nines": {
@@ -578,6 +666,34 @@ export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: s
         case "arena":
           if (!spec.algorithms.some((a) => a.id === spec.initial)) p.push(`${where}: initial algorithm not found`);
           caps(spec.algorithms);
+          break;
+        case "hitratio":
+          if (!spec.presets.length) p.push(`${where}: a hit-ratio sim needs presets`);
+          for (const x of spec.presets) if (!(x.h >= 0 && x.h <= 1 && x.hitMs > 0 && x.missMs >= x.hitMs)) p.push(`${where}: bad preset ${x.id}`);
+          caps(spec.presets);
+          break;
+        case "eviction": {
+          const ids = new Set(spec.entries.map((e) => e.id));
+          for (const v of spec.victims) if (!ids.has(v.victim)) p.push(`${where}: victim ${v.victim} is not an entry`);
+          caps(spec.victims);
+          if (!(spec.replay.capacity >= 1 && spec.replay.hot.length <= spec.replay.capacity)) p.push(`${where}: the hot set must fit the cache`);
+          break;
+        }
+        case "stampede":
+          if (!spec.modes.some((m) => m.id === spec.initial)) p.push(`${where}: initial mode not found`);
+          if (!(spec.rate > 0 && spec.rebuildMs > 0 && spec.processes >= 1)) p.push(`${where}: bad stampede inputs`);
+          caps(spec.modes);
+          break;
+        case "hotkey":
+          if (!(spec.copies0 >= 1 && spec.copies0 <= spec.maxCopies)) p.push(`${where}: copies out of range`);
+          caps(spec.modes);
+          break;
+        case "freshness":
+          if (!(spec.age0 >= 0 && spec.age0 <= spec.maxAge)) p.push(`${where}: age out of range`);
+          for (const l of spec.lanes) if (!(l.freshS > 0 && l.freshS <= spec.maxAge)) p.push(`${where}: lane ${l.id} lifetime out of range`);
+          break;
+        case "jitter":
+          if (!(spec.jitter0 >= 0 && spec.jitter0 <= spec.maxJitter && spec.maxJitter < spec.maxTtlS)) p.push(`${where}: jitter out of range`);
           break;
         case "overload":
         case "bucket":

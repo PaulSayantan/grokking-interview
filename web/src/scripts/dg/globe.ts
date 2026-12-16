@@ -187,10 +187,12 @@ export function mount(fig: HTMLElement, host: HTMLElement): void {
       return;
     }
     packet.visible = true;
-    let t = ((now - t0) / 1000) % total;
+    // A mode click sets t0 after this frame's rAF timestamp, so clamp: a negative
+    // t would ask the curve for a point outside [0, 1] and throw.
+    let t = (Math.max(0, now - t0) / 1000) % total;
     for (const l of legs) {
       if (t <= l.dur) {
-        const u = t / l.dur;
+        const u = Math.min(1, t / l.dur);
         packet.position.copy(l.arc.curve.getPoint(l.reverse ? 1 - u : u));
         return;
       }

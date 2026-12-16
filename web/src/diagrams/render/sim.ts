@@ -2,6 +2,7 @@
 import type { SimSpec } from "../schema";
 import { renderArena } from "./sim-arena";
 import { renderBucket } from "./sim-bucket";
+import { renderEviction, renderFreshness, renderHitRatio, renderHotKey, renderJitter, renderStampede } from "./sim-cache";
 import { renderCapacity } from "./sim-capacity";
 import { renderMaglev } from "./sim-maglev";
 import { renderOverload } from "./sim-overload";
@@ -24,5 +25,17 @@ export function renderSim(spec: SimSpec): string {
       return renderBucket(spec);
     case "arena":
       return renderArena(spec);
+    case "hitratio":
+      return renderHitRatio(spec);
+    case "eviction":
+      return renderEviction(spec);
+    case "stampede":
+      return renderStampede(spec);
+    case "hotkey":
+      return renderHotKey(spec);
+    case "freshness":
+      return renderFreshness(spec);
+    case "jitter":
+      return renderJitter(spec);
   }
 }
