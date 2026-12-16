@@ -1,684 +1,774 @@
 # CAP Theorem and Consistency Models
 
-The previous topic ended on a quorum read that returned `v0` while a write of `v1` was still in flight, with `R + W > N` holding the whole time. [Quorums, N, R, W and R plus W greater than N](#quorums-n-r-w-and-r-plus-w-greater-than-n) settles whether that read breaks consistency, and what a store needs beyond counting replicas to rule it out.
+An author publishes a post and refreshes the timeline. Her new post is missing because the refresh reached a replica that has yet to apply the write. At 200 million daily users, the timeline handles about 8,000 peak writes and 80,000 peak reads per second. Routing every read to the leader would put all that read traffic on one machine. The same product also has a payments ledger, where a stale balance can lead to a wrong authorization. What should each read or write guarantee, and what does the system pay to keep that promise?
 
-On the 200M-DAU timeline, an author publishes a post, one of about 8,000 writes per second at peak, and reloads the page a moment later. The reload reaches a follower that has not applied her write yet, and her post is missing. Sending her reads to the leader would fix it, and sending all 80,000 peak reads per second there would overload the one machine the followers exist to protect. The payments ledger in the same product cannot show even one stale balance. Every guarantee in this file is bought with coordination: more round trips and more nodes that must agree buy stronger guarantees, and they cost latency and, during a partition, availability. Less coordination is fast and available and lets replicas diverge. For each kind of data, which guarantee does it need, what does that guarantee cost, and which mechanism delivers it?
+The previous topic left one more case open. A quorum read returns `v0` while a write of `v1` is in flight, even though `R + W > N`. That read can be legal. A later read that goes backward after someone has already seen `v1` is the violation. [Quorums and in-flight writes](#where-it-breaks-a-write-that-is-still-in-flight).
 
-> [!KEY-TAKEAWAY]
-> Five claims this file establishes:
-> 1. Partitions are unavoidable, so CAP's real choice is consistency or availability during a partition, and CA is not a valid pick for a multi-node store.
-> 2. PACELC is the better lens: even with no partition you trade latency against consistency, which is the everyday cost, so name that too.
-> 3. Consistency is a spectrum: linearizable, then sequential, then causal, then session guarantees (read-your-writes, monotonic reads), then eventual.
-> 4. `R + W > N` is strong-ish and weaker than linearizable: mid-flight writes, sloppy quorums and concurrent writes still leak stale or conflicting reads.
-> 5. Never label the whole system CP or AP. Decompose by data class: keep the small critical core strongly consistent, make the tolerant surface eventual with session guarantees, and merge with CRDTs where you can.
+> [!TIP]
+> Reading map. Allow about 64 minutes for the full guide. For a first pass, read from CAP through the consistency models, then follow the quorum example. You can skip the CRDT catalog and store-by-store details until you need to choose an implementation.
 
 ---
 
 ## CAP theorem fundamentals
 
-*Used to state what a partition forces, which later sections refine with PACELC, quorums and per-operation choices.*
+A payments database has two replicas in Virginia and one in Oregon. The link between the regions fails. Virginia can still accept a debit if its two replicas can form a majority. Oregon has the old balance and cannot tell whether a debit just happened. Oregon can answer from its own copy, or it can refuse the read when it cannot establish which balance is current.
 
-During a network partition a replicated store must either refuse some requests or risk wrong answers, and no design escapes that choice. Take a payments database with two replicas in Virginia and one in Oregon when the link between the regions fails. A client in Oregon asks for a balance. The Oregon replica cannot learn whether Virginia accepted a debit a second ago, so it can answer from what it holds or refuse. [The fundamentals topic defined CAP](/study/system-design/fundamentals-and-framework#cap-pacelc-and-consistency-trade-offs) as the statement that a partitioned system cannot guarantee both linearizable consistency and availability for every request.
+The **CAP theorem** says a replicated service cannot guarantee both of the following for every request while replicas are cut off from one another.
 
-The popular phrasing says a distributed data store can provide at most two of three properties at the same time. The three letters have precise meanings:
-
-- C, consistency, means linearizability: every read sees the most recent successful write, or an error, so all nodes agree on a single, current value.
-- A, availability, means every request to a non-failing node gets a non-error response, though not necessarily the latest data.
-- P, partition tolerance, means the system keeps operating even when the network drops or delays messages between nodes.
-
-The "pick 2 of 3" framing misleads, because P is not optional. Any real distributed system spanning more than one machine sees partitions: packets drop, links fail, and a long GC pause looks like a partition to the other nodes. Eric Brewer's 2012 clarification states the real theorem: when a partition occurs, you must choose between C and A, and when there is no partition you can have both.
-
-That choice sorts stores into two behaviors. A CP system sacrifices availability during a partition: a node that cannot confirm it has the latest data refuses the request, by returning an error or blocking, rather than serve stale or inconsistent data. ZooKeeper, etcd, HBase, MongoDB with majority writes, and Google Spanner behave this way. An AP system sacrifices consistency: every node keeps answering with whatever it has, and replicas may diverge and reconcile later. Cassandra, DynamoDB in its default configuration, Riak and CouchDB behave this way.
+| Letter | What it means here | What it means for Oregon |
+| --- | --- | --- |
+| C, consistency | Operations behave as if they used one up-to-date copy. For a register, a read that starts after an acknowledged write sees that write or a later one. This guarantee is called linearizability. | A read after the debit cannot return the earlier balance. |
+| A, availability | Every request to a non-failing node eventually completes successfully under the service's interface. A timeout or refusal caused by the partition gives up availability for that request. | Oregon must answer even if it cannot contact Virginia. |
+| P, partition tolerance | The service has defined behavior when messages between nodes fail to arrive. | The design must account for the broken link. |
 
 ```mermaid
 flowchart TD
-    Normal["Normal operation (no partition): both C and A are available"]
-    Partition["PARTITION! nodes can't talk"]
-    Choose{"must choose ONE"}
-    CP["CP: refuse writes/reads to preserve consistency (lose Availability)"]
-    AP["AP: keep serving, accept divergence (lose Consistency)"]
-    Normal --> Partition
-    Partition --> Choose
-    Choose --> CP
-    Choose --> AP
+    Link["Virginia and Oregon lose contact"] --> Read["Client asks Oregon for the balance"]
+    Read --> Choice{"What does Oregon promise?"}
+    Choice -->|"Preserve linearizability"| C["Wait or reject if it cannot safely read"]
+    Choice -->|"Keep the read available"| A["Return local balance, possibly stale"]
 ```
 
-A leader-based SQL replica set that requires majority acknowledgment is CP: if the leader is isolated from the majority, it steps down and writes fail. A Dynamo-style ring with sloppy quorums is AP: any reachable replica accepts the write through hinted handoff, which [the anti-entropy section](#anti-entropy-read-repair-hinted-handoff-merkle-trees) explains.
+A long garbage collection pause or a severely delayed message can look like a broken link to another node. The phrase “pick two of three” obscures the decision. A multi-node system can supply consistency and availability while it can communicate. Its design still needs to say what happens when communication fails. “CA” can describe a single copy or a model that assumes communication never partitions.
 
-Choose CP when correctness matters more than availability for that data: account balances, inventory decrements, distributed locks, and configuration or service discovery, where a stale leader election is catastrophic. You buy freedom from split-brain and lost updates. You pay with reads and writes that fail during partitions, and with coordination latency even in the happy path. Choose AP when availability matters more than freshness: shopping carts, social feeds, view counts, product catalogs and telemetry. You buy always-on writes, low latency, and survival when a datacenter is isolated. You pay with stale reads and with concurrent writes that conflict and need reconciliation. The choice flips for a data class when one wrong answer costs more than one refused request.
+### Choose the behavior for the affected operation
 
-> [!WARNING]
-> "We'll pick CA for our multi-datacenter store" assumes the network never partitions. CA is only meaningful for a single node, or for a system that assumes no partitions, and no multi-node store can make that assumption. Claiming CA for one means the design has not said what happens on the day the link fails.
+A **CP** operation preserves linearizability by refusing or delaying work it cannot perform safely. In a majority-replicated SQL system, an isolated leader may stop accepting writes or step down. The majority side can continue when it has a valid leader and enough replicas. Consensus-backed operations in systems such as etcd, ZooKeeper, HBase, MongoDB with suitable read and write settings, and Spanner use this kind of protection. Read modes vary by product.
 
-CAP covers only the minutes a partition lasts, so the next section prices the trade a store makes the rest of the time.
+An **AP** operation keeps serving through the partition and can return stale data or accept conflicting writes. In the original Dynamo design, reachable nodes could hold writes for unavailable home replicas. The replicas later replay the writes and reconcile conflicting versions. Riak, Cassandra, CouchDB, and the eventual paths in DynamoDB are examples of designs that favor availability for some operations. Each still has its own conditions for accepting a request. [How hinted handoff works](#hinted-handoff-holding-a-write-for-a-replica-that-is-down).
+
+Compare the cost of refusing the operation with the cost of returning an outdated or conflicting value. A lock, inventory decrement, or balance authorization may have to wait. A catalog read, view count, telemetry update, or shopping-cart edit can often continue with a clear rule for repair. The consistency choice also affects latency while the network is healthy.
 
 ---
 
 ## PACELC theorem
 
-*Used to name the latency a store pays for consistency on every request, partition or not.*
+A Cassandra read at `ONE` needs one replica response. With three replicas, `QUORUM` needs two. A slow second reply can delay a quorum read even when every link works. A system may pay for coordination on its normal request path as well as during a failure.
 
-A store that never sees a partition still trades latency against consistency, because any guarantee above eventual makes some request wait for other replicas. A Cassandra read at `ONE` on 3 replicas returns the first replica's answer, while a read at `QUORUM` waits for the second of 3 replies, partition or not. A Spanner write in a healthy cluster likewise waits a few ms before it is acknowledged. CAP only talks about the partition case, which is rare. PACELC (Abadi, 2012) extends it to describe behavior the other 99.9% of the time:
+**PACELC** names the two choices separately. If there is a Partition, choose between Availability and Consistency. Else, with normal communication, weigh Latency against Consistency. The second choice covers work such as quorum round trips, consensus, and waiting for another replica to apply a write. Some session guarantees can be served locally when a replica already has the needed version.
 
-> If there is a Partition, choose between Availability and Consistency;
-> Else (normal operation), choose between Latency and Consistency.
-
-Even with a healthy network, strong consistency requires coordination: quorum reads and writes, consensus round trips, and waiting for replicas. That coordination costs latency. So a store makes a second choice: in normal operation, it either pays latency for consistency or answers fast and looser.
-
-| System | Partition (P) | Else (E) | Class |
-|---|---|---|---|
-| DynamoDB / Cassandra (default) | choose A | choose L | PA/EL |
-| MongoDB | choose C (majority) | choose C | PC/EC\* |
-| Google Spanner | choose C | choose C | PC/EC |
-| PostgreSQL sync replication | choose C | choose C | PC/EC |
-| PNUTS (Yahoo) | choose C | choose L | PC/EL |
-
-\* MongoDB's tunables shift it; defaults lean CP/EC.
-
-PACELC forces you to name the everyday cost. "Spanner is CP" is incomplete. Spanner is PC/EC: it pays commit-wait latency, a few ms of TrueTime uncertainty, on every write to guarantee external consistency, so you accept higher write latency for global correctness. [The databases topic introduced TrueTime and commit-wait](/study/system-design/databases-sql-nosql-sharding-replication#newsql-and-distributed-sql-spanner-cockroachdb). The two common corners price out as follows:
-
-- PA/EL stores, such as Cassandra and Dynamo, are the fastest and most available, and you accept staleness and conflict-resolution work. Pick them for high-scale, latency-sensitive workloads that tolerate stale data.
-- PC/EC stores, such as Spanner and synchronously replicated SQL, are correct always, and you pay latency on every write. Pick them when a single wrong read is expensive.
+```mermaid
+flowchart TD
+    Q{"Can the required replicas communicate?"}
+    Q -->|"Partition"| P{"Which guarantee does the operation favor?"}
+    Q -->|"Normal operation"| E{"Does the operation wait for coordination?"}
+    P --> PA["PA, continue and allow divergence"]
+    P --> PC["PC, preserve consistency and possibly refuse"]
+    E --> EL["EL, reply sooner and allow weaker reads or writes"]
+    E --> EC["EC, pay coordination or commit latency for a stronger guarantee"]
+```
 
 ### The precise reading: two independent branches
 
-The formal statement quantifies over two independent events. Write it as two conditionals joined by AND: `IF partition THEN (A or C)` and `ELSE (during normal operation) (L or C)`. The two C's mean the same thing, and this file reads both as linearizability. A system's partition behavior does not dictate its normal-operation behavior, so in principle the branches are separate choices. In practice the correlated corners dominate. PA/EL stores such as Dynamo and Cassandra stay available and fast and sacrifice consistency in both branches. PC/EC stores such as Spanner and synchronous SQL stay consistent in both and pay availability and latency.
+A partition policy leaves the healthy policy open. A system can serve a nearby copy in normal operation and still enforce a rule about which side may accept writes during a partition. A system could also coordinate normally and switch to a weaker mode when coordination fails. For CAP's guarantee, C means linearizability. PACELC also helps compare systems that enforce a more specific ordering promise, so name the exact promise alongside the label.
 
-The two off-diagonal corners are rare. A PC/EL store stays consistent under partition but favors latency normally. PNUTS, also called Yahoo Sherpa, is the canonical example: its normal-case reads may return a slightly stale but consistent per-record version to save latency, yet it refuses to violate its per-record timeline during a partition. A PA/EC store would give up consistency only during partitions while paying for it in normal operation. That posture is unusual, because a store already paying for consistency normally usually wants it under partition too. Abadi's 2012 paper placed the MongoDB of that time in this corner. Today the MongoDB manual gives `w: majority` as the implicit default write concern, which is why the table lists MongoDB as PC/EC.
+| Path or historical example | Partition behavior | Normal behavior |
+| --- | --- | --- |
+| Original Dynamo or low-consistency Cassandra operations | Favor availability where the configured operation can proceed | Favor nearby, lower latency responses. This is the PA/EL corner. |
+| Spanner or synchronous PostgreSQL with a fenced primary and appropriate read routing | Preserve the configured consistency guarantee | Pay for replication or other coordination. These paths illustrate PC/EC. |
+| MongoDB configured with majority writes and linearizable primary reads | Enforce the guarantee even when a request must fail | Pay for confirmation. This path is PC/EC. |
+| Yahoo PNUTS, also called Sherpa | Preserve the per-record update timeline and restrict writes that cannot reach its authority | Serve some reads from nearby, possibly older versions. Abadi uses it as a PC/EL example. |
+| MongoDB as described in Abadi's 2012 classification | The historical design favored availability during failures | The historical classification put it in PA/EC. Current behavior depends on the operation and settings. |
 
-PACELC's C is not binary for a whole system. A system can be `EL` for some operations and `EC` for others through tunable consistency, so the classification describes a default. "Cassandra is PA/EL by default, but a `QUORUM/QUORUM` path is effectively EC for that query" is the precise statement.
+MongoDB now uses `w: "majority"` as the implicit default write concern for most deployments. Certain arbiter configurations are an exception. Write concern alone leaves the read guarantee open. Cassandra's overlapping `QUORUM` reads and writes pay for more replicas on both paths, but that overlap alone does not provide linearizability.
 
-Both theorems treat consistency as one letter, and the next section opens that letter into the range of guarantees a store can offer.
+Spanner combines synchronous replication with **commit-wait**. Its clock reports an interval of possible current times. Spanner waits until the chosen commit timestamp is certainly in the past before acknowledging. The wait can be on the order of a few milliseconds, depending on clock uncertainty and how much waiting overlaps other commit work. This is a normal-operation cost paid for external consistency. [TrueTime and distributed SQL](/study/system-design/databases-sql-nosql-sharding-replication#newsql-and-distributed-sql-spanner-cockroachdb).
 
 ---
 
 ## Strong versus eventual consistency spectrum
 
-*Used as the map every later model sits on, from linearizable down to eventual.*
+A DNS record changes from one address to another. A resolver that cached the old record just before the change can keep returning it for almost five minutes under a 300-second time to live (TTL). Another resolver may already return the new address. Once the old copies expire and resolvers fetch the unchanged new record, they agree. DNS caching illustrates temporary disagreement followed by convergence.
 
-Consistency runs along a spectrum, and each step toward the weak end removes coordination, cuts latency and raises availability under partition. DNS sits at the weak end. Change a record that resolvers cache under a 300 s TTL, and for up to five minutes different resolvers return different addresses for the same name. Every resolver converges once its cached copy expires. At the strong end, every read reflects all prior writes instantly and globally. Many useful stops sit in between.
+At the stronger end, a client reads immediately after an acknowledged write and the service returns that write or a later one. **Strong consistency** is a broad phrase. In this guide it usually means linearizability. It gives clients one order of operations that agrees with real time. A leader that can confirm its authority or a quorum protocol can provide that shared view. Synchronous replication by itself still needs rules about which replicas may answer reads.
+
+With **eventual consistency**, replicas can answer differently while updates are propagating. If updates stop and the system eventually delivers and reconciles the changes, the copies converge. In the meantime a read may be stale or go backward across replicas. A replication log, gossip between peers, or background repair can spread changes without making the first response wait for every copy.
 
 ```mermaid
-flowchart LR
-    Lin["Linearizable"] --> Seq["Sequential"] --> Cau["Causal"] --> Ses["Session guarantees: read-your-writes, monotonic reads"] --> Eve["Eventual"]
-    Strong["STRONG: more coordination, higher latency, less availability under partition"] -.- Lin
-    Eve -.- Weak["WEAK: less coordination, lower latency, higher availability"]
+flowchart TD
+    L["Linearizability respects real-time order"] --> S["Sequential consistency agrees on one order"]
+    S --> C["Causal consistency orders dependent operations"]
+    C -.-> G["Session ordering protects one client's view"]
+    E["Eventual consistency promises convergence"] -.->|"Can also offer"| G
 ```
 
-- Strong consistency, meaning linearizable, makes the system behave as if there is one copy of the data and all operations happen in a single real-time order.
-- **Eventual consistency** means replicas may return different values temporarily, and once new writes stop they converge. Eventual consistency gives no ordering or recency guarantee in the interim.
-- Intermediate and tunable models, namely causal consistency, session guarantees and quorum-tuned reads, land between the extremes.
+The solid arrows compare ordering guarantees. Convergence is a separate promise about how replicas end up. Session guarantees can be picked independently, and increasing quorum sizes changes which copies a request consults. Neither fits into a single mandatory ladder of database settings.
 
-Strong consistency needs a coordination point, such as a leader, a consensus quorum or synchronous replication, so all readers funnel through one agreed order. Eventual consistency lets any replica accept writes and propagate them asynchronously, by gossip or a replication log, so nothing blocks.
+In December 2020, Amazon S3 switched from its prior mix of consistency guarantees to strong read-after-write behavior for object operations such as GET after a PUT or DELETE, and for LIST. A bank can use strong transactions for its ledger and let the recent-transactions feed catch up later. The shopping cart in the original Dynamo paper accepted temporary divergence and merged versions.
 
-Amazon S3 offered eventual consistency for years, then moved to strong read-after-write consistency for all operations in Dec 2020. The move shows that eventual consistency is a design choice that a provider can tighten when the business needs it. Bank ledgers use strong consistency. Amazon shopping carts use eventual consistency with merge-on-read.
-
-Strong consistency buys simple application logic, with no stale reads and no conflict code. It costs latency and availability, and the coordination point becomes a scaling bottleneck. Pick it when incorrect reads cause real harm. Eventual consistency buys low latency, high availability, and easy multi-region and horizontal scale. It costs the guarantee that a read is current, so the application must tolerate or resolve staleness and conflicts. Pick it for high-volume data that people tolerate being slightly stale. Do not apply one consistency level to the whole system, because different data classes in the same product want different points on the spectrum. A bank keeps the ledger strong and the "recent transactions" feed eventual.
-
-The cheapest steps above eventual are guarantees scoped to one client, and the next section shows which anomalies they remove.
+For the ledger, a stale read can produce a wrong decision. The service pays coordination latency and may refuse work during a partition. For the feed, a short delay is acceptable. Local or asynchronous reads can serve more traffic, and the application needs a way to handle stale copies. The most visible stale read is often the one that hides a user's own write.
 
 ---
 
 ## Session and client-centric consistency guarantees
 
-*Used to fix the anomalies one user notices on an eventually consistent store, without global coordination.*
+You change your profile name to “Ana” and reload. The response still shows the old name. The write succeeded, but the next read went to a replica that had yet to apply it. A **session guarantee** constrains what one client's operations can observe. Other clients may still see a different version.
 
-Four guarantees defined from one client's point of view remove the anomalies users notice, at a fraction of the cost of global strong consistency. [The databases topic showed](/study/system-design/databases-sql-nosql-sharding-replication#what-a-stale-replica-shows-the-user) how a lagging replica breaks two of them. Together the four are the **session guarantees**: promises about what one client's own reads and writes observe, with nothing promised about other clients.
+| What the user does | Promise | How an application can keep it |
+| --- | --- | --- |
+| Changes a name, then reloads | **Read-your-writes** means a later read includes the effect of the user's prior write or a version that supersedes it. | Route to the primary or a replica known to have the write. |
+| Sees a comment, then refreshes again | **Monotonic reads** prevent a return to a version older than one the session already observed. | Carry a minimum-version token or stay on the same replica while its applied state can only advance. |
+| Sets a status to “away,” then “back” | **Monotonic writes** preserve the order of a client's writes. | Send them through one ordering authority or enforce a session sequence number. |
+| Reads a question, then posts an answer | **Writes-follow-reads** put the new write after what the client read. | Carry the question's version as a dependency of the answer. |
 
-A user updates their profile, reloads, and sees the old value. That bug appears whenever reads go to async replicas, and read-your-writes, also called read-after-write, is the guarantee that rules it out: after you write a value, your own subsequent reads reflect it. One fix routes the user's reads to the primary, or to a replica known to have their write, for a window after the write. Another tracks the write's version or LSN in a cookie and requires replicas to be at least that up to date. An LSN (Log Sequence Number) is the monotonically increasing position of the write in the replication log.
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant P as Primary
+    participant R as Read replica
+    U->>P: Change name to Ana
+    P-->>U: Commit at position 42
+    U->>R: Read profile, minimum position 42
+    Note over R: Replica has only applied through 41
+    P-->>R: Apply position 42
+    R-->>U: Return current profile
+```
 
-A user refreshes and sees a comment, refreshes again and the comment is gone, and later it reappears. Successive reads hit different replicas with different lag. Monotonic reads rules that out: once you have read a value, you never later read an older one. Pin the session to one replica with a sticky session, or carry a minimum-version token.
+A **log sequence number (LSN)** identifies a position in a replication log. In the example, the client carries a token for position 42. A replica can wait until it applies that position, or the request can fall back to the primary. A cookie can carry such a token, which needs to identify the right log or shard. Waiting adds latency. Falling back consumes primary capacity.
 
-A user sets their status to "away" and then to "back". If a replica applies those two writes in reverse order, the final status reads "away". **Monotonic writes** means writes from one client are applied in the order the client issued them. Route a session's writes through one primary, or order them by a session sequence number.
+Sticky routing reduces the chance of moving from a fresh replica to a lagging one. It also gives the load balancer fewer places to put the session. The pinned replica still has to be current enough to show the write. If it fails, the replacement may be behind. A service that promises read-your-writes has to wait, fall back to a sufficiently current replica, or report that it cannot serve the read. Serving the old value would break the promise. [What a stale replica shows the user](/study/system-design/databases-sql-nosql-sharding-replication#what-a-stale-replica-shows-the-user).
 
-A user reads a question and posts an answer. A replica that receives the answer before the question shows an answer to nothing. **Writes-follow-reads**, which is causal ordering within a session, means that if you read a value and then write, your write is ordered after the write you read.
-
-Session guarantees are the sweet spot for user-facing apps on eventually consistent stores. They remove the confusing anomalies, such as seeing your own edit disappear, without paying for global linearizability. Each mechanism has a price. A sticky session reduces load-balancing freedom, and when the pinned replica dies you must fail over and may briefly break the guarantee. Version tokens add metadata to every request. They can also force a read to wait for a replica to catch up, which shows up as a latency spike, or to fall back to the primary, which adds load there. Pick session guarantees when you are already AP and eventual for scale and the user experience demands that a user's own actions look consistent. Most social and product apps run this way by default.
-
-Session guarantees order one client's own operations, and the next section orders operations across clients wherever one caused another.
+Session guarantees make a feed or profile feel coherent without making every client wait for one global view. A reply that depends on another user's question needs a related promise across clients.
 
 ---
 
 ## Causal consistency
 
-*Used as the strongest guarantee an always-available store can keep, for comments, chat and collaboration.*
+Ana posts “When does the class start?” Ben sees her post and replies “At 10.” A replica can receive the reply before the original post. It should hold the reply until it can show the question. A different question posted independently can appear before or after Ana's question.
 
-Causal consistency makes every replica show a cause before its effect, and it needs neither a leader nor a blocking quorum. In a comment thread, "Question" and then "Answer" are causally ordered, and everyone must see the question before its answer. Two unrelated questions posted concurrently can appear in either order to different viewers without harm. **Causal consistency** is that rule: if operation A happened before B, meaning B could have been influenced by A, everyone sees A before B. Operations that are concurrent, where neither influenced the other, may be seen in different orders by different replicas.
+**Causal consistency** preserves the order of dependent operations. We say A **happens before** B when B could have been influenced by A. A client's own operation order, a message that another node receives, and a read that observes a write can all carry a dependency. Dependencies also pass through a chain. If A influenced B and B influenced C, C depends on A.
 
-The store tracks causal dependencies with metadata attached to each write. A replica delays making a write visible until every write it depends on has been applied locally. There is no global total order and no consensus, so causal consistency requires neither a leader nor a blocking quorum.
+```mermaid
+flowchart TD
+    A["Ana writes the question"] --> B["Ben reads the question"]
+    B --> C["Ben posts the answer"]
+    C --> R{"Has this replica applied the question?"}
+    R -->|"No"| H["Keep the answer pending"]
+    H -->|"Question arrives"| V["Make the answer visible"]
+    R -->|"Yes"| V
+```
+
+A store can attach dependency metadata to each write and delay visibility until the receiving replica has applied the dependencies. This can avoid a global leader or voting round for every write. During a partition, a replica can keep working with dependencies it already has. A client that moves to a replica missing its history may have to wait or use another replica. Availability claims depend on how the implementation handles that case.
+
+COPS combines causal ordering with convergent conflict handling under the name **causal+**. Work by Mahajan, Alvisi, and Dahlin identifies a related ceiling for real-time causal consistency under its formal availability and convergence assumptions. The practical lesson is that coordination-free designs can keep cause before effect while letting independent operations proceed. Capturing dependencies costs metadata and processing. Concurrent updates still need a merge rule. COPS and Bayou are research examples of causally aware replication. Comments, chat, collaboration, and social graphs often benefit from the same ordering idea.
 
 ### Which clock captures causality
 
-Two events carry Lamport timestamps 3 and 5. The numbers alone cannot say whether the first event caused the second. A **Lamport timestamp** is a single counter value per event: each node increments its counter on every event and jumps past any larger counter it receives, so the timestamps impose a consistent total order.
+Two unrelated messages carry timestamps 3 and 5. A lower number alone cannot tell a receiving replica whether message 5 depends on message 3.
 
-The order a Lamport timestamp imposes cannot tell causally related events apart from concurrent ones. `L(a) < L(b)` does not imply `a → b`, because b might carry a larger counter while being concurrent with a. The relation `a → b` is **happens-before**: b could have seen a. Enforcing causal consistency requires detecting happens-before, which needs vector clocks or version vectors, metadata that the element-wise comparison worked under [conflict resolution](#conflict-resolution-lww-vector-clocks-crdts) can read. Lamport timestamps stay useful for tie-breaking and for choosing one total order, but on their own they cannot capture causality.
+A **Lamport clock** is a logical counter. A node advances its counter for each event. On receipt of a message, it moves past both its own count and the received count. If A happens before B, then `L(A) < L(B)`. The inequality can also hold for concurrent events. A node ID can break timestamp ties to give one deterministic total order, which is useful for ordering versions. That order still does not reveal which events depend on each other.
 
-COPS and Bayou were research systems that popularized causal consistency. MongoDB's causal-consistency sessions provide read-your-writes and monotonic guarantees through cluster time. Many collaborative and messaging apps enforce causal ordering of messages.
+A **vector clock** keeps a counter for each participant it tracks. Comparing the counters can tell whether one version includes the history of another or whether the histories diverged. Explicit dependencies and version vectors can serve the same detection purpose. A vector can grow as more writers participate, so implementations often compress this metadata or track a smaller set of writers. [Comparing two vector clocks](#vector-clocks-detecting-the-conflict).
 
-Causal consistency is the strongest consistency a store can offer while remaining fully available under partition, so you get intuitive ordering, with no answer before its question, together with availability. Mahajan, Alvisi and Dahlin proved the bound in 2011 for a slightly stronger variant called real-time causal consistency. The COPS paper's causal+ model, causal consistency plus convergent conflict handling, is the form usually quoted as the ceiling for AP systems. The price comes in three parts. You must track and ship dependency metadata, vector clocks grow with the number of writers, and dependency checking adds overhead. Causal consistency also does not order concurrent writes, so you still need conflict resolution for those. And it does not give you linearizability, so there is no real-time recency across clients. Pick causal consistency when ordering matters for correctness or user experience but global agreement is too expensive, as in messaging, comments, collaborative editing and social graphs.
-
-Causal consistency leaves concurrent writes unordered, and the next section adds one total order that every replica agrees on.
+MongoDB causal sessions use operation and cluster times to carry session progress. With the supported majority read and write concerns, they can provide the four session guarantees. Those guarantees protect causal dependencies. A consistent order for every pair of concurrent operations requires a stronger model.
 
 ---
 
 ## Sequential consistency and the model hierarchy
 
-*Used to place each single-object model on one ladder, with the property each rung adds.*
+Alice appends post P1 to a shared feed and receives an acknowledgment at `t=1`. Bob starts appending P2 at `t=2`. Bob's request has no dependency on Alice's post. Two readers later fetch the feed and both see both posts. Could P2 appear before P1? Under **sequential consistency**, yes. Every client's observations must fit the same ordering, and that ordering must preserve each client's own program order. It can put Bob before Alice.
 
-Sequential consistency puts every operation into one order that all readers agree on, and that order may disagree with the wall clock. Alice's post P1 completes at `t=1`, and Bob's post P2 starts at `t=2`. Under sequential consistency every reader may see P2 before P1, provided they all see that same order. **Sequential consistency** (Lamport, 1979) requires that all operations appear in some single total order that respects each individual process's program order, without having to respect real time across processes. Everyone agrees on one interleaving, and that interleaving may reorder operations from different clients relative to when they happened. It sits between linearizability, the strongest single-object model, and causal consistency.
+```mermaid
+flowchart TD
+    Real["Wall clock: P1 completes before P2 starts"] --> L["Linearizable log: P1 then P2"]
+    Real --> S{"Sequentially consistent log, for reads that see both posts"}
+    S --> A["Both readers see P1 then P2"]
+    S --> B["Both readers see P2 then P1"]
+```
 
-The ladder below runs from strongest to weakest for single-object reads and writes:
+| Order shown by two reads that contain both posts | Linearizability allows it? | Sequential consistency allows it? |
+| --- | --- | --- |
+| Both see `P1, P2` | Yes | Yes |
+| Both see `P2, P1` | No. P1 finished before P2 began. | Yes. Both can use one order. |
+| One sees `P1, P2` and the other sees `P2, P1` | No | No. The two full results cannot come from the same append-only log. |
 
-| Model | Single global order? | Respects real-time across clients? | Respects per-client program order? | Available under partition? |
-|---|---|---|---|---|
-| Linearizable | yes | yes | yes | no |
-| Sequential | yes | no | yes | no |
-| Causal (causal+) | no (only causal order) | no | yes | yes |
-| Eventual | no | no | no | yes |
+The table compares reads that both contain the complete two-post sequence. A sequentially consistent read can also see only a prefix of that sequence. Its place in the shared order can be earlier than one or both appends, even if it starts later by the wall clock.
 
-Each rung adds exactly one property to the rung below it:
+In the example each writer had one operation. If Alice appends P3 after P1, every sequentially consistent order must put P1 before P3. Bob's P2 can still appear before, between, or after Alice's two posts, as long as the rest of the observations fit that order.
 
-- Linearizable = sequential + real time. If op A finishes in wall-clock time before op B starts, linearizability forces A before B in the order, and sequential consistency does not.
-- Sequential = causal + a single total order. Sequential consistency makes concurrent operations agree on one order everywhere, while causal consistency lets different replicas order concurrent, independent operations differently.
-- Causal = eventual + happens-before. Causal consistency adds the guarantee that cause precedes effect everywhere, while eventual consistency guarantees only convergence.
+| Model | Ordering promise | Can a design keep serving all partitioned replicas? |
+| --- | --- | --- |
+| Linearizable | One legal order that preserves real time and each client's program order | No in the general CAP setting |
+| Sequential | One legal order that preserves each client's program order | No in general. A shared order can force some operations to wait during a partition. |
+| Causal | Preserve dependencies. Concurrent operations can appear in different orders. | Possible under the model's assumptions about access to dependencies |
+| Eventual | Replicas converge when updates stop and communication resumes | Possible when the application accepts temporary divergence |
 
-The canonical sequential-but-not-linearizable case has two clients each posting to their own timeline while a third client reads. Under sequential consistency all readers see the same interleaving of the two posts. That interleaving can put a post that happened later in wall-clock time before one that happened earlier, as long as it stays consistent with each poster's own order. Linearizability forbids that order, and sequential consistency allows it, which is why sequential consistency feels laggy across processes. Herlihy and Wing (1990) identified a second difference: linearizability is local, so a system built from linearizable objects is linearizable, while two sequentially consistent objects combined need not be sequentially consistent.
+Real-time order means that if A finishes before B starts, A must appear first. Sequential consistency drops that cross-client time constraint and keeps one legal interleaving. Causal consistency preserves the dependencies that explain what each client saw. Eventual consistency by itself promises convergence without specifying an interim order.
 
-The worked example uses concrete events and wall-clock times, with two posters, one shared feed, and two readers R1 and R2:
+Herlihy and Wing showed that linearizability is **local**. If each independently specified object is linearizable, their combined history is linearizable. A set of individually sequentially consistent objects may fail that same composition test.
 
-- At `t=1`, Alice posts P1, and the write completes, with its ack returned, at `t=1`.
-- At `t=2`, Bob posts P2, strictly after P1 has completed.
-
-Alice's program order is just `[P1]` and Bob's is just `[P2]`. Neither poster issues two posts, so there is no per-process order to violate either way. The table compares what each model permits every reader to observe:
-
-| Reader observation | Linearizable? | Sequential? |
-|---|---|---|
-| R1 sees `P1, P2` and R2 sees `P1, P2` | ✓ (only allowed order) | ✓ |
-| R1 sees `P2, P1` and R2 sees `P2, P1` | ✗ (P1 completed before P2 began, so real time forces P1 first) | ✓ (one agreed total order, respects each poster's own order) |
-| R1 sees `P1, P2` but R2 sees `P2, P1` | ✗ | ✗ (readers disagree, so no single total order exists) |
-
-Linearizability anchors to the wall clock. P1 finished at `t=1` before P2 started at `t=2`, so every reader must see `P1` then `P2`, and row 2 is forbidden. Sequential consistency drops the wall-clock anchor and keeps one order for everyone. Row 2, where everybody sees `P2, P1`, is legal, because the whole system agrees on that single order and neither poster's own order is broken. Even sequential consistency forbids row 3, where two readers see different orders. Row 3 means no single total order exists at all, which only causal and eventual consistency allow.
+Start with `x=0` and `y=0`. Alice writes `x=1`, then reads `y=0`. Bob writes `y=1`, then reads `x=0`. Each key viewed alone can place its read before its write. Putting the keys together creates a cycle. Alice's write comes before her read of `y`, which comes before Bob's write. Bob's write comes before his read of `x`, which comes before Alice's write. No single order can satisfy the cycle.
 
 ### What it costs: why stores skip the middle rung
 
-Sequential consistency is rarely a design target, because it charges most of linearizability's price for less of its benefit. A lock service built on it would pay the same majority agreement as a linearizable one, and a client could still read a lock as held after another client's release had completed. Sequential consistency is still not available under partition: a global total order needs agreement, so it is a CP-class model. It also lacks the real-time recency that makes linearizability useful for locks and leader election. Real systems pick linearizable consistency for the critical core, or causal+ and eventual consistency for the available surface, and skip the middle. Sequential consistency shows up mainly in shared-memory and CPU cache-coherence discussions.
+Imagine a lock release finishes on Alice's client. Bob then reads the lock from another client. A sequentially consistent history can place Bob's read before the release and return “held.” The service may already be paying to maintain one shared order, yet it gives up the real-time property that a lock reader needs.
 
-A model on this ladder is only useful if a recorded history can be checked against it, and the next section shows how each check works.
+Systems often choose linearizability for locks or leadership, or use causal ordering and eventual convergence when local availability matters. Sequential consistency also appears in shared-memory programming and CPU memory-model discussions, where program order is central. A recorded history lets us test which of these promises an implementation actually kept.
 
 ---
 
 ## Testing and violating consistency models
 
-*Used to tell which model a bug breaks from the shape of the recorded history.*
+A client completes `write(x, 1)`. A second client then starts `read(x)` and gets `0`. Record the operation, its client, its start and finish times, and its result. The resulting **history** is the input to a consistency checker. If no legal order explains it, the history is evidence of a violation.
 
-Each model is checked by recording a concurrent history and searching for an ordering the model allows, and the shape of a failed search names the model that broke. Jepsen, Kyle Kingsbury's test suite, runs concurrent clients against a database while injecting network partitions. It records when each operation was invoked and when it returned, then asks whether any valid ordering explains the history under model X. The question each check answers is what a violation of that model looks like in a recorded history. The answers split by whether one bad history is enough to prove the violation.
+Jepsen, created by Kyle Kingsbury, runs concurrent clients and can introduce faults such as network partitions while recording results. Its Knossos checker uses a Wing–Gong-style search for linearizability. The search tries to place each operation at a point between its invocation and response. The possible histories grow quickly. In general, checking linearizability is computationally hard, so tools often check bounded histories or exploit the shape of the workload.
 
-Four of the models are safety properties. A **safety property** is one that a single finite history can violate, so a checker can produce a counterexample:
+A **safety property** rules out a bad outcome. A finite history can disprove it. The evidence differs by guarantee.
 
-- Linearizability is checked against real time. The checker records each operation's invocation and response wall-clock times. The Wing-Gong linearizability checker, implemented in Jepsen's Knossos, searches for a single total order in which each operation takes effect at a point inside its [invoke, response] interval and each read returns the last write. The violation signature is a stale read, where a read returns a value already overwritten by a write that completed before the read began, or a lost update, where a successful write later becomes invisible. The search is NP-hard in general, so checkers bound the history length.
-- Sequential consistency is checked the same way, ignoring real time. The total order the checker finds need only respect each process's program order, not the wall-clock intervals. The violation signature is that no single interleaving is consistent with every client's own operation order.
-- Causal consistency is checked against the happens-before graph. The checker builds the happens-before dependency DAG from operation metadata, and a history is causal if each read observes a value whose writes include all of its causal predecessors. The violation signature is a client seeing an effect, the answer, without the cause it depended on, the question.
-- Read-your-writes and monotonic reads are checked per client. Read-your-writes is violated if a client's read misses its own prior write. Monotonic reads is violated if a client reads value v and later reads a value older than v.
+| Guarantee | What the checker looks for | A failing observation |
+| --- | --- | --- |
+| Linearizability | One legal order that respects real time. A register read must return the last write in that order. | A read returns an older value after a later write is complete, with no intervening operation that could explain it. |
+| Sequential consistency | One legal order that respects each client's program order. | Every candidate order contradicts at least one client's observations. |
+| Causal consistency | The happens-before graph from program order, observed writes, and other tracked dependencies. | A client sees the answer without the question on which it depends. |
+| Read-your-writes and monotonic reads | The versions written or seen by each client. | A read loses a completed local edit, or a later read goes backward. |
+| Serializability | An execution equivalent to some one-at-a-time order of transactions. | A history exhibits write skew, a lost update, or a phantom that no serial order permits. A phantom is a row that appears or disappears between reads of the same condition. |
 
-Eventual consistency is a **liveness property**, one that promises something good happens eventually, so no finite prefix of a history can violate it. You can only observe non-convergence after quiescence: stop writing, wait, and check whether replicas still disagree. Eventual consistency is therefore untestable in bounded time, which is why Jepsen focuses on the stronger safety models.
+A test can also catch an acknowledged update that becomes invisible even though the object specification gives no legal operation that removed it. Match the checker to the operation. A register overwrite and an atomic counter increment have different legal outcomes.
 
-Linearizability and serializability failures look different. A linearizability bug is a stale or reordered read of a single object. A serializability bug is an anomaly across objects, such as write skew, a lost update or a phantom. Knowing which class of anomaly to search for tells you which guarantee the store broke.
-
-Those two failure classes come from two different guarantees, and the next section separates them.
+Pure eventual convergence is a **liveness property**. It promises that replicas will agree eventually once writes stop and updates can propagate. A test can stop writes and measure how long they disagree, but a finite wait cannot disprove an unbounded promise. If the service promises convergence within 30 seconds, a longer lag can disprove that separate bound. Strong eventual consistency also has a safety part. Replicas with the same delivered updates should already agree.
 
 ---
+
 ## Linearizability versus serializability
 
-*Used to pick the guarantee a workload needs, single-object recency or multi-object isolation, and to name their combination.*
+Two doctors are on call. The hospital requires at least one to remain. Each doctor reads both rows, sees two doctors on duty, and turns off only their own row. Both reads can be current at the time they occur. The final state still breaks the rule because both transactions acted on the same starting state.
 
-Linearizability and serializability guard against different failures, and a bank transfer needs both at once. Two doctors are on call, and the rule is that at least one must stay on call. Each doctor's request reads "two on call", and each removes only themselves. Every individual read was current, so no recency rule was broken, and yet both doctors went off call together. The two words get conflated constantly, and the doctors show they name different things.
+```mermaid
+sequenceDiagram
+    participant A as Doctor A transaction
+    participant D as Database
+    participant B as Doctor B transaction
+    A->>D: Read on-call rows
+    D-->>A: A and B are on call
+    B->>D: Read on-call rows
+    D-->>B: A and B are on call
+    A->>D: Set A off call
+    B->>D: Set B off call
+    Note over A,B: If both commit, nobody is on call
+```
 
-**Linearizability** is a recency and ordering guarantee about single objects, such as one register. Every operation appears to take effect atomically at some instant between its invocation and its response, consistent with real time. If write W completes before read R begins in wall-clock time, R must see W or later. Linearizability is a concurrency property, and it is the C in CAP.
+**Linearizability** says an operation on an object takes effect as if it happened at one instant inside its request interval. If write W finishes before read R begins, R must see W or a later value. A single object can be a register, a queue, or a structured object with a defined interface.
 
-**Serializability** is an isolation guarantee about transactions, which are groups of operations over multiple objects. The result of executing concurrent transactions equals the result of some serial, one-at-a-time execution. It says nothing about real time, so that serial order need not match wall-clock order. The doctors' case breaks serializability: no one-at-a-time order of the two requests ends with both doctors off call.
+**Serializability** says concurrent transactions must have the same observable effect as some one-at-a-time execution. It applies to transactions spanning several rows or keys. In any serial order of the doctors' transactions, the second doctor would see one left on call. Both doctors leaving therefore violates serializability. The anomaly is called **write skew**. Serializability by itself leaves room to order nonoverlapping transactions differently from the wall clock.
 
-**Strict serializability** = serializability + linearizability: transactions appear to execute one at a time, and that order respects real time. Spanner provides it under the name external consistency, as FaunaDB did until its service shut down. Strict serializability is the gold standard and the most expensive.
+**Strict serializability** combines the transaction guarantee with real-time order. If one transaction finishes before the next starts, the first must come first in the valid serial order. Spanner calls its guarantee external consistency. The former Fauna service also provided strict serializability.
 
-| Property | Scope | Guarantees real-time order? | Multi-object txns? |
-|---|---|---|---|
-| Linearizability | single object | yes | no |
-| Serializability | multi-object txns | no | yes |
-| Strict serializability | multi-object txns | yes | yes |
+| Guarantee | What it protects | Real-time order? |
+| --- | --- | --- |
+| Linearizability | An object's operations | Yes |
+| Serializability | A serial explanation of transactions, including multi-object transactions | No |
+| Strict serializability | A serial explanation of transactions that also fits real time | Yes |
 
-Linearizability comes from consensus or a quorum on a single register. Serializability comes from concurrency control: two-phase locking (2PL), serializable snapshot isolation (SSI, as in PostgreSQL), or deterministic ordering (Calvin, as in FaunaDB). Strict serializability layers a real-time clock or consensus order on top, as Spanner does with TrueTime.
+### Choose isolation for the invariant
 
-Serializable isolation prevents all anomalies, including write skew and phantoms, and it costs throughput. 2PL causes lock contention and deadlocks, and SSI aborts and retries transactions under contention. Pick it when the correctness of multi-row invariants matters, as in "two doctors can't both go off call". **Snapshot isolation** (SI), which gives each transaction a consistent snapshot of the data as of its start, is a common weaker default. Snapshot isolation is fast and takes no read locks, and it allows write skew, the doctors' anomaly. [The databases topic showed how Postgres SSI catches it](/study/system-design/databases-sql-nosql-sharding-replication#mvcc-internals-and-serializable-snapshot-isolation).
+A linearizable key-value store can answer a config read accurately and still expose no atomic way to transfer money across two balances. A transfer needs atomic changes and isolation strong enough to enforce the ledger invariant. Use strict serializability when callers also need real-time transaction order. A lock or leader-election operation usually needs linearizability on its coordination state. An analytics query may only need a consistent snapshot.
 
-> [!WARNING]
-> "Our Postgres app is serializable, because it runs at REPEATABLE READ." Many "serializable" claims are actually snapshot isolation. Postgres REPEATABLE READ is snapshot isolation, which allows write skew, so the doctors' case can still happen at that level. MySQL (InnoDB) REPEATABLE READ is not snapshot isolation (Jepsen found lost updates and internal-consistency violations), and it does not prevent the doctors' case either.
+A database can enforce serializability with two-phase locking (2PL), serializable snapshot isolation (SSI), or a deterministic transaction order such as Calvin. Fauna's design drew on Calvin. 2PL can make transactions wait or deadlock. SSI detects unsafe dependency patterns and can abort a transaction, which callers must retry. Strict serializability additionally requires a real-time-safe commit and read protocol. Spanner uses TrueTime as part of that protocol.
 
-Linearizability without serializability, as in a linearizable key-value store, gives fresh single-key reads and no cross-key transactional invariants. A linearizable key-value store is enough for a config store and insufficient for a bank transfer. As a rule of thumb, banking transfers want strict serializability, a distributed lock or leader election wants linearizability, and an analytics query wants only a consistent snapshot.
+**Snapshot isolation** can let readers use a stable version of the data without read locks blocking ordinary writes. Each doctor in the diagram can read the same snapshot and update a different row, so snapshot isolation can allow both commits. PostgreSQL's `REPEATABLE READ` gives snapshot isolation. Use `SERIALIZABLE` for its SSI checks. MySQL InnoDB also has a `REPEATABLE READ` setting, with different behavior for snapshot reads and locking operations. Isolation names alone do not guarantee the same results across engines. Jepsen found lost-update and internal-consistency anomalies in its analysis of MySQL 8.0.34 under tested conditions. [MVCC and PostgreSQL's SSI checks](/study/system-design/databases-sql-nosql-sharding-replication#mvcc-internals-and-serializable-snapshot-isolation).
 
-Linearizability on a single register can come from a quorum, and the next section shows exactly how much a quorum guarantees.
+For plain reads and writes on one key, an overlapping quorum can supply part of a strong protocol. The next example shows what overlap proves by itself.
 
 ---
 
 ## Quorums, N, R, W and R plus W greater than N
 
-*Used to settle what replica counting guarantees, which tunable consistency and anti-entropy build on.*
+Replicas R1, R2, and R3 store one key. A write waits for two acknowledgments. A read collects two replies. Every pair of readers overlaps every pair of acknowledging writers because four slots cannot fit into three distinct replicas.
 
-A quorum read sees every acknowledged write, and it can still return an answer that linearizability forbids, because writes reach replicas one at a time. With N = 3 replicas of a key and no leader, a read of 2 and a write of 2 must share a replica. Instead of one leader, the store replicates data to N nodes and requires a quorum, a minimum number of replicas, to agree. Reads contact R replicas, and writes must be acknowledged by W replicas. [The fundamentals topic showed](/study/system-design/fundamentals-and-framework#why-quorum-sets-overlap) that when R + W > N, the read set and the write set must overlap by at least one node, so a read reaches a replica holding the most recent acknowledged write. That arrangement is a **strict quorum**: reads and writes go only to the key's own N home replicas, so the overlap holds.
+A **quorum** is the set of responses an operation needs to proceed. For these fixed home replicas, `N` is the replication factor, `W` is the number of write acknowledgments, and `R` is the number of read replies. A **strict quorum** draws its read and write sets from the same `N` home replicas.
 
+```text
+N = 3, W = 2, R = 2
+Write acknowledgments: {R1, R2}
+Read replies:          {R2, R3}
+R + W = 4 > N = 3, so the sets overlap at R2.
 ```
-N = 3 replicas
-W = 2 (write waits for 2 acks)
-R = 2 (read queries 2, picks newest by version)
-R + W = 4 > N = 3  -> overlap guaranteed -> strong-ish read
-```
 
-Each write carries a version, a timestamp or a vector clock. A read gathers R responses and returns the newest. **Read repair** is the follow-up step: the coordinator writes that newest version back to the stale replicas the read saw. Tuning the three numbers moves the store along the consistency and latency curve:
+If the write already succeeded, at least one read responder participated in its write quorum. With durable versions that advance monotonically, a read has a copy of that write or a version that supersedes it. The reader still needs a correct rule for choosing among versions. A timestamp may define a winner, while a vector clock may reveal concurrent siblings instead. A read coordinator can also repair the stale replicas it contacted. [Why quorum sets overlap](/study/system-design/fundamentals-and-framework#why-quorum-sets-overlap).
 
-- With W=N and R=1, reads are fast, and writes are slow and fragile, because any node that is down blocks writes.
-- With W=1 and R=N, writes are fast and reads are slow, and a write is durable on only one node, so it risks loss.
-- With W=R=quorum (⌊N/2⌋+1), the store is balanced and tolerates minority failures.
+| Setting | What it favors | What it costs |
+| --- | --- | --- |
+| `W=N, R=1` | The read can reply from one home replica. | A missing replica prevents write acknowledgment. |
+| `W=1, R=N` | The write can be acknowledged by one replica. | Reads wait for all replicas. Only one durable copy may exist at acknowledgment. |
+| `R=W=floor(N/2)+1` | Read and write sets overlap while a majority is reachable. | Each operation needs multiple replies. |
 
-DynamoDB, Cassandra, Riak and Voldemort expose N/R/W. Cassandra's consistency levels (ONE, QUORUM, LOCAL_QUORUM, EACH_QUORUM, ALL) are exactly quorum choices. `LOCAL_QUORUM` keeps the quorum within one datacenter to avoid cross-region latency.
+Replica counting is common in the original Dynamo design, Riak, Voldemort, and Cassandra. Cassandra exposes consistency levels that set the required number or location of replies. DynamoDB, the managed service, exposes read consistency settings instead of raw `N/R/W`.
 
 ### Where it breaks: a write that is still in flight
 
-Take N=3, W=2 and R=2, with three replicas r1, r2 and r3 all holding value `v0`. The overlap argument treats a write as atomic, as if either all W replicas have the new value or the write has not happened. Real writes are applied one replica at a time, and a read can interleave mid-flight.
+Start with `v0` on all three replicas. A write of `v1` reaches R1 first. It has yet to receive a second acknowledgment. A read that reaches R2 and R3 can still return `v0`. Linearizability allows that read because it overlaps the write. The quorum intersection argument applies to a completed write's actual acknowledgment set. At this point, that set has only one member.
 
-1. A client issues `write v1` with W=2. The coordinator sends it to all three replicas, and `v1` lands on r1 first. r2 and r3 have not applied it yet, so the write has not collected its 2 acks. The write is still in progress, unacknowledged to the writer.
-2. Concurrently, a reader issues a read with R=2, and its two responses come back from r2 and r3, the two replicas that still hold `v0`.
-3. `R + W = 4 > N = 3`, so the read set `{r2,r3}` and the write's intended set `{r1,r2,r3}` overlap on paper. The reader touched exactly the two replicas the write had not reached, and the read returns `v0`, even though every quorum count is satisfied.
+Now put an earlier read before that stale read. Reader X gets `v1` from R1 and `v0` from R2. It picks the newer version and returns `v1` without repairing it to a quorum. After X finishes, reader Y starts and reaches R2 and R3.
 
-That single read is legal under linearizability, because the write had not completed, and a read that overlaps a write may return either value. The anomaly needs a second reader. Suppose an earlier read reached r1 and r2 and returned `v1`, and this read started after that one finished. Now the system has shown `v1` and then `v0`, so the value moved backward in time, and linearizability forbids that order. Counting replicas cannot rule it out. A Dynamo-style quorum becomes linearizable for plain reads and writes only with two extra steps. Each reader finishes read repair synchronously, writing the newest value back to a quorum before it returns. Each writer first reads the latest version from a quorum. Riak historically skipped the synchronous read repair for its latency cost (DDIA, Ch. 9). Even with both steps, a compare-and-set still needs consensus.
+```mermaid
+sequenceDiagram
+    participant W as Writer
+    participant A as R1
+    participant B as R2
+    participant C as R3
+    participant X as Reader X
+    participant Y as Reader Y
+    W->>A: Apply v1
+    Note over W,C: R2 and R3 still hold v0, so the write is pending
+    X->>A: Read
+    A-->>X: v1
+    X->>B: Read
+    B-->>X: v0
+    Note over X: X returns v1
+    Y->>B: Read after X completes
+    B-->>Y: v0
+    Y->>C: Read
+    C-->>Y: v0
+    Note over Y: Y returns v0
+```
 
-The same setup breaks linearizability two more ways. If `write v1` fails after updating only r1, without reaching its 2nd ack, some later reads see `v1` and some see `v0`, with no defined winner. If two concurrent writes `v1` and `v2` each reach a different pair of replicas, both "succeed" by quorum, and nothing defines which is newer without extra ordering from timestamps or vector clocks. So `R+W>N` gives quorum consistency, which is strong-ish and is not a substitute for consensus. A true compare-and-set needs consensus, such as Cassandra LWT, which runs Paxos.
+Once X returns `v1`, a legal order has to place the write before X. Real time places X before Y. Y therefore cannot return `v0` when no other write intervened. This is a **new-old inversion**. A write that times out after updating one replica can create the same uncertainty. A timeout alone tells the client neither that the write was applied nor that it was erased.
 
-> [!WARNING]
-> "We read and write at QUORUM, so reads are always current." A sloppy quorum breaks that, even with quorum settings. In Dynamo and Cassandra, a partition that makes a key's home nodes unreachable sends writes to the first N reachable nodes, which store hints to hand the write off later. That buys availability, and it breaks the R+W>N overlap guarantee, so a read can return stale data.
+An atomic register protocol can close this gap. A reader first finds the highest version and writes it back to a quorum before returning. A multi-writer protocol also has writers read a quorum before choosing a version, and uses a tie-breaker to make version tags unique and ordered. Replicas keep the highest tag, so a delayed write cannot roll a replica back. Riak historically avoided waiting for synchronous read repair, which saves latency and leaves weaker guarantees. Cassandra's default blocking read repair provides monotonic reads for successive quorum reads over the same replica set. That guarantee is narrower than linearizability.
 
-A larger W makes writes more durable and more consistent, and it raises write latency and lowers write availability, because more nodes must be up. A larger R gives fresher reads and higher read latency. You are dialing the CAP and PACELC trade per operation. Pick quorum tuning when you want per-request control: write with QUORUM and read with ONE for a low-latency, mostly consistent feed, and use QUORUM/QUORUM for the rare read that must be fresh.
+**Compare-and-set (CAS)** is an atomic check and update. Two clients can each read the same expected value and then race to update it. Plain quorum reads and writes alone cannot make that check and update one operation. Cassandra uses Paxos for conditional updates through lightweight transactions.
 
-A quorum read repairs only the replicas it touches, so the next section covers how a store converges the replicas no read reaches.
+### When quorum sets stop overlapping
+
+A **sloppy quorum** can count a substitute node when a home replica is unreachable. Original Dynamo used this design to keep accepting writes. If a write reaches substitute nodes and the next read reaches home replicas, the two sets can miss each other even when their sizes add up to more than the number of home replicas. Hints record where to replay a write later.
+
+Cassandra normally counts acknowledgments from the configured home replicas for quorum levels. A hint held by another node does not count toward `QUORUM`. The write level `ANY` can acknowledge a write after storing just a hint, so an immediate read may miss it.
+
+Larger write quorums can provide more copies at acknowledgment. Larger read quorums sample more replicas. Both can raise latency and reduce the number of failures an operation tolerates. A feed may accept a `QUORUM` write and a `ONE` read to save read latency. For a read that must observe a particular write, establish overlap or carry proof of the required version. For an atomic conditional update, use the store's stronger operation.
 
 ---
 
 ## Anti-entropy: read repair, hinted handoff, Merkle trees
 
-*Used to explain how an eventually consistent store converges, and which divergence each repair path leaves behind.*
-
-An eventually consistent store converges through three repair paths, and each one covers data the other two miss. A key that nobody has read for a month sits on a replica that missed one write. Quorum reads never fix it, because quorum overlap only fixes staleness on the replicas a read happens to touch. Stores in the Dynamo lineage therefore run three complementary repair paths, each firing at a different time.
+A replica misses one update. A busy key may reveal the mismatch on its next read. A key nobody reads can stay stale until a background repair finds it. Dynamo-style stores use several complementary repair mechanisms because they discover or prevent missed writes at different times.
 
 ### Read repair: fixing hot data as it is read
 
-A read at R=2 gets version 7 from one replica and version 6 from another. The coordinator already knows which replica is stale, so it can fix that replica on the spot. Read repair pushes the newest version back to the stale replicas, either synchronously before replying, called blocking read repair, or asynchronously after replying. Cassandra also had probabilistic background read repair, set by `read_repair_chance` and `dclocal_read_repair_chance`, to repair replicas outside the read set. Cassandra 4.0 removed both options. Read repair's limit is in its trigger: it only repairs keys that clients read, so cold data never gets repaired this way.
+A read gets version 7 from one replica and version 6 from another. The coordinator can push version 7 to the stale replica. This is **read repair**.
+
+A blocking repair waits for the required repair writes before returning. An asynchronous repair returns first and sends the fix later. Cassandra 4.0 introduced the table option `read_repair`, which defaults to `'BLOCKING'`. With `read_repair = 'NONE'`, it reconciles the responses for the read without writing the fix back. Cassandra used to have `read_repair_chance` and `dclocal_read_repair_chance` options for probabilistic background repair, including replicas outside the normal read set. Cassandra 4.0 removed those options. A read-driven repair still needs a read, so cold data needs another path.
 
 ### Hinted handoff: holding a write for a replica that is down
 
-A write arrives for a key whose replica r3 is down for a reboot. Without help, r3 comes back missing that write. **Hinted handoff** stores a hint, the write plus its intended recipient, on the coordinator, which replays it when the replica recovers. Hints are what make sloppy quorums possible: the write is durable on N reachable nodes even if they are not the key's home nodes. The protection is bounded. Cassandra generates hints for a down node only for `max_hint_window_in_ms` of downtime, by default 3 h, and current Cassandra docs name the setting `max_hint_window`. A node down longer gets no new hints, so the store must rely on anti-entropy repair to converge it, or the data stays divergent. Hinted handoff also does not restore the overlap guarantee on its own, so a read during the outage can still miss the hinted write.
+Replica R3 is rebooting when a write arrives. The coordinator can save the mutation and the identity of R3. When R3 is reachable, the coordinator replays it. This is **hinted handoff**. Original Dynamo used hints on substitute replicas as part of its sloppy quorum design. Cassandra can keep local hints while ordinary quorum operations still count replies from home replicas.
+
+In Cassandra, `max_hint_window` limits how long after a host goes down new hints are generated. Older docs use `max_hint_window_in_ms`. The default window is three hours. Hints are a best-effort way to catch up after a brief outage. An outage can outlast the hint window, and a failed node can lose a stored hint. A read during the outage can also miss a write held only as a hint.
 
 ### Merkle-tree repair: comparing whole replicas cheaply
 
-Two replicas each hold 100 GB for the same key range, and you need to find the handful of rows that differ. Shipping 100 GB to compare would cost more than the repair is worth. Anti-entropy repair reconciles entire datasets between two replicas in the background, and Dynamo, Cassandra and Riak do it with a **Merkle tree**, a hash tree built over each replica's key range. Leaves hash individual keys or rows, or small partitions of them, and each parent hashes its children. The comparison runs top-down in two phases.
-
-- Compare the roots. If the two root hashes match, the ranges are identical and nothing is sent.
-- Descend where hashes differ. The replicas recurse only into the subtrees whose hashes differ and transfer only the divergent leaves.
+Two replicas each have 100 GB for the same range of keys. Only a few rows differ. Instead of sending the entire range, each replica can build a tree of hashes. The leaves summarize keys or groups of rows. Each parent summarizes its children's hashes. This is a **Merkle tree**.
 
 ```mermaid
 flowchart TD
-    Root{"Compare the roots: replica A root hash == replica B root hash ?"}
-    Done["equal: DONE, 0 data shipped"]
-    LeftChild{"left subtree: h(L_A) == h(L_B) ?"}
-    RightChild{"right subtree: h(R_A) == h(R_B) ?"}
-    LeftStop["equal: skip left subtree"]
-    RightStop["equal: skip right subtree"]
-    LeftRecurse["differ: descend where hashes differ, ship its mismatched leaves"]
-    RightRecurse["differ: descend where hashes differ, ship its mismatched leaves"]
-    Root -->|equal| Done
-    Root -->|differ| LeftChild
-    Root -->|differ| RightChild
-    LeftChild -->|equal| LeftStop
-    LeftChild -->|differ| LeftRecurse
-    RightChild -->|equal| RightStop
-    RightChild -->|differ| RightRecurse
+    Q{"Are the root hashes equal?"}
+    Q -->|"Yes"| Done["Skip the entire range"]
+    Q -->|"No"| Left{"Are the left hashes equal?"}
+    Q -->|"No"| Right{"Are the right hashes equal?"}
+    Left -->|"Yes"| L["Skip the left range"]
+    Left -->|"No"| A["Descend and repair differing leaves"]
+    Right -->|"Yes"| R["Skip the right range"]
+    Right -->|"No"| B["Descend and repair differing leaves"]
 ```
 
-Locating differences takes O(log N) hash exchanges instead of an O(N) full-dataset transfer, and only what diverged is shipped. Cassandra's `nodetool repair` builds these trees, and Dynamo and Riak use them for replica synchronization. The trees have three costs. Building one requires reading the data, so repair is I/O heavy and runs as a scheduled, expensive operation. Tree granularity trades precision for memory: leaves that are too coarse over-transfer, and leaves that are too fine cost RAM. And a single differing key high in the range still forces the recursion through that subtree. Merkle repair is also how a store closes the gap left by dropped hints and unread cold data.
+The replicas exchange hashes first. Matching hashes let them skip the matching data, assuming the range boundaries match and ignoring hash collisions. With one differing leaf in a balanced binary tree of `N` leaves, the descent takes `O(log N)` hash comparisons. Widespread differences can require looking at `O(N)` nodes. A coarse leaf can also make a small change trigger transfer of a larger range.
 
-Read repair handles hot data cheaply and immediately. Hinted handoff preserves availability and durability during short outages. Merkle-tree anti-entropy is the backstop that guarantees eventual convergence for everything else. Together they are the machinery behind the word "eventual" in eventual consistency.
+Building the tree reads the underlying data, even when the replicas already agree. Repair therefore uses I/O, network capacity, and memory. Smaller leaf ranges let you locate differences more precisely, at the cost of more tree metadata. Cassandra's `nodetool repair` uses this idea. Dynamo and Riak also used Merkle trees for replica synchronization.
 
-Repair spreads the newest version, and the next section decides which version is newest when two replicas accepted conflicting writes.
+Background **anti-entropy** repair compares copies even when clients never read the affected data. It can close gaps left by expired hints and cold keys. Convergence still depends on repair running, getting through, and using a rule to reconcile differences. Deletions need special care. A **tombstone** records that a value was deleted so repair can distinguish a deletion from missing data. If a store removes the tombstone before a stale replica catches up, the old value can reappear.
 
 ---
 
 ## Conflict resolution: LWW, vector clocks, CRDTs
 
-*Used to choose how concurrent writes to one key are settled, and what each choice can lose.*
-
-When several replicas accept writes, as in AP and multi-leader stores, concurrent updates to one key conflict, and the resolution rule decides whether one of them is lost. During a partition, a user adds a book to their cart on one replica and a lamp on another. Both writes succeed. When the replicas reconnect, the store holds two different carts under one key, and it must produce one.
+During a partition, one replica accepts “add book” and another accepts “add lamp” for the same shopping cart. Both writes succeed. When the replicas reconnect, the store needs to distinguish a replacement that follows an earlier edit from two edits that occurred independently.
 
 ### Last-write-wins: the newest timestamp keeps everything
 
-The simplest rule keeps the cart with the later timestamp, and the lamp or the book disappears. **Last-write-wins** (LWW) attaches a timestamp, from the wall clock or a logical clock, to each write and on conflict keeps the highest timestamp and discards the rest. LWW is simple, adds no metadata growth, and resolves in O(1). It also silently loses data, because the discarded write vanishes, and it depends on clock synchronization, because clock skew picks the wrong winner. Cassandra uses LWW by default. LWW is fine for data where the last writer's intent should win, such as a user setting, and dangerous for additive data, such as a cart or a counter, or anywhere a lost write matters.
+Suppose the book cart has timestamp 10 and the lamp cart has timestamp 11. **Last-write-wins (LWW)** keeps the entire winning value, which is the lamp version in this example. It chooses the highest timestamp or ordered version tag and uses a deterministic tie-breaker if required. The book change can disappear from the merged result.
+
+For two versions, the comparison takes constant work and needs only a fixed amount of ordering metadata. Wall clock skew can make an earlier action look newer. Cassandra uses timestamp-based LWW for ordinary writes, with resolution at the cell level. A preference field can tolerate one winner if that is the required behavior. A cart or counter often needs to preserve the effect of both updates.
 
 ### Vector clocks: detecting the conflict
 
-A single timestamp cannot say whether the lamp write saw the book write or ran without knowing about it. A **vector clock** keeps a counter per replica in each version. Comparing two vectors tells you whether one write happened before the other or whether they are concurrent. On write, a replica increments its own entry. On read, if two vectors are concurrent, the store surfaces both values as siblings, the conflicting versions it keeps side by side, to the application or a merge function to reconcile. Vector clocks detect conflicts correctly, so no write is silently lost, and they preserve causality. They do not resolve the conflict, so the work moves to the application, and the vector grows with the number of writers. Pruning and dotted version vectors mitigate the growth. Riak and Dynamo use vector clocks. Pick them when you cannot afford to lose concurrent writes and can write the merge logic.
+The two replicas start with `[A:0, B:0]`. A accepts “add book” and increments A. B accepts “add lamp” without seeing A's update and increments B. The versions now carry `[A:1, B:0]` and `[A:0, B:1]`.
 
-The comparison rule: vector clock X dominates Y, written `X ≥ Y`, if and only if every entry of X is ≥ the matching entry of Y and at least one is strictly greater. Domination means Y happened before X, so X is newer. If neither vector dominates the other, the writes are concurrent, which is a real conflict, so the store surfaces siblings.
+A vector **dominates** another when every entry is at least as large and at least one is larger. A descendant version dominates the version it incorporated. In the cart example, A's version is ahead on A's entry and B's is ahead on B's entry. Neither dominates. The store can keep both versions as **siblings** so an application or merge function can reconcile them.
 
-In the concurrent case, two replicas A and B start from a value with clock `[A:0, B:0]`:
+```mermaid
+flowchart TD
+    Z["Start at A:0, B:0"] --> A["A adds book with A:1, B:0"]
+    Z --> B["B adds lamp with A:0, B:1"]
+    A --> M["Compare both vectors"]
+    B --> M
+    M --> T["Each vector is ahead in one entry"]
+    T --> K["Keep both concurrent versions"]
+```
 
-- Replica A takes a write and increments its own entry, giving `[A:1, B:0]`.
-- Replica B, without having seen A's write, takes a concurrent write, giving `[A:0, B:1]`.
-- Compare `[A:1, B:0]` with `[A:0, B:1]`. For A's entry `1 > 0`, so the first vector is ahead. For B's entry `0 < 1`, so the second vector is ahead. Neither is ≥ the other on every entry, so the writes are concurrent, and the store keeps both as siblings for the application or a CRDT merge to reconcile. LWW here would silently drop one.
+Now compare `[A:2, B:1]` with `[A:1, B:1]`. The first has the same B entry and a larger A entry. It dominates the second, so they are ordered. A later scalar Lamport timestamp alone could also appear on a concurrent event, which is why a scalar comparison cannot make this distinction.
 
-In the causal case, with no conflict, compare `[A:2, B:1]` with `[A:1, B:1]`:
-
-- A's entry gives `2 ≥ 1` ✓, B's entry gives `1 ≥ 1` ✓, and A's entry is strictly greater.
-- So `[A:2, B:1]` dominates `[A:1, B:1]`, which means the second write happened before the first. There is no conflict, and the store keeps the newer `[A:2, B:1]`. A single Lamport scalar could not have distinguished this happens-before from the concurrent case above, because both could carry `L=3`.
+Vector clocks and version vectors preserve the information needed to detect conflicts. They leave the merge to another rule. The original Dynamo design and Riak use variants of this idea. More writers can mean more metadata. Pruning controls growth but can lose ordering information. Dotted version vectors distinguish individual writes from their causal context and help stores track siblings precisely.
 
 ### CRDTs: merging without a conflict
 
-The book-and-lamp cart has an obvious right answer, the union of both carts, and a data structure can compute it on every merge. **CRDTs** (Conflict-free Replicated Data Types) are data structures whose merge operation is commutative, associative and idempotent. Replicas therefore converge automatically regardless of delivery order or duplication, with no coordination and no central resolver.
+For an add-only cart containing a book in one copy and a lamp in another, merging by set union keeps both. A **conflict-free replicated data type (CRDT)** defines how independent replicas combine updates for a particular kind of data. Replicas that have received the same updates reach equivalent states. That promise is called **strong eventual consistency** when combined with eventual delivery and termination under the model's assumptions.
 
-The types cover counters (G-Counter, PN-Counter), sets (G-Set, OR-Set), registers (LWW, MV) and sequences (RGA and Logoot, for text). CRDTs give **strong eventual consistency**, meaning any two replicas that have received the same updates hold the same state. They reach it with zero coordination and no lost updates, which suits offline-first and collaborative apps. They cost metadata and tombstone overhead, they are limited to operations expressible as CRDTs, and the merged result must be semantically acceptable, because an OR-Set's add-wins bias may resurrect a deleted item. Redis (Active-Active, also called CRDB), Riak, and Automerge and Yjs for Google Docs-style collaboration use CRDTs. Figma's multiplayer server uses CRDT-inspired merging with the server as the central authority, and Amazon's internal carts historically used merge semantics.
+For state-based CRDTs, merge is commutative, associative, and idempotent. In plain terms, merging A with B gives the same result as B with A, grouping several merges does not matter, and merging the same state twice has the same effect as merging it once. An operation-based CRDT reaches agreement by imposing delivery rules and designing concurrent operations to commute. Neither family needs a voting round for each edit.
 
-| Strategy | Detects conflicts? | Loses data? | Metadata | App effort | Use when |
-|---|---|---|---|---|---|
-| LWW | no | yes (silently) | tiny (timestamp) | none | last-intent wins; clocks trusted |
-| Vector clocks | yes | no | grows w/ writers | high (merge) | must not lose concurrent writes |
-| CRDTs | n/a (auto-merge) | no | moderate | low (once modeled) | collaborative / offline / counters |
+| Approach | What happens to two concurrent cart edits? | What it costs |
+| --- | --- | --- |
+| LWW | One version wins. The other effect may disappear. | A small ordering tag and a rule for ties and clock skew |
+| Vector clock or version vector | Keep both as siblings for resolution. | Causal metadata and application merge logic |
+| CRDT | Combine edits according to the data type's rule. | A suitable data model, metadata, and sometimes a record of removals |
 
-Each CRDT type converges by a different rule and fails in a different way, which the next section takes type by type.
+CRDTs suit offline edits, collaborative documents, counters, and sets when the merge rule matches what users expect. That rule can still discard information. An LWW register is a CRDT whose chosen semantics discard losing values. An add-wins set can keep an addition made concurrently with a removal. Redis Active-Active (CRDB), Riak data types, Automerge, and Yjs use CRDTs. Figma describes its multiplayer design as inspired by CRDTs and uses its server as the authority.
 
 ---
 
 ## CRDT types in depth: counters, sets, registers
 
-*Used to pick a CRDT per data shape, and to spot the invariants no CRDT can enforce.*
-
-Each CRDT type converges through its own merge rule and carries its own failure mode, and no CRDT can enforce an invariant that needs every replica's view at once. Take a like counter replicated in three regions, each accepting increments while cut off from the others. The merge has to add every region's likes exactly once, whether a region's update arrives once, twice or late.
+Region A records five likes and region B records three. If both store one number and merge by taking the maximum, the result is five. The merge has discarded three likes. A useful merge rule has to know which parts of the two values represent distinct work.
 
 ### State-based versus operation-based: what replicas ship
 
-A replica can send its whole state or just the operation it applied, and the choice decides what the network layer must guarantee. Two families follow from it:
+A **state-based CRDT**, also called a convergent replicated data type (CvRDT), sends its state or sufficient state fragments. The receiver merges them. The state moves upward in a partial order. A **semilattice** is a partial order with a unique least upper bound for any two states. The merge uses that least upper bound, called a join.
 
-- A state-based CRDT, also called convergent (CvRDT), periodically ships its whole state, and merge is a join on a **semilattice**, a partial order in which any two elements have a least upper bound. The join is therefore commutative, associative and idempotent, so the result is the same in whatever sequence the states arrive. The idempotent merge tolerates duplicate, reordered and lost messages, and the full-state payload costs more bandwidth.
-- An operation-based CRDT, also called commutative (CmRDT), ships operations, which must be commutative and delivered exactly once in causal order, so it needs a reliable causal-broadcast layer. Payloads are lighter, and the delivery assumptions are stronger.
+An old or repeated state cannot reverse a successful merge. If one message is lost, later messages can repair it when they contain the missing information. The price is payload size when replicas send full state.
 
-Both families give strong eventual consistency, with no consensus.
+An **operation-based CRDT**, also called a commutative replicated data type (CmRDT), sends changes such as “increment.” The classical model assumes reliable delivery, applies each operation once, and preserves causal order where required. Concurrent operations commute. Sending changes can reduce bandwidth. The delivery layer then needs to supply the necessary ordering and duplicate protection.
 
 ### Counters: G-Counter and PN-Counter
 
-If every region kept one shared number and merged by taking the larger value, region A's 5 likes and region B's 3 likes would merge to 5, losing B's 3. A **G-Counter**, a grow-only counter, avoids that by keeping a vector of per-replica counts. An increment bumps your own entry, merge takes the element-wise max, and the value is the sum of the vector. Element-wise max is idempotent and commutative, so the counter converges and never loses an increment. It supports increments only and cannot decrement.
+A **grow-only counter (G-Counter)** stores one count per writer identity. Each replica increments its own entry. Merge keeps the maximum of the two counts for each writer. The value the application displays is the sum of all entries.
 
-An unlike has to subtract, and a G-Counter has no way to go down. A **PN-Counter**, a positive-negative counter, pairs two G-Counters, `P` for increments and `N` for decrements, and its value is sum(P) − sum(N). It supports both directions, so it is the correct structure for a distributed like or view counter that must never lose a tick and needs no coordination. Its state grows with the number of replicas, one entry each. A naive decrement below zero is also representable, so you must guard the semantics yourself. Non-negative inventory cannot be a plain PN-Counter, because concurrent decrements can drive it negative. That needs a bounded or escrow counter, or coordination.
+```mermaid
+flowchart TD
+    A["Region A state: A=5, B=0"] --> M["Take the maximum in each entry"]
+    B["Region B state: A=0, B=3"] --> M
+    M --> V["Merged A=5, B=3"]
+    V --> R["Display 5 + 3 = 8"]
+```
+
+If A's `[5,0]` arrives again, the merged vector stays `[5,3]`. A G-Counter cannot subtract. A **positive-negative counter (PN-Counter)** keeps two G-Counters, one for increments and one for decrements. Subtract the sum of the negative vector from the sum of the positive vector. State grows with the number of tracked replica identities.
+
+A PN-Counter can preserve both likes and unlikes, provided the application also defines which actions count. It allows the total to go negative. If two regions start with 10 seats and each sells 8 during a partition, merging yields `10 - 8 - 8 = -6`. For a hard inventory limit, coordinate the decrement or assign each region a bounded allocation in advance. An **escrow counter** prevents a region from spending more units than it owns. Rebalancing allocations can require communication.
 
 ### Sets: G-Set, 2P-Set and OR-Set
 
-A G-Set is add-only and merges by union. Removing an item needs a record of the removal, or the next merge with a replica that still holds the item brings it back. A 2P-Set adds a tombstone set for removals, and once an element is removed it can never be re-added, because the tombstone wins forever. A permanent removal is usually the wrong semantics.
+A **grow-only set (G-Set)** accepts additions and merges using union. If a replica simply drops a value locally, a merge with an older copy brings it back. The set needs a durable way to represent removal.
 
-A user deletes a lamp from a shared list on one replica while, on another replica, a family member adds the lamp again. An **OR-Set** (Observed-Remove Set), the practical set CRDT, attaches a unique tag to each add, such as (element, unique-id), and a remove deletes only the tags it has observed. A concurrent add and remove of the same element therefore resolves add-wins: an add whose tag the remove never saw survives. Add-wins is why a concurrently deleted item can resurrect, the classic CRDT surprise, and the Amazon Dynamo shopping-cart merge showed the analogous "deleted item comes back" behavior. Tag and tombstone metadata accumulates and must be garbage-collected.
+A **two-phase set (2P-Set)** keeps an add set and a remove set. It merges both by union and returns elements from the add set that do not occur in the remove set. A tombstone for an element wins permanently, so the set cannot re-add that element later.
+
+An **observed-remove set (OR-Set)** gives each add a unique tag. A removal names the tags the replica has seen. Suppose A removes the lamp with tag `lamp-1`. While disconnected, B adds a lamp with tag `lamp-2`. A never saw the new tag, so its removal cannot erase it. The merged set contains the lamp. This is **add-wins** behavior. The original Dynamo shopping-cart merge had an analogous surprise in which a deleted item could reappear.
+
+OR-Sets need a way to track additions and removals. Implementations can compact the metadata when it is safe. A replica that still carries old adds must be accounted for before deletion metadata can be thrown away.
 
 ### Registers: LWW-Register and MV-Register
 
-A single field, such as a document title, edited on two replicas at once needs one of two rules:
+Two replicas edit a document title. One writes “Draft.” The other writes “Outline.” A **last-write-wins register (LWW-Register)** keeps one value using a total order on versions. Wall clock skew can pick a winner the users did not expect.
 
-- An LWW-Register keeps the value with the highest timestamp. The LWW-Register is simple, it loses the concurrent write, and it is sensitive to clock skew, the same trade-off as LWW conflict resolution.
-- An MV-Register, a multi-value register, keeps all concurrent values as siblings, like vector-clock siblings, and surfaces them for application merge. No write is silently lost, and resolution moves to the application.
+A **multi-value register (MV-Register)** keeps concurrent values as siblings and removes values superseded by a later causal write. The application sees both titles and decides whether to present a choice, merge them, or choose a winner.
 
 ### Sequences: RGA, Logoot, LSEQ and Treedoc
 
-Two users type at the same position in a shared paragraph, and positions given as plain indexes shift under each other's inserts. Sequence or list CRDTs, namely RGA, Logoot, LSEQ and Treedoc, assign dense, totally ordered position identifiers between existing elements, so concurrent inserts interleave deterministically. Libraries such as Automerge and Yjs build on this idea (Yjs uses its own YATA algorithm), and Google Docs-style collaboration has the same shape. Google Docs itself uses operational transformation, and Figma says it does not use true CRDTs.
+Two people each insert a letter between A and Z. Absolute character indexes shift when an insertion arrives. Sequence CRDTs instead give each insertion a stable identity and a deterministic place relative to other insertions.
 
-| CRDT | Merge rule | Guarantee | Main gotcha |
-|---|---|---|---|
-| G-Counter | element-wise max, value=sum | no lost increment | increment-only |
-| PN-Counter | two G-Counters, P−N | no lost inc/dec | can go negative; per-replica growth |
-| OR-Set | add-wins with unique tags | no lost add | deleted item can resurrect; tombstone GC |
-| 2P-Set | union + tombstones | removals stick | element can never be re-added |
-| LWW-Register | highest timestamp | converges | loses concurrent write; clock-sensitive |
-| MV-Register | keep concurrent siblings | no lost write | app must merge siblings |
-| RGA/Logoot | dense position ids | converges, ordered | id/metadata growth |
+RGA uses predecessor references and orders concurrent inserts using their identities. Logoot, LSEQ, and Treedoc use forms of ordered position identifiers that allow insertions between existing positions. With the same operations, both replicas decide on the same sequence. Identifiers and deletion metadata can grow as the document changes.
 
-> [!KEY-TAKEAWAY]
-> CRDTs give strong eventual consistency, a safety property: any two replicas that have delivered the same updates hold the same state, reached purely through algebraic merge, the semilattice join, with zero coordination. They cannot enforce a global invariant that requires seeing all replicas at once, such as "total inventory ≥ 0" or "unique username". Those still need consensus or single-writer ownership.
+Libraries such as Automerge and Yjs use sequence CRDT techniques. Yjs uses its own YATA algorithm. Google Docs-style editing is the application shape. Google Docs has used operational transformation, a different way to integrate concurrent edits, and Figma describes a server-authoritative merge.
 
-A global invariant needs the replicas to agree on one order, and the next section covers the protocols that reach that agreement.
+| Data type | Rule | Limit to check |
+| --- | --- | --- |
+| G-Counter | Maximum per writer, then sum | Increment only |
+| PN-Counter | Sum increments minus sum decrements | Can go negative |
+| G-Set | Union of additions | Cannot remove |
+| 2P-Set | Union of adds and removes, with removes winning | Cannot re-add a removed element |
+| OR-Set | Remove the add tags already observed | Concurrent adds can survive a removal |
+| LWW-Register | Keep the highest ordered version | Losing value is discarded |
+| MV-Register | Keep all concurrent values | Application may need to reconcile them |
+| Sequence CRDT | Order stable identities or positions deterministically | Identity and removal metadata can grow |
+
+A merge rule keeps the copies in agreement about the result. It can still produce a state the application cannot accept. A unique username can be assigned through a single owner or an atomic conditional write. Non-negative inventory can use bounded allocations or coordinated updates. These guarantees restrict what a replica can accept before merging.
 
 ---
 
 ## Consensus: Paxos and Raft intuition
 
-*Used to build the linearizable core that locks, leader election and CP stores rest on, and to price it.*
+Three replicas hold the identity of a database leader. Two candidates claim the role after a failure. The replicas need to agree on one chosen value before the service can safely act on it. **Consensus** is the problem of reaching one decision despite failures. Repeating the decision for each position creates a replicated log.
 
-Consensus lets a set of nodes agree on one value, or one ordered log of operations, despite crashes, and that agreement is what every CP store and leader election rests on. Three replicas of a config store must agree whether the database leader is node 1 or node 2. If two replicas answer "node 1" and one answers "node 2", two nodes act as leader at once. **Consensus** is the agreement on a single value, or an ordered log of operations, by a majority of nodes despite failures. If the nodes agree on an ordered log, you can build a linearizable database on top by applying the log deterministically on every replica. Consensus is therefore the foundation of CP systems, leader election and replicated state machines.
+A **replicated state machine** applies the same committed log, in order, to the same starting state. A replica can fall behind and catch up by applying the missing entries. To make a read linearizable, the service also needs a rule for confirming current authority and waiting for the necessary committed entries to apply.
 
 ### Paxos and Multi-Paxos
 
-Two clients propose different values to the same nodes at the same moment, and without a rule each node might accept whichever arrived first. **Paxos**, the original protocol, is Lamport's. A proposer runs a two-phase protocol with a majority of acceptors: prepare and promise, then accept and accepted. A value is chosen once a majority accepts it. Paxos is correct, and it is notoriously hard to understand and implement.
+Two proposers can offer different values for one log position. **Paxos** assigns ordered ballot numbers so a new proposer can learn and preserve an earlier decision even if it missed the original messages.
 
-Running both phases for every log entry is slow, so **Multi-Paxos** elects a stable leader that runs the prepare phase once and then only the accept phase for each entry. Google Chubby and Spanner use Paxos.
+1. In **prepare**, the proposer asks a majority of acceptors for a promise to reject ballots below its ballot number. Each reply includes the highest ballot and value that acceptor previously accepted, if any.
+2. In **accept**, the proposer asks a majority to accept a value at the new ballot. If any promise reported an accepted value, the proposer uses the value with the highest reported ballot. Otherwise it can use its own value.
+
+Any two majorities intersect. If a previous value could already have been chosen, the prepare rule carries the value forward. A proposer cannot switch to an unrelated value just because the network lost a response. A value is chosen when a majority accepts it.
+
+**Multi-Paxos** repeats the protocol over log positions. A stable leader can establish its ballot and reuse it for new entries, so the normal path uses the accept phase for each entry. A leadership change needs the preparation and recovery work again. Google's Chubby lock service and Spanner are known uses of Paxos.
 
 ### Raft: the same agreement, designed to be understood
 
-**Raft** (Ongaro and Ousterhout, 2014) was designed for understandability, and it splits consensus into three parts, each named by what it protects:
-
-- Leader election picks one leader per term. Nodes are followers, candidates or leaders, and a candidate with an up-to-date log wins a majority vote for a term.
-- Log replication makes the leader's entries durable. The leader appends entries, replicates them to followers, and commits an entry once a majority stores it.
-- The safety rule keeps committed entries. Election restrictions guarantee that a new leader holds every committed entry.
-
-etcd, Consul, CockroachDB, TiKV, RabbitMQ quorum queues and Kafka's KRaft use Raft.
+Five replicas start an election in a new **term**, Raft's numbered period of leadership. A candidate needs three votes to become leader. Each voter can vote once in the term and checks that the candidate's log is at least as up to date as its own. A term can continue under the elected leader, or it can end without a winner. Raft separates election, log replication, and the rules that preserve committed entries across leader changes.
 
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Leader
-    participant Followers as 4 Followers
-    Note over Client,Followers: Raft happy path (N=5, majority=3)
-    Client->>Leader: write X
-    Leader->>Followers: AppendEntries (leader appends to log)
-    Followers-->>Leader: >=2 followers ack -> entry committed (leader + 2 = 3)
-    Leader->>Leader: applies to state machine
-    Leader-->>Client: reply
+    participant C as Client
+    participant L as Leader
+    participant A as Follower A
+    participant B as Follower B
+    C->>L: Write X
+    L->>L: Append X in current term
+    L->>A: AppendEntries with X
+    L->>B: AppendEntries with X
+    A-->>L: Stored
+    B-->>L: Stored
+    Note over L,B: Leader plus two followers is a majority of five
+    L->>L: Commit and apply X
+    L-->>C: Acknowledge write
 ```
 
-Both protocols need a **majority quorum** of ⌊N/2⌋+1 nodes, so they tolerate ⌊(N-1)/2⌋ failures: 2 of 5, or 1 of 3. They provide linearizable writes through the leader. They are not Byzantine-tolerant: they assume nodes fail by crashing, not by lying, and lying nodes need PBFT or blockchain protocols.
+The diagram leaves out the two followers whose replies were unnecessary. Followers can apply an entry after learning it is committed. A Raft leader directly commits entries from its current term by counting a majority. Entries from prior terms become committed as part of the committed prefix. The election and log rules keep that prefix on later leaders. etcd, Consul, CockroachDB, TiKV, and RabbitMQ quorum queues use Raft. Kafka's KRaft uses a Raft-based quorum for metadata.
 
 ### What it costs: one leader and odd cluster sizes
 
-Consensus buys correctness, one agreed order and no split-brain, and it costs latency of at least 1 round trip to a majority per commit. Write throughput is bounded by the leader, because all writes funnel through it. A cluster also needs a majority alive, so a 2-of-4 partition halts progress. That cost is why clusters use an odd size. 5 nodes tolerate 2 failures. 6 nodes also tolerate only 2 failures, because the majority is 4, and they cost more and are slower. So 3 or 5 is standard.
+A majority is `floor(N/2) + 1`. Once fewer replicas than that can communicate, new decisions cannot be made. With `N` voters, the group can lose up to `floor((N - 1) / 2)` of them and still have a majority. A four-node cluster split two and two has no majority. A five-node cluster can make progress with three nodes. A sixth node raises the required majority to four and costs another server, while the group still tolerates two failures.
 
-Raft and Multi-Paxos have comparable performance. Raft wins on understandability and operability, which is why modern systems pick it over Paxos. Use consensus for metadata and configuration (etcd, ZooKeeper), leader election, distributed locks, and the control plane of databases: small, critical state with a low write rate. Do not put the high-throughput data plane behind it, because funneling millions of ops/sec through one Raft leader is a bottleneck. Shard it into per-partition Raft groups, as CockroachDB and TiKV do, or use an AP store.
+| Voting replicas | Majority | Failures tolerated while making progress |
+| --- | --- | --- |
+| 3 | 2 | 1 |
+| 4 | 3 | 1 |
+| 5 | 3 | 2 |
+| 6 | 4 | 2 |
 
-Consensus fixes one consistency level for all data, and the next section shows stores that let each request choose its own.
+The normal write path needs at least one network round trip to enough replicas, plus the work to persist and apply the entry. Raft and Multi-Paxos can have comparable steady-state paths with stable leaders. Raft separates protocol responsibilities to make implementation easier to reason about. Both protocols assume crash faults, such as servers that stop replying. Defending against replicas that lie requires a Byzantine fault-tolerant protocol, such as PBFT or a suitable blockchain consensus protocol.
+
+One leader handles writes for its group, so that group can become a bottleneck. Consensus fits small critical state such as configuration, service discovery, distributed locks, and leader election. A client holding an expired lock can still try to act. The protected resource may need a **fencing token**, such as an increasing lease number it checks before accepting a write. High-throughput stores can divide data among many consensus groups, as CockroachDB and TiKV do. Each group orders its own part of the workload.
 
 ---
+
 ## Tunable consistency: Dynamo and Cassandra style
 
-*Used to price per-request consistency choices, and the developer burden they move into every query.*
+A Cassandra request that loads recent activity may prefer one local response. A request after a write may need replies from enough replicas to overlap that write's acknowledgment set. Putting both requests in the same table does not require choosing one acknowledgment rule for every call. **Tunable consistency** means the client can select among the guarantees a store offers for an operation.
 
-Tunable consistency lets each request pick its own point between freshness and latency, so one store can serve a fast feed read and a careful payment check. A single Cassandra keyspace can serve a low-latency "recent activity" read at `LOCAL_ONE` and a "did this payment already post?" check at `LOCAL_QUORUM`, from the same data, and the application decides which. **Tunable consistency** exposes consistency as a per-operation knob instead of baking one level into the store.
+Cassandra calls that selection the **consistency level (CL)**. Levels include `ONE`, `TWO`, `QUORUM`, `LOCAL_QUORUM`, `EACH_QUORUM`, `ALL`, and `LOCAL_ONE`. Some levels apply only to certain operations. Match the read and write levels against the replication factor and the replicas they can actually count. A write at `ONE` followed by a read at `ONE` can hit different replicas. Quorum overlap protects reads after an acknowledged write under the conditions described earlier. The overlap math alone leaves the in-flight races open. Discord's large message store used Cassandra and later ScyllaDB, with quorum settings as a way to protect its read and write paths.
 
-In Cassandra you set a **consistency level** (CL) per query: `ONE`, `TWO`, `QUORUM`, `LOCAL_QUORUM`, `EACH_QUORUM`, `ALL`, plus `LOCAL_ONE`. Combined with replication factor N, choices that satisfy `R + W > N`, such as write QUORUM plus read QUORUM, yield strong-ish reads, and `write ONE + read ONE` is the fastest and most eventual. Discord has run Cassandra and later ScyllaDB for trillions of messages with quorum reads and writes.
-
-DynamoDB exposes a simpler switch. Eventually consistent reads are the default, cost about half as much, and have lower latency. Strongly consistent reads, requested with `ConsistentRead`, reflect all prior writes and cannot be served from all AZs. DynamoDB also offers transactions (`TransactWriteItems`) and global tables, which replicate a table across regions. In their default mode, multi-Region eventual consistency, global tables replicate asynchronously with last-writer-wins, so cross-region reads are eventual. A second mode, multi-Region strong consistency, provides strongly consistent reads across Regions and pays cross-region latency on every write. It needs three Regions, either three full replicas or two replicas plus a witness.
+DynamoDB lets a caller request a strongly consistent read with `ConsistentRead` on a table or local secondary index. An eventual read is the default and costs half as much for the same item size. It can avoid some coordination latency, and its answer may lag. A global secondary index or a DynamoDB stream always gives eventual reads. `TransactWriteItems` supports regional transactions. The service handles replica placement rather than exposing raw `N/R/W` settings.
 
 ### What it costs: every query is a correctness choice
 
-One storage system serves many workloads, and you pay for consistency only where you need it, request by request, which makes tunable consistency the most flexible point in the design space. The burden moves to developers. Every query is a correctness decision, and a wrong CL is a subtle bug: reading at `ONE` after writing at `ONE` can miss your own write. Reasoning about correctness becomes non-local.
+Suppose the key has three replicas in us-east and three in eu-west. A `LOCAL_QUORUM` write in us-east can return after two acknowledgments there. A subsequent `LOCAL_QUORUM` read in eu-west can return from two completely different replicas. If replication between regions is still in flight, the read can show the old value.
 
-Tunable consistency is still not linearizable in general, because of sloppy quorums and read-repair races. For the rare compare-and-set that needs linearizability, Cassandra added LWT (lightweight transactions), which run Paxos at much higher latency: 4 round trips in the original implementation. Cassandra 4.1's Paxos v2 cuts an uncontended LWT write to two round trips.
+```mermaid
+flowchart TD
+    W["Write at LOCAL_QUORUM in us-east"] --> A["Two of three replicas acknowledge in us-east"]
+    A -.->|"Replication may still be in flight"| B["Replicas in eu-west"]
+    R["Read at LOCAL_QUORUM in eu-west"] --> C["Two of three eu-west replicas reply"]
+    B --> C
+    C --> Old["Read can return an older value"]
+```
 
-The three multi-datacenter levels are a classic multi-region trade-off. `LOCAL_QUORUM` keeps latency low by staying in-region, and a whole-region outage can lose recent writes. A `LOCAL_QUORUM` read in a second region touches only that region's replicas, which receive the first region's writes asynchronously, so it can miss a write acknowledged there moments earlier. `QUORUM` counts replicas across all datacenters. `EACH_QUORUM` requires a quorum in every DC, which gives strong cross-region writes at high latency and low availability.
+| Cassandra setting | What it counts |
+| --- | --- |
+| `LOCAL_ONE` | One replica in the local data center |
+| `LOCAL_QUORUM` | A majority of the local replicas |
+| `QUORUM` | A majority across the full replica set |
+| `EACH_QUORUM` | A majority in every data center for the write |
+| `ALL` | All home replicas for the operation |
 
-If one store can sit at different points per request, a single CP or AP label cannot describe it, and the next section lists the other reasons the label fails.
+A local quorum avoids a cross-region wait and can acknowledge writes before a remote region has a copy. Losing the entire local region can put those recent writes at risk. A write at `EACH_QUORUM` waits across regions and can fail if any data center loses its quorum. It provides local quorum overlap in each data center. It still needs a read and write protocol appropriate for the desired consistency.
+
+For Cassandra's atomic conditional writes, use **lightweight transactions (LWT)**. The original Paxos path took four round trips. Cassandra 4.1 introduced Paxos v2 optimizations that can cut an uncontended write to two round trips. Contention and retries can add more work.
+
+DynamoDB global tables offer a related choice at the table level. **Multi-Region eventual consistency (MREC)**, the default mode, replicates asynchronously and resolves conflicts with last-writer-wins. A strongly consistent read in one Region can still miss a write from another Region that has yet to replicate.
+
+**Multi-Region strong consistency (MRSC)** can return a strongly consistent value in any replica Region when the request sets `ConsistentRead=true`. Reads without the setting are still eventual. A write waits for synchronous replication to at least one other participating Region. The mode uses three participating Regions, either three replicas or two replicas and a witness. The witness stores replicated log data without hosting a readable table. MRSC does not support `TransactWriteItems` or `TransactGetItems`.
+
+Use a stronger setting wherever correctness depends on it. A lower-latency feed query and an atomic payment check have different requirements, and a stronger read alone cannot implement an atomic check and update.
 
 ---
 
 ## Why CP versus AP is an oversimplification
 
-*Used to replace a store-wide CP or AP label with a statement about one operation under one failure.*
+A MongoDB replica set can acknowledge a write at `w:1` and serve a read from a secondary. The secondary can lag, and a write acknowledged only by the old primary can roll back after failover. The same replica set can use majority writes and linearizable reads on the primary for supported queries. That path can wait or fail when it cannot confirm authority.
 
-Calling a database CP or AP hides what matters, because the same database answers differently depending on configuration, operation and failure. MongoDB with `w:1` and reads from secondaries behaves AP-ish. The same MongoDB with `w:majority` and `readConcern:linearizable` behaves CP. Martin Kleppmann's post "Please stop calling databases CP or AP" makes the case, and the reasons below each answer one question: what does the label leave out?
+A store-wide label leaves out at least three pieces of the design.
 
-Two reasons concern when the choice applies:
+- **The operation.** A cached catalog read and an inventory decrement can use different guarantees. Cassandra's low-consistency read, overlapping quorum read, and Paxos conditional write behave differently. Majority acknowledgment in MongoDB is not a read policy.
+- **The failure.** A clean split is one example. Real links can fail in one direction or become slow and intermittent. A pause or slow disk may also cause a request to exceed its deadline. An isolated leader can lose authority, and the majority side can briefly stop serving writes while it elects a replacement.
+- **The guarantee.** CAP uses linearizability for C and total availability for A. A real service may promise a consistent snapshot, causal or session ordering, or a measured availability target such as 99.9% or 99.999%. Those promises answer different questions.
 
-- The choice only exists during a partition. CAP says nothing about the 99.9% of the time there is no partition. A CP database refuses service only on the minority side and only while a partition is active, which is why PACELC, which describes normal operation, is the more honest framing.
-- Latency is the omitted variable. In practice you rarely hit a clean partition; you hit slowness. The everyday engineering trade is consistency against latency, PACELC's else-branch. Within a timeout, a node that is merely slow is indistinguishable from a partitioned one. So a CP system under load can look unavailable, and an AP system can look consistent when replication happens to keep up.
+Gilbert and Lynch proved the impossibility for a formal asynchronous network that can lose messages. A slow node and an unreachable node can look the same within a timeout. CAP explains what a partition can force. PACELC also accounts for what a healthy request pays while replicas coordinate.
 
-Two reasons concern which system the label describes:
-
-- A system is not one point. Its behavior depends on configuration and even on the operation, as the MongoDB pair shows. Cassandra is AP by default, and a `QUORUM/QUORUM` path or an LWT is CP-ish for that request. The label describes a default.
-- CAP's C is only linearizability, and its A is a very strict total availability. Many real systems provide useful guarantees, such as causal, session, or serializable-but-not-linearizable, that CAP's binary vocabulary cannot name. A store can be unavailable under CAP's strict definition yet perfectly useful, or "available" yet returning data too stale to use.
-
-One reason concerns the theorem itself. Gilbert and Lynch proved the impossibility for a narrow formal model: an asynchronous network, total availability and single-object linearizability. Real partitions are messy, being asymmetric, partial, transient or one-way. GC pauses and slow disks look like partitions and availability is a spectrum, such as 99.9 versus 99.999.
-
-Classify the operation on a data class under a specific failure mode. "For the balance-decrement path we require linearizable writes, so under a partition that path is unavailable on the minority side; for the catalog read path we accept staleness, so it stays available." That sentence says more than any CP or AP label.
-
-Classifying operations needs the exact guarantees of the stores that run them, which the next section gives store by store.
+Name the data, the operation, and the failure. For example, if Virginia and Oregon lose contact, the ledger may refuse balance updates on the side without authority. A catalog read on the same side may use a local copy. The two paths can rely on the same product family and still make different promises.
 
 ---
 
 ## Consistency of real systems
 
-*Used to cite each named store's actual guarantees, defaults and conflict handling when choosing one.*
+“Dynamo” can mean the system in the 2007 Amazon paper or the managed DynamoDB service. The paper used a leaderless design, sloppy quorums, hints, and vector clocks. Its application or merge layer could reconcile siblings. DynamoDB uses a different architecture and exposes different guarantees. Check what the API promises before classifying a request.
 
-Real stores rarely match their folk labels, and the gaps sit in defaults, in which replica serves a read, and in how conflicts resolve. DynamoDB is the common example. Its name comes from the 2007 Dynamo paper, and its design does not.
+### DynamoDB, Cassandra, ScyllaDB, and Riak
 
-The 2007 Dynamo paper and the DynamoDB service share a name and little else. The paper describes the archetypal AP store: leaderless, sloppy quorums, vector clocks, and client-side or merge-side conflict resolution. It deliberately chose availability and made the application reconcile siblings. DynamoDB the service differs and is often misdescribed. It runs a single leader per partition, replicated across 3 AZs. It offers eventually consistent reads by default and strongly consistent, read-after-write reads on request, served from the leader replica in the same region. It provides ACID transactions (`TransactWriteItems`/`TransactGetItems`) and conditional writes for compare-and-set. Global tables are multi-region active-active. In the default eventual mode they resolve conflicts with last-writer-wins and are eventually consistent across regions, and the multi-Region strong consistency mode gives strongly consistent reads across three Regions. So DynamoDB sits closer to PA/EL by default and is tunable to EC per request within a region.
+DynamoDB's published architecture describes a leader per partition and replication across three Availability Zones. The partition leader serves strongly consistent reads, and any replica can serve an eventual read. Check the API for the supported read modes and indexes. DynamoDB has conditional writes, such as `UpdateItem` with a condition. Modes that support transactions expose `TransactWriteItems` and `TransactGetItems` within one Region. Its global tables are active-active. MREC and MRSC differ in whether a strong read can miss a write from another Region. These are distinct from the original Dynamo paper's raw quorum and sibling mechanisms.
 
-Cassandra and ScyllaDB are leaderless, with a tunable per-query consistency level over replication factor N. The default posture is PA/EL. Settings with `R+W>N`, such as `QUORUM/QUORUM` or `LOCAL_QUORUM/LOCAL_QUORUM`, give strong-ish reads and still fall short of linearizability. For a linearizable compare-and-set, Cassandra offers LWT through Paxos, at ~4 round trips in the original implementation. Conflicts resolve by LWW on each cell's timestamp, so clock skew and lost concurrent writes are real risks. `LOCAL_QUORUM` stays in-region, and `EACH_QUORUM` requires a quorum in every DC.
+Cassandra and ScyllaDB use leaderless replication for ordinary operations. Read and write consistency levels determine how many replicas must respond. A higher level can overlap a completed write within the same replica set. An LWT uses Paxos for conditional operations. Ordinary conflicting values can be resolved by cell timestamps, so clock skew and overwrites matter.
 
-Google Spanner shards data, and each shard is a Paxos group. It provides strict serializability globally, marketed as external consistency. The mechanism is TrueTime, a GPS- and atomic-clock-backed API that returns a bounded time interval `[earliest, latest]` with uncertainty ε of a few ms. On commit, Spanner runs commit-wait: it waits out ε so that no later transaction can be assigned an earlier timestamp. Writes therefore pay a few ms of extra latency for globally correct real-time ordering. Spanner is PC/EC, and its read-only transactions at a timestamp are lock-free.
+Riak follows the original Dynamo design more closely. It offers `N/R/W` controls, siblings, and causal metadata. A **dotted version vector** records a write's unique dot separately from the causal history it builds on. This lets Riak distinguish concurrent writes precisely and control the metadata compared with recording every client as a writer. Riak also provides CRDTs such as counters, sets, maps, registers, and flags.
 
-CockroachDB is an open-source, Spanner-inspired store with a Raft group per range and serializable isolation (SSI) by default. Without atomic clocks it uses NTP plus a configured maximum clock offset. Uncertainty intervals and read restarts then preserve serializability across that offset. It does not guarantee full linearizability or strict serializability across all keys the way TrueTime does: it targets serializable isolation plus single-key linearizability. A node crashes on purpose, to preserve safety, when its clock is out of sync with at least half of the other nodes by 80% of the maximum offset. CockroachDB is PC/EC-ish.
+### Spanner and CockroachDB
 
-MongoDB runs a single primary per replica set, with a tunable write concern (`w:1` up to `w:majority`) and a tunable read concern (`local`, `majority`, `linearizable`, `snapshot`). Causal-consistency sessions use cluster time to give read-your-writes and monotonic reads. With `w:majority` and `readConcern:majority` it is CP-leaning (PC/EC), and relaxed concerns move it toward availability and latency. Multi-document ACID transactions exist since 4.0.
+Spanner places each shard in a Paxos group and can use two-phase commit (2PC) across groups. It publishes strict serializability under the name **external consistency**. TrueTime uses synchronized clocks, backed in the published design by GPS and atomic clocks, and reports a bounded interval `[earliest, latest]` rather than a point in time. Spanner chooses a commit timestamp and waits until TrueTime can establish that the timestamp has passed. This prevents a transaction that starts after the first finishes from being ordered before it. The uncertainty can cost a few milliseconds, varying with deployment and concurrent commit work. Read-only transactions can read at a timestamp without taking write-blocking locks. Historical reads intentionally pick an older timestamp.
 
-ZooKeeper, etcd and Consul are consensus-backed, with ZAB or Raft, and their writes are linearizable. Their reads differ:
+CockroachDB uses Raft per range and multiversion concurrency control (MVCC). Its default isolation level is `SERIALIZABLE`. It combines hybrid logical clocks, clock synchronization such as NTP, a configured maximum offset, and retries on uncertain reads. Its documentation describes single-key linearizability between causally dependent transactions within the configured clock bounds. Use the documented transaction guarantee when the design depends on real-time order across multiple keys. A node can shut itself down when it detects clock disagreement with at least half of the other nodes at 80% of the configured offset. That is a safety guardrail around clock drift.
 
-- ZooKeeper reads are not linearizable by default, because a follower can serve a slightly stale read. Issue a `sync` before the read to get a linearizable one.
-- etcd reads are linearizable by default. The leader confirms it still leads through ReadIndex before answering. A serializable read is an opt-in that a follower can serve, and it may be stale.
+### MongoDB, ZooKeeper, etcd, and Consul
 
-All three hold small, critical CP control-plane state.
+MongoDB has one primary per replica set. Write concern ranges from `w:1` to `w: "majority"` and can include durability requirements. Read concerns include `local`, `majority`, `linearizable`, and `snapshot`. A majority read selects majority-committed data and may still lag. Linearizable primary reads have narrower requirements and can wait for confirmation. Causal sessions protect per-client order with the appropriate concerns. MongoDB added multi-document transactions for replica sets in version 4.0.
 
-Riak is the closest production heir to the Dynamo paper: leaderless, N/R/W, and vector clocks that surface siblings. Plain vector clocks grow with every client that writes. **Dotted version vectors** are vector clocks that attach a per-write "dot", so causality is tracked accurately per key without the vector growing unboundedly. Riak also ships native CRDT data types (counters, sets, maps, registers, flags) for automatic convergence, and it is AP by default.
+ZooKeeper uses **ZooKeeper Atomic Broadcast (ZAB)**. Its writes are linearizable. Its reads obey session ordering, but a follower can return stale data. Apache describes the combined guarantee as ordered sequential consistency. Calling `sync` before a read helps the follower catch up in ordinary conditions. Apache's internals guide explains why `sync` alone cannot strictly guarantee the latest value. A quorum operation, such as a successful write followed by a read in the same session, is the documented way to establish the stronger ordering boundary.
 
-| System | Default posture | Strongest available | Conflict handling | Notable mechanism |
-|---|---|---|---|---|
-| DynamoDB (service) | PA/EL | EC read + ACID txn (in-region) | LWW (global tables) / conditional writes | leader-per-partition, 3-AZ |
-| Cassandra/Scylla | PA/EL | LWT (Paxos, linearizable CAS) | LWW by cell timestamp | tunable CL, `R+W>N` |
-| Spanner | PC/EC | strict serializability | 2PC + Paxos, single-writer | TrueTime + commit-wait |
-| CockroachDB | PC/EC-ish | serializable (SSI) | Raft per range, MVCC | max-clock-offset, read restarts |
-| MongoDB | tunable (PC/EC w/ majority) | linearizable read / ACID txn | single primary | write/read concerns |
-| etcd/ZooKeeper | PC/EC | linearizable | consensus (no conflicts) | Raft / ZAB; ZK stale reads sans `sync` |
-| Riak | PA/EL | causal (CRDTs) | vector clocks / CRDTs | dotted version vectors |
+etcd uses Raft. Its default KV reads are linearizable. A read path can use Raft's **ReadIndex** to obtain a safe committed index and wait until it applies before answering. A client can opt into a `serializable` read, which a member can serve locally and which can lag. Consul also uses Raft and exposes read modes with different freshness guarantees. These systems fit small coordination and control-plane records, where each read mode matters.
 
-With each store's guarantees pinned down, the next section matches data classes to the guarantee each one needs.
+| System or path | Guarantee to check | Mechanism |
+| --- | --- | --- |
+| DynamoDB | Default eventual read, optional strong read, regional transactions, or global MREC/MRSC | Managed replication, condition checks, and mode-specific global replication |
+| Cassandra or ScyllaDB | Per-operation quorum settings or Paxos LWT for a conditional update | Replica acknowledgments and timestamp-based reconciliation |
+| Spanner | Strict serializability for current transactions | Paxos, 2PC where needed, and TrueTime commit-wait |
+| CockroachDB | Serializable isolation by default, with documented clock and read guarantees | Raft per range, MVCC, and clock-based ordering |
+| MongoDB | Guarantee varies by read concern, write concern, transaction, and routing | One primary per replica set and configurable acknowledgments |
+| ZooKeeper, etcd, or Consul | Use the documented write and read modes. Default read behavior differs. | ZAB or Raft |
+| Riak | Tunable replica counts, sibling handling, and CRDT choices | Dotted version vectors and type-specific merges |
 
 ---
 
 ## Choosing consistency: banking, feed, cache, and more
 
-*Used to assign each data class its guarantee and mechanism, which the trade-off guide then summarizes.*
-
-A product needs several consistency levels at once, and each data class gets the cheapest guarantee its failure cost allows. On the 200M-DAU timeline, a like count off by 3 for two seconds harms no one, while a payment debited twice is a refund, a support ticket and possibly a regulator. Decompose the system by data type and justify each choice.
+A timeline can show a like count that is three behind for a few seconds. A payments service that charges a card twice has a different problem. Choose the guarantee for the operation that makes the decision. A fast display can often read an older copy while a payment authorization uses the current state.
 
 ### Money, inventory and coordination: the strong core
 
-A transfer retried after a timeout must not debit the account twice. Banking, payments and ledgers need strong consistency: strict serializability, CP. Double-spending, lost debits and negative balances are unacceptable. Use consensus-backed or synchronously replicated storage, require majority writes, and prefer serializable transactions for transfers. You accept higher latency and writes that fail during partitions, because correctness dominates. A common modern pattern is an **event-sourced ledger**, which stores every change as an append-only, immutable event, plus idempotency keys that make retries safe. The money movement often sits behind a strongly consistent core such as Spanner or CockroachDB, while derived views are eventual. Stripe uses idempotency keys for safe retries.
+Suppose a transfer times out after the ledger commits. The client retries. If the service treats the retry as a new request, the account can be debited twice. Use an **idempotency key** to identify repeated attempts at the same operation. Record that identity and the result durably with the money movement so a crash cannot reopen the gap. Stripe exposes idempotency keys for retryable API requests.
 
-Inventory, seat booking and limited stock need strong-ish consistency, often CP for the decrement, because overselling is a real cost. Use strong consistency, or a consensus or conditional write such as a DynamoDB conditional `UpdateItem`, on the critical decrement, and eventual consistency for the browse and catalog view. Some systems deliberately allow slight oversell and reconcile with AP plus compensation, when the business tolerates it.
+The transfer itself needs to debit and credit atomically and preserve the balance rules under concurrent requests. A serializable transaction can enforce those rules when the transaction checks them. Use strict serializability when other calls must also observe the transaction in real-time order. A fenced, synchronously replicated SQL primary or a database such as Spanner can provide the strongly coordinated core under the appropriate settings. Some teams use an **event-sourced ledger**. It stores immutable, append-only events as the authority and derives balance views from them. The ledger still needs correct transaction, ordering, and retry rules. A report can catch up asynchronously.
 
-Config, service discovery, leader election and locks need linearizability, CP. A stale config or two leaders is catastrophic. Use etcd, ZooKeeper or Consul, which run Raft or Paxos. The data is small, the write rate is low, and correctness outweighs everything else, which is the textbook consensus use case.
+An inventory or seat-booking system can show an approximate quantity in the catalog. The reservation itself needs an authoritative check. With one seat left, an atomic conditional `UpdateItem` in DynamoDB can require that the available count be positive before decrementing it. An application that deliberately permits some overselling can accept local bookings and compensate later. A hard limit requires coordination or allocated stock.
+
+Leader election, locks, and configuration that controls critical work often need linearizable reads or updates. Use the coordination system's stronger API mode, such as an etcd transaction, a ZooKeeper coordination recipe, or a Consul consistent read when the operation needs it. Small state and a low write rate make the coordination cost easier to bear. Leadership changes also need a way to stop a former holder from acting on old authority.
 
 ### Feeds, caches and messages: the tolerant surface
 
-An author's new post on the 200M-DAU timeline can reach followers a few seconds late without harm. Social feeds, timelines, likes and view counts take eventual consistency, AP. Availability and latency dominate at massive scale. Use eventual replication, CRDT counters for likes and views, and read-your-writes for the author, who must see their own post immediately, through a sticky session or "write to your own cache". Fan-out and feed generation run asynchronously. Twitter and Meta timelines are eventual.
+An author should see her own new post. Other users can wait for asynchronous fan-out to populate their timelines. The author can read from a sufficiently current replica or add her successful write to her own feed view until that view catches up. A primary read, a version-bearing session, or a local overlay can preserve read-your-writes. Likes and views may use CRDT counters when their counting rules fit. High-scale feeds such as those at Twitter and Meta have used asynchronous distribution.
 
-A cache is eventual by design, with a freshness policy. Caches are intentionally stale. The design question is the invalidation or expiry strategy, such as TTL, write-through, write-back or cache-aside, and how long an inconsistency window the product tolerates. For read-your-writes, invalidate or update the cache on write. Never treat a cache as a source of truth for data that needs strong consistency.
+A product cache can serve a copy of yesterday's description briefly after the catalog updates. Set an explicit freshness window, and decide how invalidation works. A time to live bounds ordinary reuse under that cache's rules. Cache-aside loads a miss from the source, write-through updates the cache on the write path, and write-back flushes cached writes to the source later. Invalidating or updating on write helps with read-your-writes when the update is visible along the user's next read path. A cache can serve authoritative data only when its own consistency and durability meet the operation's requirements. For a strict balance decision, read the ledger or an explicitly coordinated view.
 
-Messaging and chat need causal consistency plus per-conversation ordering. Messages within a conversation must be causally ordered, and different conversations are independent. Add read-your-writes so the sender sees their own message. Discord and WhatsApp scale this with sharded, ordered logs.
+A chat reply should appear after the message it answers. Track causal dependencies. If the interface needs every client to see the same order within a conversation, use an ordered log for that conversation. Independent conversations can use different shards. A sender can see a confirmed message immediately while other copies catch up. Large messaging services such as Discord and WhatsApp illustrate why message placement and conversation order have to scale separately.
 
 ### Patterns that set a consistency boundary
 
-Five architectural patterns each draw a line between a strong side and an eventual side, and they differ in where the line falls:
+An order database can commit a purchase before search, analytics, and a feed know about it. The architecture needs to decide which parts may lag and how they catch up.
 
-- **CQRS** (Command Query Responsibility Segregation) separates the write model, which can be strongly consistent, from the read models, which are materialized, eventually consistent projections. You accept read-side staleness for read scalability.
-- Event sourcing plus CDC (Change Data Capture) makes the log of events the source of truth, and downstream stores, search indexes and caches become eventually consistent views updated through CDC, for example Debezium and Kafka. It suits audit and rebuild. Every consumer must handle lag and out-of-order, at-least-once delivery, which means idempotency.
-- The outbox pattern avoids an inconsistent dual write to the database and the message bus. The service writes the event to an outbox table in the same transaction as the state change, then a relay publishes it, trading a little latency for consistency between state and events.
-- Cell-based architecture partitions the whole stack into isolated cells to bound blast radius. Consistency stays strong within a cell and eventual across cells, which limits the scope that needs coordination.
-- Edge, CDN and vector-DB (RAG) reads come from globally replicated read caches and embeddings, which are inherently eventual. Freshness, meaning index or embedding lag, is the trade-off you manage for low-latency global reads.
+| Pattern | Where the boundary goes | What to handle |
+| --- | --- | --- |
+| **Command Query Responsibility Segregation (CQRS)** | A write model enforces rules. Separate read models materialize views such as a timeline. | An asynchronous view can lag, and can scale independently. |
+| Event sourcing with **change data capture (CDC)** | The event log is authoritative, so teams can audit changes and rebuild views. CDC or log subscriptions update projections, such as a search index or cache. Tools such as Debezium and Kafka can publish changes. | Consumers need replay and idempotency. Preserve ordering where updates depend on it, since delivery can repeat and records on different streams may arrive out of order. |
+| **Transactional outbox** | The state change and the message record commit in the same database transaction. A relay publishes later. | Relay delay and retries can produce duplicate messages. Consumers must make repeated delivery safe. |
+| Cell-based architecture | Each isolated cell owns a part of the service, which limits the impact of a cell failure. Cross-cell views can update asynchronously. | State which invariants are local. An invariant that spans cells still needs ownership or coordination. |
+| CDN, edge, and search serving | Edge responses, search indexes, or vector embeddings for retrieval-augmented generation can be derived from a changing source. | Measure cache freshness or indexing lag. The freshness depends on when the pipeline updates the derived copy. |
 
-Three properties of a data class decide its guarantee:
+```mermaid
+sequenceDiagram
+    participant S as Order service
+    participant D as Database
+    participant R as Outbox relay
+    participant B as Message bus
+    S->>D: Save order and outbox event in one transaction
+    D-->>S: Both changes commit
+    R->>D: Read unpublished event
+    D-->>R: OrderPlaced, outbox ID 812
+    R->>B: Publish event 812
+    Note over R,B: A crash before the sent marker can cause a repeat
+    R->>D: Mark event as sent
+```
 
-1. The cost of a stale or lost read or write. A high cost points to strong consistency and CP. A low cost points to eventual consistency and AP.
-2. The latency and availability budget. A tight or global budget pushes toward eventual consistency, session guarantees and LOCAL_QUORUM. A loose budget can afford consensus.
-3. Whether conflicts can be auto-merged. Where they can, as for counts and sets, use a CRDT. Where they cannot, as for money, use serializable transactions or a single writer.
+The outbox puts the event and the state in one commit. If the transaction rolls back, neither is visible to the relay. If the relay crashes after publishing and before recording success, it can publish again on restart. Use the event identity to recognize repeated work on the consumer side.
 
-Those per-class answers compress into one decision table, which closes the file.
+One decision checklist works across these examples. First ask what a stale or lost result would cost. Then determine how much latency and partition-time refusal the request can accept. Finally, try to describe the merge rule in business terms. Combining independent likes is straightforward. Two withdrawals can break a shared balance limit even when their records can be merged. That difference explains which path pays for coordination.
 
 ---
 
 ## Trade-offs and when to use what
 
-*Used as the one-page decision guide that the earlier sections justify.*
+A bank transfer, a configuration read, and a like count can all live in the same product. They need different promises. Match the design to what each operation can afford to get wrong.
 
-A consolidated decision guide:
+| Requirement | Start with | Cost or condition |
+| --- | --- | --- |
+| Transfer money and preserve real-time order | Strictly serializable transactions, such as Spanner's external consistency | Commit and retry work. The system may refuse requests to protect the ledger. |
+| Coordinate locks, elections, or critical config | A linearizable operation on a consensus-backed store, such as etcd | A majority must be reachable. On a lease, protect the resource from an old holder. |
+| Accept global writes with low local latency | An eventual path such as Cassandra at suitable levels or DynamoDB MREC | Reads can lag and simultaneous updates need a reconciliation rule. |
+| Pick a different default for different requests | Cassandra consistency levels or DynamoDB read modes | Correctness depends on calls choosing the right settings. |
+| Preserve concurrent cart additions | Keep siblings using version vectors, or use a suitable set CRDT | Siblings need an application merge. A CRDT needs rules for removals. |
+| Combine counters or offline document edits | A counter or sequence CRDT | Track replica or operation metadata and make the data semantics explicit. |
+| Show the author's own change | Read-your-writes, optionally with monotonic reads | Use suitable placement or version tokens, and plan for failed replicas. |
+| Keep a reply after its parent | Causal consistency | Carry dependency metadata. Concurrent messages still have room to appear in different orders. |
+| Scale read-heavy views separately | CQRS with projections updated by CDC or events | Read lag, replay, ordering, and duplicate delivery need handling. |
 
-| Requirement | Pick | Why / cost |
-|---|---|---|
-| Never wrong balance, transfers | Strict serializability (Spanner, CockroachDB, sync SQL) | Correct; pay commit latency + partition-time write failures |
-| Config, locks, leader election | Linearizable via consensus (etcd, ZooKeeper) | Small critical state; majority must be alive |
-| Global low-latency writes, tolerant data | AP eventual (Cassandra, DynamoDB) | Always-on, fast; stale reads + conflict handling |
-| Per-request control | Tunable CL (Cassandra, Dynamo) | Flexible; dev must choose correctly each query |
-| Concurrent adds/removes must not lose | Vector clocks or CRDT | No lost writes; metadata + merge complexity |
-| Counters, collaborative editing, offline | CRDT | Auto-converge; metadata overhead, must fit CRDT model |
-| "See my own edit" on eventual store | Session guarantees (RYW/monotonic) | Cheap UX fix; sticky routing / version tokens |
-| Ordered comments/messages, still available | Causal consistency | Best AP can do; dependency tracking, no total order |
-| Read-heavy scale, tolerate lag | CQRS + eventual read models / CDC | Read scalability; staleness + idempotency work |
+There are two different costs to price. CAP asks whether the request will stop during a partition. PACELC also asks what the request waits for while the system is healthy. Leader and quorum work can limit throughput. Partitioning into consensus groups can distribute it. Local operations can reduce coordination, but the application needs rules for all the different copies or outcomes it can see.
 
-Five trade-off axes run under every row of that table:
-
-- Consistency against latency, PACELC's else-branch: stronger reads and writes cost round trips.
-- Consistency against availability, CAP's partition branch: during a partition you cannot have both.
-- Coordination against throughput and scalability: leaders and quorums become bottlenecks, and leaderless, eventual designs scale more evenly.
-- Simplicity against flexibility: one global consistency level is simple to reason about, and per-request or per-data-class levels are flexible and easy to get wrong.
-- Metadata and complexity against correct merges: LWW is cheap and lossy, and vector clocks and CRDTs are correct and heavier.
-
-The whole system is almost never CP, and almost never AP. Decompose by data class. Keep the small critical core strongly consistent with consensus. Make the large tolerant surface eventually consistent, with session guarantees for the user experience. Resolve conflicts with CRDTs where they auto-merge and with transactions where they cannot, and name the latency and availability price of each.
+A single guarantee can be easier to reason about. Per-request guarantees buy flexibility and add failure cases to test. Timestamp-based reconciliation uses little metadata and keeps one result. Version vectors pay for conflict detection, and CRDTs pay for safe automatic merging within the semantics of the data type. Keep the authoritative operation strong where a shared invariant demands it. Let derived reads use the weakest guarantee that still meets their freshness and ordering needs.
 
 ---
 
 ## Common interview follow-up questions
 
-1. "You said this store is CP. What exactly happens to a client on the
-   minority side of a partition?" (It gets errors/timeouts; writes are
-   rejected to avoid split-brain.)
-2. "Is `R + W > N` the same as linearizability? Why not?" (No. Sloppy
-   quorums, concurrent writes, and read-repair races still allow anomalies.)
-3. "Why is CA not a real option?" (Partitions are unavoidable; CA only holds
-   for single-node or no-partition assumptions.)
-4. "Difference between linearizability and serializability? Which does a bank
-   transfer need?" (Single-object recency vs multi-object isolation; a
-   transfer needs strict serializability.)
-5. "Cassandra QUORUM read after QUORUM write: is that strong consistency?"
-   (Strong-ish/quorum consistency, not full linearizability; LWT/Paxos needed
-   for true CAS.)
-6. "Your users report seeing their profile edit disappear on refresh. Fix?"
-   (Read-your-writes: route to primary or use version tokens / sticky replica.)
-7. "How do you resolve two concurrent writes to a shopping cart without losing
-   items?" (Not LWW. Use a merge/CRDT set or vector-clock siblings.)
-8. "How many node failures does a 5-node Raft cluster tolerate, and why odd?"
-   (2 failures; even sizes don't improve fault tolerance but cost latency.)
-9. "Design a globally-available like button that never loses a like." (CRDT
-   PN-counter, eventual, per-region aggregation.)
-10. "When would you deliberately choose eventual consistency for money-adjacent
-    data?" (Derived views/reporting; keep the ledger strong, projections
-    eventual with reconciliation.)
-11. "What does Spanner buy with TrueTime and what does it cost?" (External /
-    strict-serializable consistency globally; costs commit-wait latency.)
-12. "How does the outbox pattern prevent dual-write inconsistency?" (Event and
-    state written in one transaction; relay publishes asynchronously.)
+1. What happens to a client on the minority side of a CP partition?
+
+   A request that cannot safely complete can wait, time out, or return an error. The majority can continue once it can elect or confirm a leader.
+
+2. Does `R + W > N` give linearizability?
+
+   It gives intersection over a fixed home set for completed writes. In-flight writes can still produce a new-old inversion, and sloppy quorums can lose intersection. Use a protocol that handles both the ordering and response path.
+
+3. When does CA describe a design?
+
+   It can describe one node or an execution with working communication. A replicated service still needs a partition policy.
+
+4. How do linearizability and serializability differ for a bank transfer?
+
+   Linearizability is an object-level, real-time ordering guarantee. Serializability constrains whole transactions. A transfer that also needs real-time order uses strict serializability.
+
+5. Can Cassandra's `QUORUM` read and write replace LWT?
+
+   The quorum counts can overlap for an acknowledged write. A conditional change needs a protocol that makes the check and the update atomic, such as LWT.
+
+6. Why does a profile edit disappear on refresh?
+
+   The read reached a replica without the write. Use read-your-writes routing or a version token. When the pinned replica dies, check freshness before serving from its replacement.
+
+7. How can a cart keep both concurrent additions?
+
+   Keep the versions as siblings and merge them, or use a set CRDT with an explicit removal policy.
+
+8. How many failures can five Raft voters tolerate?
+
+   Two, because three form a majority. Six voters require four, so adding the sixth gives the same failure tolerance.
+
+9. How can a global likes counter merge correctly?
+
+   Keep a per-replica G-Counter for adds, or a PN-Counter when it also needs unlikes. The application still decides what counts as one like.
+
+10. Which financial data can be eventual?
+
+    A ledger and an authorization path need their own transaction guarantee. A derived report or recent-transactions feed can catch up later and reconcile with the ledger.
+
+11. What does Spanner pay for external consistency?
+
+    It replicates writes and waits for TrueTime to establish that the commit timestamp has passed. The extra wait depends on clock uncertainty and overlap with other commit work.
+
+12. How does an outbox address a dual write?
+
+    The state change and outbox record commit atomically. The relay can publish later and can retry, so the consumer needs idempotency.
 
 ## References
 
@@ -692,7 +782,7 @@ The whole system is almost never CP, and almost never AP. Decompose by data clas
 - Martin Kleppmann, *Designing Data-Intensive Applications* (DDIA), O'Reilly:
   Ch. 5 (Replication), 7 (Transactions/Isolation), 9 (Consistency &
   Consensus). Also his "Please stop calling databases CP or AP" post.
-- Werner Vogels et al., "Dynamo: Amazon's Highly Available Key-value Store,"
+- Giuseppe DeCandia et al., "Dynamo: Amazon's Highly Available Key-value Store,"
   SOSP 2007.
 - Diego Ongaro & John Ousterhout, "In Search of an Understandable Consensus
   Algorithm (Raft)," USENIX ATC 2014; raft.github.io visualization.
@@ -733,3 +823,12 @@ The whole system is almost never CP, and almost never AP. Decompose by data clas
   Sen "CAP Theorem"; Hussein Nasser database/consistency videos; Martin
   Kleppmann's distributed systems lecture series; "Jordan has no life" DDIA
   walkthroughs.
+- Yahoo PNUTS paper on per-record timeline consistency and read modes. [PNUTS: Yahoo!'s Hosted Data Serving Platform](https://www.vldb.org/pvldb/vol1/1454167.pdf).
+- The DynamoDB architecture paper and the service's public read guarantees. [Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service](https://www.usenix.org/system/files/atc22-elhemali.pdf), [read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html), [global table consistency modes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html), and [MRSC read and transaction support](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrsc.html).
+- Apache Cassandra documentation for replica counts, repair, and Paxos improvements. [Dynamo architecture](https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html), [hinted handoff](https://cassandra.apache.org/doc/latest/cassandra/managing/operating/hints.html), [read repair](https://cassandra.apache.org/doc/latest/cassandra/managing/operating/read_repair.html), and [CEP-14](https://cwiki.apache.org/confluence/display/CASSANDRA/CEP-14%3A+Paxos+Improvements).
+- Apache ZooKeeper's explanation of quorum operations, follower reads, and the scope of `sync`. [ZooKeeper Internals](https://zookeeper.apache.org/doc/r3.9.4/zookeeperInternals.html#sc_consistency).
+- CockroachDB documentation for isolation and clock safeguards. [Transaction layer](https://www.cockroachlabs.com/docs/stable/architecture/transaction-layer) and [operational FAQs](https://www.cockroachlabs.com/docs/stable/operational-faqs).
+- MongoDB documentation for implicit defaults and supported session guarantees. [Write concern](https://www.mongodb.com/docs/manual/reference/write-concern/) and [causal consistency and read and write concerns](https://www.mongodb.com/docs/manual/core/causal-consistency-read-write-concerns/).
+- Jepsen's MySQL 8.0.34 test results and the observed `REPEATABLE READ` anomalies. [MySQL 8.0.34](https://jepsen.io/analyses/mysql-8.0.34).
+- Earlier study material on CAP, read replicas, quorum overlap, and transaction isolation. [Fundamentals and framework](/study/system-design/fundamentals-and-framework#cap-pacelc-and-consistency-trade-offs) and [Databases, SQL and NoSQL, sharding and replication](/study/system-design/databases-sql-nosql-sharding-replication).
+- Attiya, Bar-Noy, and Dolev's quorum protocol for emulating shared registers. [Sharing Memory Robustly in Message-Passing Systems](https://groups.csail.mit.edu/tds/papers/Attiya/PODC90.pdf).
