@@ -29,7 +29,7 @@ questions:
     in-memory cache defeats disk/compute cost but still sits in one region.
     RAM speed (B) is not the differentiator; both use fast memory. CDNs do
     expire content (C). Compression (D) is incidental, not the primary reason.
-  ref: concepts.md#latency-numbers-and-why-we-cache
+  ref: concepts.md#cdn-save-geographic-distance
 - id: caching-and-cdn-002
   difficulty: beginner
   tags:
@@ -51,7 +51,7 @@ questions:
     10.9 ms. This illustrates that misses dominate effective latency: even at
     90% hits, the 10% misses contribute 10 ms of the 10.9 ms total. Chasing a
     higher hit ratio has outsized payoff.
-  ref: concepts.md#latency-numbers-and-why-we-cache
+  ref: concepts.md#calculate-what-the-hit-ratio-buys
 - id: caching-and-cdn-003
   difficulty: intermediate
   tags:
@@ -78,7 +78,7 @@ questions:
     halves effective latency. The improvement is real and often worth memory
     spend for latency-sensitive paths (A wrong). The average is not equal to
     the miss latency (B) since most requests hit, and hit ratio clearly affects it (C).
-  ref: concepts.md#latency-numbers-and-why-we-cache
+  ref: concepts.md#calculate-what-the-hit-ratio-buys
 - id: caching-and-cdn-004
   difficulty: beginner
   tags:
@@ -124,7 +124,7 @@ questions:
     short TTLs. Server-side layers you own and can purge directly. Storage speed
     (A) is irrelevant to invalidation control. Buffer pools do get invalidated
     (B). Browsers honor Cache-Control (D).
-  ref: concepts.md#cache-layers-from-client-to-database
+  ref: concepts.md#client-cache-save-the-entire-network-trip
 - id: caching-and-cdn-006
   difficulty: advanced
   tags:
@@ -153,7 +153,7 @@ questions:
     staleness. L1 is faster, not slower (B). In-process caches are volatile by
     design, not required to persist (C). L1 typically raises hit performance for
     hot keys, not lowers it (D).
-  ref: concepts.md#cache-layers-from-client-to-database
+  ref: concepts.md#application-cache-choose-local-speed-or-fleet-sharing
 - id: caching-and-cdn-007
   difficulty: beginner
   tags:
@@ -176,7 +176,7 @@ questions:
     writes the value into the cache, and returns it. A cache that loads from the
     DB itself via a loader is read-through (A), a different pattern. Misses don't
     fail (B), and the DB is passive here (C).
-  ref: concepts.md#cache-aside-lazy-loading
+  ref: concepts.md#follow-one-read-and-one-write
 - id: caching-and-cdn-008
   difficulty: intermediate
   tags:
@@ -198,12 +198,12 @@ questions:
   answer: 1
   explanation: |
     If two writers set the cache after their DB writes, the operations can
-    interleave so the cache ends up holding the older value permanently. A delete
+    interleave so the cache ends up holding the older value until the TTL expires or a later invalidation. A delete
     is idempotent and lets the next read repopulate from the source of truth,
-    avoiding that stuck-stale race (this is exactly why Facebook's memcache uses
+    avoiding that stuck-stale race (Facebook's memcache also invalidates by
     delete). Speed (A) and memory (C) are not the reason, and Redis supports
     updates (D).
-  ref: concepts.md#cache-aside-lazy-loading
+  ref: concepts.md#why-delete-after-a-write-instead-of-setting-the-new-value
 - id: caching-and-cdn-009
   difficulty: intermediate
   tags:
@@ -211,10 +211,11 @@ questions:
   - resilience
   - trade-offs
   question: |
-    A key advantage of cache-aside over write-through is resilience: if the
-    cache tier goes down, what is the expected behavior?
+    Cache-aside keeps the cache optional. If the cache tier goes down, what is
+    the expected behavior, and what does its safety depend on?
   options:
-  - The system degrades gracefully to slower reads served directly from the DB, rather than erroring
+  - Reads fall back to the database, which is safe only if the database can absorb the extra load or the
+    application limits it
   - Both reads and writes immediately begin failing and stay unavailable until the cache tier is fully
     restored and re-warmed
   - The database automatically flips into a read-only protective mode until the cache tier reconnects and
@@ -223,12 +224,13 @@ questions:
     to record them meanwhile
   answer: 0
   explanation: |
-    Because the cache is a look-aside buffer the DB doesn't depend on, a cache
-    outage degrades to slower (uncached) reads from the DB, not failure — as long
-    as the DB can absorb the extra load (add stampede protection). Write-through
-    couples writes to the cache, so a cache outage impacts writes more. The other
-    options describe failure modes cache-aside specifically avoids.
-  ref: concepts.md#cache-aside-lazy-loading
+    Because the database does not depend on a look-aside cache, a cache outage
+    turns into slower reads from the database rather than errors. That fallback is
+    safe only if the database can take the load: a cache that normally absorbs 95%
+    of reads can expose the database to 20 times its usual read load when it
+    disappears, so limit fallback concurrency. The other options describe failure
+    modes that cache-aside does not have.
+  ref: concepts.md#when-to-use-it
 - id: caching-and-cdn-010
   difficulty: advanced
   tags:
@@ -246,18 +248,19 @@ questions:
     so no mitigation is needed
   - The DB itself is corrupted back to V1 by R's late write, so you must wrap the read-and-populate in a
     serializable transaction to prevent it
-  - Cache holds stale V1 until TTL expiry or next write; mitigate with a short TTL backstop, CAS, or Facebook-style
-    leases
+  - Cache holds stale V1 until TTL expiry or a later invalidation; a TTL only limits how long it stays, while
+    a lease whose refill token the write revokes prevents the stale fill
   - The writer W's update to V2 is silently lost and the DB reverts, so you must switch to write-through
     so writes never bypass the cache
   answer: 2
   explanation: |
-    This is the classic cache-aside repopulation race: R's late write pins the
-    stale V1 in cache even though the DB is V2. The DB is fine (B wrong; it holds
-    V2), and W is not lost (D). Mitigations bound or prevent it: a short TTL
-    ensures self-correction, CAS/gets fails R's write if the value changed, and
-    leases let only the miss-filler set the value while invalidating on write.
-  ref: concepts.md#cache-aside-lazy-loading
+    This is the stale-refill race: R's late SET puts V1 into the empty key with a
+    fresh TTL even though the DB holds V2. The DB is fine (B wrong; it holds V2),
+    and W is not lost (D). A short TTL helps the cache recover later but does not
+    prevent the insertion. CAS does not help here either: R's lookup missed, so it
+    holds no CAS token to compare. A lease does: the miss issues a refill token,
+    W's invalidation revokes it, and the cache rejects R's fill with the old token.
+  ref: concepts.md#cas-protects-an-existing-version-a-lease-protects-the-right-to-fill
 - id: caching-and-cdn-011
   difficulty: beginner
   tags:
@@ -281,7 +284,7 @@ questions:
     it, and return it. That is the opposite of D (app manages fallback — that's
     cache-aside). Reads don't write to the DB (B), and it does cache the loaded
     value (C).
-  ref: concepts.md#read-through-and-write-through
+  ref: concepts.md#read-through-put-loading-in-one-place
 - id: caching-and-cdn-012
   difficulty: intermediate
   tags:
@@ -301,12 +304,13 @@ questions:
     is a guaranteed miss
   answer: 2
   explanation: |
-    Write-through updates cache and DB synchronously, so reads are fresh (A is
-    wrong — that's its benefit), but each write pays combined latency and you may
+    Write-through maintains the cache at write time, so A describes the opposite
+    of what it does. Its cost is that each write pays for the database path plus
+    cache maintenance and you may
     cache write-only data that is never read (write amplification). Losing acked
     writes on crash (B) describes write-back. Bypassing the cache (D) describes
     write-around.
-  ref: concepts.md#read-through-and-write-through
+  ref: concepts.md#decide-whether-the-extra-work-is-useful
 - id: caching-and-cdn-013
   difficulty: advanced
   tags:
@@ -314,8 +318,9 @@ questions:
   - ttl
   - judgment
   question: |
-    A team uses write-through so reads are always consistent with the DB. Why
-    is it still wise to also set a TTL on write-through entries?
+    A team uses write-through so freshly written items are available to
+    subsequent reads. Why is it still wise to also set a TTL on write-through
+    entries?
   options:
   - TTL directly increases the cache hit ratio for write-through entries by keeping the hottest keys resident
     and shielding them from eviction under memory pressure
@@ -331,7 +336,7 @@ questions:
     Direct DB writes, migrations, or bugs can desync the cache; a TTL bounds how
     long such staleness can persist. TTL does not raise hit ratio (A, it lowers
     it slightly), is not mandatory (B), and doesn't affect write latency (C).
-  ref: concepts.md#read-through-and-write-through
+  ref: concepts.md#decide-whether-the-extra-work-is-useful
 - id: caching-and-cdn-014
   difficulty: intermediate
   tags:
@@ -354,11 +359,11 @@ questions:
   answer: 1
   explanation: |
     Write-back's async flush means a crash before flush loses acked writes and
-    leaves the DB stale — the durability trade-off. Its latency is the LOWEST,
-    not highest (A). It EXCELS at coalescing repeated writes (C is backwards),
+    leaves the DB stale — the durability trade-off. Its latency is low for a
+    cache-only path, not high (A). It EXCELS at coalescing repeated writes (C is backwards),
     and reads hit the fresh cached value (D wrong). Mitigate durability with a
     durable log or replication.
-  ref: concepts.md#write-back-write-behind
+  ref: concepts.md#follow-the-failure-window
 - id: caching-and-cdn-015
   difficulty: advanced
   tags:
@@ -387,7 +392,7 @@ questions:
     and write-around (D) would hammer the DB with 10k writes/sec. Delete-on-write
     cache-aside (B) makes no sense for a monotonic counter and also hits the DB
     per increment.
-  ref: concepts.md#write-back-write-behind
+  ref: concepts.md#why-batching-helps
 - id: caching-and-cdn-016
   difficulty: intermediate
   tags:
@@ -398,8 +403,8 @@ questions:
     When is write-around (write directly to the DB, bypassing the cache) the
     right choice, and what is its downside?
   options:
-  - For write-once/read-rarely or bulk-import data; downside is that a read right after a write is a guaranteed
-    cache miss
+  - For write-once/read-rarely or bulk-import data; downside is that the first read of a new or invalidated
+    item misses and pays the database cost
   - For read-your-writes workloads where the writer immediately re-reads; downside is the high write latency
     of updating both the cache and the database on every write
   - For high-frequency hot counters that must absorb bursts; downside is losing the most recent unflushed
@@ -410,8 +415,9 @@ questions:
   explanation: |
     Write-around avoids polluting the cache with data that is written far more
     than read (bulk imports, logs), preventing cold write-data from evicting hot
-    items. Its cost: a read immediately after a write misses (the value was never
-    cached). It's not for read-your-writes (that's write-through, B) or hot
+    items. Its cost: the first later read of a new or invalidated item misses.
+    An update to an item that is already cached must still invalidate or refresh
+    that copy, or write-around leaves a stale hit. It's not for read-your-writes (that's write-through, B) or hot
     counters (write-back, C).
   ref: concepts.md#write-around
 - id: caching-and-cdn-017
@@ -443,7 +449,7 @@ questions:
     Write-back everywhere (A) risks losing catalog data and adds no read benefit;
     write-through everywhere (B) caches lots of never-reread import data;
     no-TTL/no-invalidation (C) serves stale forever.
-  ref: concepts.md#trade-offs-and-when-to-use-what
+  ref: concepts.md#pattern-comparison
 - id: caching-and-cdn-018
   difficulty: beginner
   tags:
@@ -462,7 +468,7 @@ questions:
     LRU evicts the least-recently-accessed item, betting on temporal locality
     (recently used implies likely reused). Fewest-accesses is LFU (A),
     oldest-inserted is FIFO (C), and random is random/allkeys-random (D).
-  ref: concepts.md#eviction-policies-lru-lfu-fifo-ttl-and-variants
+  ref: concepts.md#start-with-recency-frequency-and-insertion-order
 - id: caching-and-cdn-019
   difficulty: intermediate
   tags:
@@ -487,7 +493,7 @@ questions:
     single-touch scan can't displace items with high frequency counts — that is
     scan resistance. FIFO (B) and random (D) don't specifically resist scans;
     longer TTL (C) doesn't change what gets evicted under memory pressure.
-  ref: concepts.md#eviction-policies-lru-lfu-fifo-ttl-and-variants
+  ref: concepts.md#start-with-recency-frequency-and-insertion-order
 - id: caching-and-cdn-020
   difficulty: advanced
   tags:
@@ -508,10 +514,10 @@ questions:
   explanation: |
     Naive LFU never forgets: a formerly-hot item retains a high count and
     resists eviction long after it goes cold. Real LFU applies aging/decay (Redis
-    uses a probabilistic logarithmic counter with a decay time) so stale
+    uses a probabilistic per-key counter with time-based decay) so stale
     popularity fades. It's not primarily a memory problem (A), it does track
     frequency (B), and it doesn't over-evict hot items (D).
-  ref: concepts.md#eviction-policies-lru-lfu-fifo-ttl-and-variants
+  ref: concepts.md#start-with-recency-frequency-and-insertion-order
 - id: caching-and-cdn-021
   difficulty: intermediate
   tags:
@@ -523,19 +529,20 @@ questions:
     TTL is best described as which kind of mechanism, and what is the core
     trade-off in choosing its value?
   options:
-  - An age bound for staleness; short TTL means fresher data but lower hit ratio and more origin load,
-    long TTL means higher hit ratio but staler data
+  - An expiry limit on how long a copy stays usable; short TTL means fresher copies but more misses, long
+    TTL means more reuse but older copies
   - A memory-pressure eviction policy triggered only when the cache is full; long TTL wastes CPU on scanning
   - A cross-node replication strategy for high availability; short TTL improves durability of replicated copies
   - A key-distribution sharding policy across the cluster; long TTL improves how evenly keys spread over nodes
   answer: 0
   explanation: |
-    TTL is an age/staleness bound (often combined with LRU/LFU), not a
-    pressure-based policy per se. The trade-off is freshness vs hit ratio/load:
-    short TTL refreshes often (fresher, more misses/origin traffic), long TTL
-    keeps entries longer (higher hit ratio, staler). It is unrelated to
+    TTL is expiry: it decides whether a copy may still be used, even when memory
+    is plentiful. Eviction (B) is the separate decision of what leaves under memory
+    pressure. The trade-off: a short TTL tends to improve freshness and increase
+    misses; a long TTL tends to improve reuse and allow older copies. It is also
+    the backstop that lets a missed invalidation recover. It is unrelated to
     replication (C) or sharding (D).
-  ref: concepts.md#eviction-policies-lru-lfu-fifo-ttl-and-variants
+  ref: concepts.md#ttl-is-still-needed
 - id: caching-and-cdn-022
   difficulty: expert
   tags:
@@ -550,16 +557,16 @@ questions:
   - Exact LRU is mathematically impossible to implement in any key-value system regardless of resources spent
   - Approximate LRU always yields strictly better hit ratios than exact LRU because sampling avoids stale ordering
   - Exact tracking would require per-key metadata and list maintenance that costs significant memory and
-    CPU; sampling a few keys yields near-optimal eviction far more cheaply
+    CPU; sampling a few keys gives a good approximation far more cheaply
   - Redis has no way to store per-key timestamps or counters, so approximate sampling is the only option available
   answer: 2
   explanation: |
     Exact LRU/LFU needs a maintained ordering structure and per-key bookkeeping;
     at millions of keys that is expensive in RAM and CPU. Redis samples a small
-    number of candidate keys (default 5) and evicts the best among them, which
-    approaches optimal at a fraction of the cost. Exact LRU is implementable (A),
+    number of candidate keys (default 5) and evicts the best among them; raising
+    the sample count improves the approximation at additional CPU cost. Exact LRU is implementable (A),
     approximation isn't strictly better (B), and Redis can store metadata (D).
-  ref: concepts.md#eviction-policies-lru-lfu-fifo-ttl-and-variants
+  ref: concepts.md#read-redis-policy-names-correctly
 - id: caching-and-cdn-023
   difficulty: expert
   tags:
@@ -568,8 +575,8 @@ questions:
   - w-tinylfu
   - s3-fifo
   question: |
-    Modern cache research (Caffeine's W-TinyLFU, and S3-FIFO from SOSP 2023)
-    challenges plain LRU. What is a key insight these designs exploit?
+    Modern cache policies (Caffeine's W-TinyLFU, and S3-FIFO, introduced in
+    2023) challenge plain LRU. What is a key insight these designs exploit?
   options:
   - That eviction policy no longer matters on modern hardware because RAM is now cheap enough to never evict
   - That caches should never evict under memory pressure and should only ever remove entries via TTL expiry
@@ -578,13 +585,14 @@ questions:
     per-hit list surgery and resisting scans
   answer: 3
   explanation: |
-    W-TinyLFU combines a Count-Min frequency sketch with a small LRU admission
-    window for near-optimal, scan-resistant hit ratios; S3-FIFO shows FIFO-based
-    queues can beat LRU on skewed workloads while avoiding the per-access
-    linked-list updates LRU needs (better concurrency/scalability). Policy still
+    W-TinyLFU combines a compact frequency sketch with a small LRU admission
+    window for high, scan-resistant hit ratios at low overhead. S3-FIFO uses three
+    FIFO queues (small, main, and a ghost queue of evicted ids) and avoids the
+    per-hit list movement LRU needs; FIFO-based designs can outperform plain LRU
+    on many measured workloads, though not on every workload. Policy still
     matters (A), TTL-only is not the claim (B), and random isn't universally
     optimal (C).
-  ref: concepts.md#eviction-policies-lru-lfu-fifo-ttl-and-variants
+  ref: concepts.md#why-more-advanced-policies-exist
 - id: caching-and-cdn-024
   difficulty: beginner
   tags:
@@ -600,10 +608,10 @@ questions:
   answer: 1
   explanation: |
     TTL/passive expiry requires no coordination and no write-path knowledge — you
-    just accept staleness up to the TTL. CDC (A), leases (C), and pub/sub fan-out
+    accept old data until the copy expires and the next read reloads it. CDC (A), leases (C), and pub/sub fan-out
     (D) are more powerful but more complex, requiring extra infrastructure and
     coordination.
-  ref: concepts.md#invalidation-strategies
+  ref: concepts.md#ttl-let-the-copy-expire
 - id: caching-and-cdn-025
   difficulty: intermediate
   tags:
@@ -626,7 +634,7 @@ questions:
     caches with fan-out. Any key you forget silently serves stale data forever
     (hence pairing with a TTL backstop). It doesn't inherently cause stampedes
     (A), make the DB read-only (B), or double storage (D).
-  ref: concepts.md#invalidation-strategies
+  ref: concepts.md#write-time-invalidation-have-the-writer-delete-affected-keys
 - id: caching-and-cdn-026
   difficulty: advanced
   tags:
@@ -652,7 +660,7 @@ questions:
     makes staleness worse, not better; write-through (C) doesn't help writes that
     bypass the cache; disabling the cache (D) throws away the benefit. CDC adds
     infra and has replication lag, but robustly solves the decoupling.
-  ref: concepts.md#invalidation-strategies
+  ref: concepts.md#cdc-let-the-committed-database-log-drive-changes
 - id: caching-and-cdn-027
   difficulty: advanced
   tags:
@@ -676,7 +684,7 @@ questions:
     needed (ideal for CDNs). The cost is propagating the current version to
     readers and the memory of orphaned entries until eviction. It doesn't lock
     (A), flush everything (B), or replicate per node (C).
-  ref: concepts.md#invalidation-strategies
+  ref: concepts.md#versioned-keys-stop-asking-for-the-old-name
 - id: caching-and-cdn-028
   difficulty: intermediate
   tags:
@@ -699,7 +707,7 @@ questions:
     guaranteed (a dropped message leaves a node stale — hence still keep a short
     TTL backstop, so C and D are wrong). It's about coherence, not DB bandwidth
     (A).
-  ref: concepts.md#invalidation-strategies
+  ref: concepts.md#pubsub-notify-every-local-cache
 - id: caching-and-cdn-029
   difficulty: beginner
   tags:
@@ -738,10 +746,11 @@ questions:
   answer: 2
   explanation: |
     Single-flight ensures only one recompute happens per missing key; concurrent
-    callers block and receive the shared result, bounding backend load to ~1
-    recompute per key. It's not precomputation (A) or sharding (B), and it
+    callers wait and receive the shared result, so one process performs one load
+    per key. Local single-flight is per process: 63 processes can still run about
+    63 loads, so fleet-wide coordination needs a shared mechanism. It's not precomputation (A) or sharding (B), and it
     returns the value (not an error) to waiters (D).
-  ref: concepts.md#cache-stampede-thundering-herd-and-mitigations
+  ref: concepts.md#single-flight-share-one-rebuild-result
 - id: caching-and-cdn-031
   difficulty: intermediate
   tags:
@@ -761,7 +770,7 @@ questions:
   rationales:
   - Correct. Jitter breaks the synchrony itself, so 100,000 expiries smear across minutes instead of one instant. One line of code.
   - Infinite TTL trades a stampede for permanent staleness, and the keys still all miss together the first time they are evicted.
-  - The engine is irrelevant. Memcached expires a key at exactly the TTL you set, same as Redis.
+  - The engine is irrelevant. The keys expire together because you gave them identical TTLs, not because of which engine stores them.
   - A bigger pool absorbs the symptom at the cost of a bigger DB bill. The synchronized expiry still fires every hour.
   explanation: |
     Identical TTLs cause synchronized mass expiry — every key expires at once,
@@ -769,7 +778,7 @@ questions:
     origin load. It's essentially free. Infinite TTL (B) creates staleness; the
     cache engine (C) is irrelevant; a bigger pool (D) treats the symptom, not the
     synchronized-expiry root cause.
-  ref: concepts.md#cache-stampede-thundering-herd-and-mitigations
+  ref: concepts.md#ttl-jitter-avoid-making-many-keys-expire-together
 - id: caching-and-cdn-032
   difficulty: advanced
   tags:
@@ -777,23 +786,24 @@ questions:
   - early-recompute
   - xfetch
   question: |
-    Probabilistic early recomputation (XFetch) prevents stampedes elegantly. How
-    does it avoid both the miss latency AND the lock overhead?
+    Probabilistic early recomputation (XFetch) reduces the chance of a
+    stampede. How does it avoid both the miss latency AND the lock overhead?
   options:
   - It recomputes every key on every single read so the cached value is always maximally fresh for the next caller
   - It disables TTL entirely and relies only on LRU eviction to decide when a stale value should be refreshed
-  - It refreshes a key BEFORE it expires, with probability rising as expiry nears, so one request refreshes
-    early while others keep serving the still-valid cached value — no synchronized cliff and no lock
+  - It refreshes a key BEFORE it expires, with probability rising as expiry nears, so some request usually
+    refreshes early while others keep serving the still-valid cached value — no synchronized cliff and no lock
   - It queues all concurrent reads behind a single designated writer that recomputes and serves them in order
   answer: 2
   explanation: |
     XFetch uses a probability that increases as expiry approaches (based on the
-    recompute cost and a random factor) so, statistically, one early request
-    refreshes the value while the entry is still valid and everyone else keeps
-    hitting the cache — avoiding both the miss cliff and lock contention. It does
+    recompute cost and a random factor) so an early request usually refreshes the
+    value while the entry is still valid and everyone else keeps hitting the cache
+    — avoiding both the miss cliff and lock contention. It does not prove exactly
+    one reader refreshes, so pair it with coalescing if duplicate work is costly. It does
     not recompute on every read (A), doesn't rely on LRU (B), and doesn't queue
     reads behind a writer (D, that's locking).
-  ref: concepts.md#cache-stampede-thundering-herd-and-mitigations
+  ref: concepts.md#early-recomputation-refresh-before-the-miss
 - id: caching-and-cdn-033
   difficulty: advanced
   tags:
@@ -801,8 +811,8 @@ questions:
   - stale-while-revalidate
   - latency
   question: |
-    Stale-while-revalidate (SWR) offers the best miss latency of the stampede
-    mitigations. What is the trade-off it accepts to achieve this?
+    Stale-while-revalidate (SWR) lets users get a fast answer instead of waiting
+    for a reload. What is the trade-off it accepts to achieve this?
   options:
   - It requires strong consistency across the tier and therefore measurably slows down every write on the path
   - It blocks all readers behind the refresh until the new value is fully recomputed and written back to cache
@@ -812,11 +822,12 @@ questions:
   answer: 3
   explanation: |
     SWR returns the expired-but-recent value instantly and refreshes
-    asynchronously, so no request waits on the miss — at the cost of serving
-    bounded-stale data during refresh (usually acceptable). It does not slow
+    asynchronously, so users do not wait on the load — at the cost of serving
+    stale data during a defined grace period. Use it only where the product allows
+    that extra stale interval; it cannot help when there is no old copy. It does not slow
     writes (A), does not block readers (B, the opposite of its benefit), and
     still uses TTL/staleness windows (C).
-  ref: concepts.md#cache-stampede-thundering-herd-and-mitigations
+  ref: concepts.md#stale-while-revalidate-return-the-old-value-while-refreshing
 - id: caching-and-cdn-034
   difficulty: advanced
   tags:
@@ -841,7 +852,7 @@ questions:
     cheaply rejects definitely-absent keys before a DB lookup. More memory/TTL (A)
     doesn't help nonexistent keys; write-through (C) is about writes; sharding
     (D) just spreads the same wasted lookups.
-  ref: concepts.md#cache-stampede-thundering-herd-and-mitigations
+  ref: concepts.md#negative-caching-and-bloom-filters
 - id: caching-and-cdn-035
   difficulty: expert
   tags:
@@ -865,7 +876,7 @@ questions:
     (herd) AND blocks a slow reader from repopulating a stale value after a write
     (the stale-set/repopulation race). Leases don't address bandwidth (A),
     fragmentation (B), or DNS (D).
-  ref: concepts.md#cache-stampede-thundering-herd-and-mitigations
+  ref: concepts.md#leases-control-who-may-refill-a-missing-entry
 - id: caching-and-cdn-036
   difficulty: intermediate
   tags:
@@ -888,7 +899,7 @@ questions:
     shard. Adding nodes redistributes OTHER keys but not that one key, so the hot
     node stays the bottleneck. Latency (B), replication (C), and value size (D)
     are not the mechanism.
-  ref: concepts.md#hot-keys-and-sharding
+  ref: concepts.md#why-sharding-does-not-split-one-key
 - id: caching-and-cdn-037
   difficulty: advanced
   tags:
@@ -911,7 +922,7 @@ questions:
     window where copies disagree — acceptable when writes are rare. Reads pick one
     copy, not all (A). It's engine-agnostic (B), and it reduces (not increases) DB
     load by absorbing reads in the cache (C).
-  ref: concepts.md#hot-keys-and-sharding
+  ref: concepts.md#key-splitting-create-several-read-copies
 - id: caching-and-cdn-038
   difficulty: advanced
   tags:
@@ -936,7 +947,7 @@ questions:
     read offload, and a short TTL keeps staleness within the 1-minute tolerance.
     Consistent hashing (A) helps rebalancing but a single key still maps to one
     node. maxmemory (C) and switching engines (D) don't split a single key's load.
-  ref: concepts.md#hot-keys-and-sharding
+  ref: concepts.md#l1-caching-absorb-reads-inside-each-application
 - id: caching-and-cdn-039
   difficulty: intermediate
   tags:
@@ -959,7 +970,7 @@ questions:
     the fraction of keys near the changed node (~K/N), minimizing disruption.
     Modulo distributes evenly for fixed N (B). Consistent hashing does NOT fix hot
     keys (C, a single key is still one node). Neither needs a coordinator (D).
-  ref: concepts.md#hot-keys-and-sharding
+  ref: concepts.md#where-the-ring-stops-helping-one-key-one-owner
 - id: caching-and-cdn-040
   difficulty: advanced
   tags:
@@ -983,7 +994,7 @@ questions:
     But a single hot KEY still maps to one slot/node, so virtual nodes don't solve
     hot keys (that needs L1/splitting). Modulo (A) doesn't fix hot keys and causes
     remap storms; TTL (B) and replicas (D) are unrelated to arc distribution.
-  ref: concepts.md#hot-keys-and-sharding
+  ref: concepts.md#where-the-ring-stops-helping-one-key-one-owner
 - id: caching-and-cdn-041
   difficulty: expert
   tags:
@@ -991,22 +1002,23 @@ questions:
   - hash-slots
   - internals
   question: |
-    Redis Cluster partitions the keyspace into a fixed number of hash slots
-    distributed across nodes. How many slots, and what is the practical
-    implication for multi-key operations?
+    Redis Cluster partitions the keyspace into a fixed number of hash slots.
+    How many slots does it use, and what does a hash tag do to related keys?
   options:
-  - 16384 slots (CRC16(key) mod 16384); multi-key operations require all involved keys to reside in the
-    same slot, achievable with hash tags {...}
-  - 1024 slots (CRC32(key) mod 1024); multi-key operations always work across any keys on any nodes
-  - 65536 slots (SHA1(key) mod 65536); multi-key operations are never supported under any configuration
-  - 256 slots (CRC16(key) mod 256); multi-key operations require routing through a central coordinator node
+  - 16384 slots (CRC16(key) mod 16384); a hash tag can force related keys into the same slot, which would
+    defeat spreading split copies of a hot key across nodes
+  - 1024 slots (CRC32(key) mod 1024); a hash tag spreads one key's reads evenly over every primary node
+  - 65536 slots (SHA1(key) mod 65536); a hash tag gives one key a separate owner per replica
+  - 256 slots (CRC16(key) mod 256); a hash tag routes the key through a central coordinator node
   answer: 0
   explanation: |
-    Redis Cluster uses 16384 hash slots and routes each key by CRC16(key) mod
-    16384. Multi-key commands (MGET, transactions, Lua) only work when all keys
-    map to the same slot, which you force with a hash tag {...} so only the
-    bracketed substring is hashed. The other slot counts and claims are incorrect.
-  ref: concepts.md#hot-keys-and-sharding
+    Redis Cluster computes CRC16(key) mod 16384 and assigns each key to one of
+    16,384 hash slots, which are distributed among primary nodes. One key belongs
+    to one slot with one primary owner. A hash tag intentionally forces related
+    keys into the same slot, so if you split a hot key into hotkey:0..N-1 and
+    tag them alike, every copy lands on one node and the split achieves nothing.
+    The other slot counts, hash functions, and hash-tag behaviors are incorrect.
+  ref: concepts.md#why-sharding-does-not-split-one-key
 - id: caching-and-cdn-042
   difficulty: beginner
   tags:
@@ -1028,7 +1040,7 @@ questions:
     deliberately simple, multithreaded, pure KV/blob LRU cache with no persistence
     or built-in replication. A and D invert these facts; the feature sets differ
     substantially (B).
-  ref: concepts.md#redis-versus-memcached
+  ref: concepts.md#compare-the-capabilities
 - id: caching-and-cdn-043
   difficulty: intermediate
   tags:
@@ -1054,7 +1066,7 @@ questions:
     (though modern versions add I/O threads), which can bottleneck on huge single
     values; sorted sets (B) are irrelevant to a blob cache; the two are not
     identical (C).
-  ref: concepts.md#redis-versus-memcached
+  ref: concepts.md#choose-memcached-when-the-job-is-mainly-blob-caching
 - id: caching-and-cdn-044
   difficulty: advanced
   tags:
@@ -1074,12 +1086,12 @@ questions:
   - Neither, because leaderboards and rate limiters must be built in the relational database, not a cache tier
   answer: 1
   explanation: |
-    Redis's sorted sets give O(log n) ranked leaderboards, its atomic
+    Redis's sorted sets suit ranked leaderboards, its atomic
     counters/Lua scripts implement rate limiters correctly, and it has built-in
     pub/sub — so all three needs are met server-side without extra systems.
     Memcached stores only opaque blobs (A, C wrong — it has no sorted sets). You
     don't need the DB for a leaderboard when Redis provides it (D).
-  ref: concepts.md#redis-versus-memcached
+  ref: concepts.md#choose-redis-when-its-extra-operations-are-useful
 - id: caching-and-cdn-045
   difficulty: expert
   tags:
@@ -1103,7 +1115,7 @@ questions:
     read-mostly cache while adding the HA layer themselves. It doesn't imply Redis
     can't do read-heavy work (A), EVCache DOES replicate (B), and Memcached lacks
     Redis's data structures (D).
-  ref: concepts.md#redis-versus-memcached
+  ref: concepts.md#choose-memcached-when-the-job-is-mainly-blob-caching
 - id: caching-and-cdn-046
   difficulty: beginner
   tags:
@@ -1141,11 +1153,12 @@ questions:
   answer: 3
   explanation: |
     Pull is lazy (like cache-aside for the web): the CDN fetches from origin on
-    the first request and caches per TTL. Push means you pre-position content on
-    the CDN before it's requested. Pull respects TTLs (A), push is NOT ideal for
+    the first request and caches per TTL. Push means you upload or publish content
+    to the CDN before it's requested (whether every edge is pre-warmed depends on
+    the provider). Pull respects TTLs (A), push is NOT ideal for
     the long tail — you can't pre-push millions of rarely-requested objects (B),
     and pull absolutely caches static assets (C).
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#push-cdn-prepare-known-content-before-demand
 - id: caching-and-cdn-048
   difficulty: advanced
   tags:
@@ -1160,19 +1173,21 @@ questions:
     50 million user-uploaded images. What CDN strategy fits best?
   options:
   - Push everything (the game update and all 50M user images) proactively to every PoP ahead of the launch window
-  - Push the known, large, high-demand game update ahead of launch; pull (origin-pull) the long-tail image
-    catalog on demand
+  - Push the known, large, high-demand game update with explicit pre-positioning at the edges; pull (origin-pull)
+    the long-tail image catalog on demand
   - Pull everything, including the day-one game update, on first request so you never pay any pre-upload cost
   - Cache neither the update nor the images; serve both straight from origin every time to guarantee freshness
   answer: 1
   explanation: |
     The game update is large, known in advance, and will see a massive demand
-    spike — pre-pushing it eliminates cold-miss latency and protects the origin.
+    spike — pre-positioning it avoids cold-fetch latency and gives more
+    predictable origin load. Check that the provider's "push" actually warms the
+    relevant edges; uploading to CDN storage alone may not.
     The 50M long-tail images can't be economically pre-pushed to every PoP, so
     origin-pull (cache on first request) fits. Pushing 50M images everywhere (A)
     wastes storage; pulling the game update (C) risks a cold-miss thundering herd
     on origin at launch; not caching (D) defeats the CDN's purpose.
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#push-cdn-prepare-known-content-before-demand
 - id: caching-and-cdn-049
   difficulty: intermediate
   tags:
@@ -1195,7 +1210,7 @@ questions:
     browser. max-age (B) applies to all caches; no-store (C) forbids caching
     entirely; ETag (D) is a validator for conditional revalidation, not a
     lifetime.
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#freshness-max-age-s-maxage-and-age
 - id: caching-and-cdn-050
   difficulty: intermediate
   tags:
@@ -1217,7 +1232,7 @@ questions:
     If-None-Match, and if the resource is unchanged the origin replies 304 Not
     Modified with no body — saving bandwidth while confirming freshness. It's not
     encryption (A), a purge trigger (B), or compression (D).
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#conditional-requests-ask-whether-the-copy-changed
 - id: caching-and-cdn-051
   difficulty: advanced
   tags:
@@ -1242,7 +1257,7 @@ questions:
     doesn't disable caching (B) or force origin on every request generally (C),
     and CDNs do honor it (D). Vary only on stable, low-cardinality headers like
     Accept-Encoding.
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#vary-keep-different-representations-separate
 - id: caching-and-cdn-052
   difficulty: advanced
   tags:
@@ -1255,7 +1270,7 @@ questions:
     when you deploy a new version, and why is it preferred over calling the purge
     API?
   options:
-  - Set Cache-Control: no-store on every asset so nothing is ever cached and each deploy is always current
+  - "Set Cache-Control: no-store on every asset so nothing is ever cached and each deploy is always current"
   - Lower max-age to 1 second on all assets so post-deploy changes propagate to clients almost immediately
   - 'Use fingerprinted/versioned filenames (app.9f3a1c.js) with Cache-Control: immutable, max-age=1year,
     so new deploys reference new URLs and old ones age out — no purge needed and maximum hit ratio'
@@ -1265,9 +1280,9 @@ questions:
     Content-hash filenames mean a new build produces new URLs; old URLs are simply
     no longer referenced and age out, giving instant, deterministic 'invalidation'
     while allowing very long immutable caching for maximum hit ratio. Purge APIs
-    (D) are eventually consistent and rate-limited. no-store (A) and 1-second TTL
+    (D) propagate over a provider-dependent time and can be rate-limited or costly. no-store (A) and 1-second TTL
     (B) throw away the CDN's benefit for assets that rarely change.
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#versioned-urls-deploy-new-bytes-under-a-new-name
 - id: caching-and-cdn-053
   difficulty: advanced
   tags:
@@ -1291,7 +1306,7 @@ questions:
     far fewer requests even under a viral spike. Disabling ETags (A), browser TTL
     (B), and protocol choice (C) don't address the fan-out of edge-to-origin
     pulls.
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#follow-an-edge-hit-and-an-edge-miss
 - id: caching-and-cdn-054
   difficulty: expert
   tags:
@@ -1315,7 +1330,7 @@ questions:
     inference/RAG results — near users, which static-only caching can't do. It
     does not remove the origin (A), provide global strong consistency (C), or
     eliminate invalidation (D).
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#edge-compute-and-partial-page-caching
 - id: caching-and-cdn-055
   difficulty: intermediate
   tags:
@@ -1330,18 +1345,20 @@ questions:
     returns a success status
   - Purges permanently disable edge caching for the purged path, forcing every future request for that
     URL to go straight to origin
-  - Purges are eventually consistent — they propagate to all PoPs over seconds — and can be rate-limited
-    or costly at scale
+  - Purges propagate across PoPs over a provider-dependent time rather than at one atomic instant, and
+    can be rate-limited or costly at scale
   - Purges are only supported on push CDNs, since pull CDNs expose no API to remove already-fetched objects
     from their edges
   answer: 2
   explanation: |
-    Invalidations propagate across a global network, so there is a window where
-    some PoPs still serve the old object; APIs are also often rate-limited/costly,
-    which is why versioned URLs are preferred for frequent changes. Purges are not
-    atomic/instant (A), don't permanently disable caching (B), and work on pull
+    Purging is a distributed operation: some providers advertise near-instant
+    purges and others take seconds, so some PoPs may briefly still serve the old
+    object. APIs can also be rate-limited or costly, which is why versioned URLs
+    are preferred for deploys. A purge also does not erase a browser copy that is
+    still fresh. Purges are not atomic (A), don't permanently disable caching (B),
+    and work on pull
     CDNs too (D).
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#purges-actively-remove-distributed-copies
 - id: caching-and-cdn-056
   difficulty: intermediate
   tags:
@@ -1352,8 +1369,8 @@ questions:
     Writing to the database and the cache as two independent operations is a
     "dual-write" hazard. What is the danger, and a preferred alternative?
   options:
-  - A crash between the two writes leaves DB and cache inconsistent; prefer a single-source pattern —
-    write DB then invalidate, or drive cache updates from the DB log via CDC
+  - A crash between the two operations can skip the invalidation; commit the database first and drive invalidation
+    from the committed log via CDC so it can be retried
   - It is perfectly safe because the client library wraps both writes in a two-phase commit that guarantees
     they either both succeed or both roll back
   - It roughly doubles read latency because each read must now consult both stores and reconcile them;
@@ -1362,12 +1379,13 @@ questions:
     makes the dual-write fully atomic
   answer: 0
   explanation: |
-    Two separate writes aren't atomic, so a failure between them desyncs cache and
-    DB. Preferred patterns keep one ordered source of truth: cache-aside
-    delete-after-DB-write (with TTL backstop) or CDC-driven cache updates from the
-    DB's change log. The writes are not atomic (B), it's not primarily a latency
-    issue (C), and it's engine-independent (D).
-  ref: concepts.md#distributed-cache-consistency
+    Two separate operations aren't atomic. Database-first invalidation keeps one
+    clear source of truth, but a process crash after the commit can still skip the
+    delete. A durable change stream (CDC) makes that invalidation recoverable, with
+    retries, idempotency, and lag monitoring. CDC does not by itself remove stale
+    refills, replica lag, or stale L1 copies. The writes are not atomic (B), it's
+    not primarily a latency issue (C), and it's engine-independent (D).
+  ref: concepts.md#dual-writes-leave-a-crash-gap
 - id: caching-and-cdn-057
   difficulty: advanced
   tags:
@@ -1385,16 +1403,19 @@ questions:
     the reload; increase the TTL to keep the fresh value resident
   - The cache is out of memory and evicted the just-written entry under pressure; add more nodes so the
     updated profile is not evicted before the reload
-  - The reload hit a lagging cache replica (read-your-writes violation); route read-your-writes to the
-    primary or use session stickiness until replication catches up
+  - The reload hit a lagging cache replica (read-your-writes violation); route freshness-sensitive reads
+    to an authoritative path such as the primary cache after its update is confirmed, or the database primary
   answer: 3
   explanation: |
     Async replication means a replica can lag behind the primary, so a read right
     after a write may see stale data — a read-your-writes violation. Fix by routing
-    the user's own subsequent reads to the primary (or sticky session) until the
-    write propagates. It's not corruption (A); a shorter/longer TTL (B) doesn't
-    address replica lag; memory (C) is unrelated.
-  ref: concepts.md#distributed-cache-consistency
+    the user's freshness-sensitive reads to an authoritative path and monitoring
+    replication lag. Sticky routing alone is not enough: staying on one
+    asynchronously updated replica does not guarantee it has received the write,
+    so a version check or replication barrier may be needed. It's not corruption
+    (A); a shorter/longer TTL (B) doesn't address replica lag; memory (C) is
+    unrelated.
+  ref: concepts.md#beyond-one-cache-replicas-dual-writes-and-regions
 - id: caching-and-cdn-058
   difficulty: advanced
   tags:
@@ -1408,19 +1429,20 @@ questions:
   options:
   - Cache stampede on expiry, by letting the first requester of an expired key block all others until it
     has recomputed and re-stored the value
-  - 'The lost-update / stale-set race: a client''s set fails if the value changed since it was read, so
-    a slow reader can''t overwrite fresher data'
+  - 'A stale overwrite of an existing entry: an update with an old token fails if another operation has
+    since updated or deleted the item'
   - Hot-key load concentration, by transparently splitting a single popular key's reads across multiple
     replica nodes so no one node is overwhelmed
   - CDN purge propagation delay, by attaching a version token that forces every edge PoP to revalidate the
     object against origin before serving it
   answer: 1
   explanation: |
-    CAS attaches a version token to a value; a set only succeeds if the token is
-    unchanged, so concurrent modifications don't silently clobber each other and a
-    slow reader can't pin stale data over a newer write. CAS doesn't address
+    CAS attaches a version token to an item; an update succeeds only if the token
+    still matches, so an old token cannot replace the current item. Its limit: it
+    protects an existing entry. If the reader's lookup missed, it holds no token,
+    and a delayed fill of the empty key needs a lease instead. CAS doesn't address
     stampedes (A), hot-key distribution (C), or CDN purge (D).
-  ref: concepts.md#distributed-cache-consistency
+  ref: concepts.md#cas-protects-an-existing-version-a-lease-protects-the-right-to-fill
 - id: caching-and-cdn-059
   difficulty: expert
   tags:
@@ -1449,7 +1471,7 @@ questions:
     and coordination latency. Local caches are NOT strongly consistent (B); the
     options differ (C); a global bus adds coordination, not lower latency, and
     isn't a single shared cache (D). Cell/regional isolation limits blast radius.
-  ref: concepts.md#distributed-cache-consistency
+  ref: concepts.md#regions-and-split-brain
 - id: caching-and-cdn-060
   difficulty: intermediate
   tags:
@@ -1457,26 +1479,27 @@ questions:
   - eventual
   - judgment
   question: |
-    Why do most distributed caches deliberately offer only EVENTUAL consistency
-    rather than strong consistency?
+    Why does an asynchronous cache placed beside a database not provide strong
+    consistency by default?
   options:
   - Because strong consistency is mathematically impossible to implement in any distributed software system
     regardless of how much coordination you add
   - Because eventual consistency actually guarantees zero staleness the instant a write commits, making it
     strictly superior to strong consistency for reads
-  - Because strong consistency requires coordination/synchronization that adds latency and reduces throughput
-    — defeating the cache's purpose of being fast
+  - Because strong consistency needs coordination that adds latency and can reduce availability or throughput
+    during failures, which an asynchronous cache does not perform
   - Because caches are architecturally unable to store recently-written data and can only serve values that
     are already minutes old by the time they land
   answer: 2
   explanation: |
-    A cache exists to be fast; enforcing strong consistency (sync replication,
-    quorum, coordination) reintroduces the latency you were trying to avoid. So
-    caches favor eventual consistency and make the staleness window explicit (via
-    TTL) tuned to product tolerance. Strong consistency is possible but costly (A);
-    eventual consistency ALLOWS bounded staleness rather than guaranteeing zero
-    staleness (B is wrong); caches do store recent data (D).
-  ref: concepts.md#distributed-cache-consistency
+    Strong consistency means a read behaves as though it sees the latest
+    completed write in one ordered history. That needs coordination, which adds
+    latency and can reduce availability or throughput during failures. Strongly
+    consistent caching can be built, but an asynchronous cache beside a database
+    does not provide it automatically (A is wrong). Eventual consistency by
+    itself sets no deadline and allows staleness (B is wrong); caches do store
+    recent data (D).
+  ref: concepts.md#beyond-one-cache-replicas-dual-writes-and-regions
 - id: caching-and-cdn-061
   difficulty: beginner
   tags:
@@ -1494,11 +1517,12 @@ questions:
     to cache for a year
   answer: 0
   explanation: |
-    Caching authenticated per-user data in a SHARED cache risks one user being
-    served another user's private data (cache poisoning of PII) — use Cache-Control:
-    private or no-store. Public static assets, public HTML, and fingerprinted JS
+    Caching authenticated per-user data in a SHARED cache keyed only by URL can
+    store Alice's response and send it to Bob — a sharing bug that a shorter TTL
+    only shortens. Use Cache-Control: private or no-store, or key and authorize
+    deliberately. Public static assets, public HTML, and fingerprinted JS
     (B, C, D) are exactly what shared caches are designed to serve.
-  ref: concepts.md#what-not-to-cache
+  ref: concepts.md#when-a-shared-copy-can-leak-data
 - id: caching-and-cdn-062
   difficulty: intermediate
   tags:
@@ -1517,10 +1541,11 @@ questions:
   explanation: |
     Serving a stale account balance or trading price can authorize an invalid
     transaction — a correctness/financial failure, so it's the worst caching
-    candidate (or requires very tight, write-through-style controls). Static
+    candidate. A dashboard may display a slightly old balance, but the transaction
+    itself must check authoritative state. Static
     descriptions, rendered blog HTML, and logos (A, B, D) change rarely and
     tolerate staleness, making them excellent cache candidates.
-  ref: concepts.md#what-not-to-cache
+  ref: concepts.md#when-an-old-answer-can-make-the-business-decision-wrong
 - id: caching-and-cdn-063
   difficulty: intermediate
   tags:
@@ -1544,7 +1569,7 @@ questions:
     requested twice, so the hit ratio is ~0 and you incur memory, eviction churn,
     and invalidation complexity for no latency win. It's not inherently sensitive
     (A), serializable-or-not (B), or stampede-causing (C) — it's simply unprofitable.
-  ref: concepts.md#what-not-to-cache
+  ref: concepts.md#when-the-answer-is-rarely-reused
 - id: caching-and-cdn-064
   difficulty: advanced
   tags:
@@ -1570,7 +1595,7 @@ questions:
     amplifying a blip into an outage. Negative-cache errors only briefly (short
     TTL) or not at all. Caching errors is not always safe (A), doesn't corrupt the
     DB (C), and errors can be cached (D).
-  ref: concepts.md#what-not-to-cache
+  ref: concepts.md#when-an-old-answer-can-make-the-business-decision-wrong
 - id: caching-and-cdn-065
   difficulty: intermediate
   tags:
@@ -1583,16 +1608,17 @@ questions:
   options:
   - Write-back caching with async flush
   - Write-through for every read
-  - Cache-aside with a short TTL
+  - Cache-aside with a TTL and delete-on-write
   - No caching; always hit the database
   answer: 2
   explanation: |
-    Cache-aside with a short TTL is the resilient, memory-efficient default for
-    read-heavy, staleness-tolerant, generic KV workloads: only requested data is
-    cached, a cache outage degrades gracefully, and the TTL bounds staleness.
+    Cache-aside with a TTL and delete-on-write is the default for read-heavy,
+    staleness-tolerant, generic KV workloads: loading is simple, only requested
+    data occupies memory, and the TTL is a recovery backstop. Stale refills,
+    failed invalidation, and cache-outage load still need attention.
     Write-back (A) is for write-heavy loss-tolerant data; write-through 'for every
     read' (B) is nonsensical; skipping caching (D) forfeits the latency win.
-  ref: concepts.md#trade-offs-and-when-to-use-what
+  ref: concepts.md#choose-how-reads-and-writes-work
 - id: caching-and-cdn-066
   difficulty: advanced
   tags:
@@ -1616,7 +1642,7 @@ questions:
     around (more hits, less origin traffic, but staler); short TTL refreshes often
     (fresher, but more misses and origin load). You cannot maximize both freshness
     and hit ratio at once (B, D wrong), and TTL clearly affects hit ratio (C wrong).
-  ref: concepts.md#trade-offs-and-when-to-use-what
+  ref: concepts.md#understand-the-four-main-trade-offs
 - id: caching-and-cdn-067
   difficulty: advanced
   tags:
@@ -1643,7 +1669,7 @@ questions:
     traffic and falls over, cascading into an outage. Guard with coalescing, TTL
     jitter, stale-while-revalidate, circuit breakers, and load shedding. High hit
     ratios and efficient memory use (A, B, C) are goals, not failures.
-  ref: concepts.md#trade-offs-and-when-to-use-what
+  ref: concepts.md#specify-what-happens-when-the-cache-fails
 - id: caching-and-cdn-068
   difficulty: expert
   tags:
@@ -1669,9 +1695,9 @@ questions:
     TTL is cheap and coordination-free but tolerates staleness; explicit write-time
     purge reacts fast (fresh) but needs the writer to know every key (coordination)
     and silently fails on a miss (fragile); CDC is robust and decouples writers but
-    needs a log/connector and carries replication lag. B and C misstate these; TTL
+    needs a log/connector and carries replication lag. A and C misstate these; TTL
     is the LEAST infrastructure-heavy, not the most (D).
-  ref: concepts.md#invalidation-strategies
+  ref: concepts.md#choose-a-combination
 - id: caching-and-cdn-069
   difficulty: intermediate
   tags:
@@ -1697,7 +1723,7 @@ questions:
     (B) ignores replication and headroom; 100 GB (C) is far too low; 2 TB (D)
     wildly over-provisions. Sizing for replication and headroom is the key
     interview point.
-  ref: concepts.md#latency-numbers-and-why-we-cache
+  ref: concepts.md#9-estimate-memory-and-node-count-for-100m-items-of-2-kb-each
 - id: caching-and-cdn-070
   difficulty: advanced
   tags:
@@ -1720,7 +1746,7 @@ questions:
     hit ratio offloads 98% of traffic, so only ~2% (1,000 req/s) reaches origin —
     the core value of a CDN. 49,000 (A) is the offloaded amount, not the origin
     load; 25,000 (B) implies 50%; 0 (D) would require a 100% hit ratio.
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#follow-an-edge-hit-and-an-edge-miss
 - id: caching-and-cdn-071
   difficulty: expert
   tags:
@@ -1746,9 +1772,11 @@ questions:
     A distributed lock must have a TTL so a crashed holder doesn't deadlock the
     key forever — but if the TTL fires before recompute finishes, a second node
     acquires it and you lose single-flight (and risk two writers). You must size
-    the TTL, consider fencing/renewal, and serve stale meanwhile. The lock doesn't
+    the TTL, release the lock only if its owner token still matches, and serve
+    stale or retry meanwhile; this simple lock is fine for cache loading but not
+    for operations that require strict exclusion. The lock doesn't
     speed reads (B), block all writes (C), or impose write-through (D).
-  ref: concepts.md#cache-stampede-thundering-herd-and-mitigations
+  ref: concepts.md#per-key-lock-coordinate-across-the-fleet
 - id: caching-and-cdn-072
   difficulty: expert
   tags:
@@ -1765,19 +1793,21 @@ questions:
     once an hour while reads always hit the cached value
   - Cache everything with no TTL and rely solely on explicit purge calls fired by the pricing service every
     time a product price is updated in the catalog
-  - Cache-aside with delete-on-write plus a 60-second TTL backstop, so any missed invalidation self-corrects
-    within the staleness bound
+  - Cache-aside with delete-on-write plus a TTL backstop, with the 60-second budget split across that TTL,
+    source-replica lag, invalidation delay, and delayed refills
   - Disable caching entirely and read every price straight from the primary database to guarantee zero
     staleness on every transaction
   answer: 2
   explanation: |
     Cache-aside with delete-on-write gives fast invalidation for normal writes,
-    and the 60-second TTL backstop guarantees the explicit stated staleness bound
-    even if an invalidation is missed or a stale value survives a crash — exactly
-    the requirement. Write-back (A) risks lost/stale prices and no TTL; no-TTL
+    and a TTL lets a missed invalidation recover. But a TTL alone is not a strict
+    staleness bound: a delayed reader can insert an old value with a fresh TTL, and
+    a lagging replica can supply old data again. So the 60-second requirement has
+    to account for source lag, invalidation delay, delayed refills, and local TTLs.
+    Write-back (A) risks lost/stale prices and no TTL; no-TTL
     purge-only (B) serves stale forever if a purge is missed; disabling caching (D)
     forfeits the read-heavy latency win unnecessarily.
-  ref: concepts.md#trade-offs-and-when-to-use-what
+  ref: concepts.md#turn-the-requirement-into-a-measurable-bound
 - id: caching-and-cdn-073
   difficulty: beginner
   tags:
@@ -1798,7 +1828,7 @@ questions:
     sensitive data. no-cache (A) permits storage but requires revalidation before
     each use. public (B) explicitly allows shared caching. max-age=0 (C) means
     immediately stale/revalidate, not 'never store'.
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#storage-and-revalidation-directives
 - id: caching-and-cdn-074
   difficulty: intermediate
   tags:
@@ -1811,18 +1841,19 @@ questions:
     cost?
   options:
   - 'Benefit: guaranteeing every response is permanently fresh by revalidating with the origin on each hit; cost: none, since a 1-second window adds no staleness'
-  - 'Benefit: absorbing bursts by collapsing many identical requests within a 1-second window into one
-    origin hit; cost: responses may be up to ~1 second stale'
+  - 'Benefit: absorbing bursts by collapsing many identical requests within a 1-second window into roughly
+    one origin fetch per key per proxy; cost: responses may be up to ~1 second stale'
   - 'Benefit: eliminating the origin server entirely by serving every dynamic response from proxy RAM; cost: higher end-to-end latency because the proxy recomputes on each request'
   - 'Benefit: delivering fully per-user personalized responses from the shared proxy cache; cost: roughly doubled storage from keeping a variant per session'
   answer: 1
   explanation: |
     Microcaching serves one computed response to everyone for a very short window
-    (e.g. 1s), so a burst of identical requests collapses into a single origin
-    computation — huge protection under spikes, at the cost of up to ~1s of
-    staleness (often fine even for semi-dynamic pages). It doesn't give permanent
+    (e.g. 1s), so a burst of identical requests collapses into roughly one origin
+    fetch per key per proxy cache when requests are coalesced — at the cost of up
+    to ~1s of staleness. It only works if those users may safely receive the same
+    response. It doesn't give permanent
     freshness (A), remove the origin (C), or enable personalization (D).
-  ref: concepts.md#cache-layers-from-client-to-database
+  ref: concepts.md#reverse-proxy-absorb-bursts-before-the-application
 - id: caching-and-cdn-075
   difficulty: expert
   tags:
@@ -1847,10 +1878,10 @@ questions:
   explanation: |
     A Count-Min sketch estimates key frequencies in sublinear memory, letting you
     surface the top-N hot keys cheaply at massive scale; Redis also offers
-    --hotkeys and OBJECT FREQ (LFU sampling). Exact per-key counters in a table (A)
+    --hotkeys and OBJECT FREQ, which require an LFU maxmemory-policy. Exact per-key counters in a table (A)
     don't scale; disabling the cache (B) defeats the purpose; TTL changes (D) don't
     detect anything.
-  ref: concepts.md#hot-keys-and-sharding
+  ref: concepts.md#measure-the-skew
 - id: caching-and-cdn-076
   difficulty: intermediate
   tags:
@@ -1875,7 +1906,7 @@ questions:
     evicts keys that were given an expiry (TTL), leaving persistent keys untouched
     (useful when some keys must never be evicted). They are not identical (B), A's
     description is correct (not C), and D reverses the two.
-  ref: concepts.md#eviction-policies-lru-lfu-fifo-ttl-and-variants
+  ref: concepts.md#read-redis-policy-names-correctly
 - id: caching-and-cdn-077
   difficulty: advanced
   tags:
@@ -1893,17 +1924,18 @@ questions:
     occasionally-dropped invalidation messages
   - Switch to a larger cache with more memory so entries are evicted less often and stale copies have more
     room to be overwritten by newer reads
-  - Add a short TTL backstop and use versioned/idempotent keys, reconciling via CDC so a dropped invalidation
-    self-corrects within the TTL and version bumps prevent stale reads
+  - Use durable delivery with retries, version-aware idempotent consumers, and CDC replay or reconciliation,
+    keeping a TTL as a backstop that eventually removes any copy they still miss
   answer: 3
   explanation: |
-    Since delivery isn't guaranteed, you need a backstop: a short TTL bounds how
-    long a missed invalidation can serve stale data, versioned keys make a bumped
-    version point readers away from stale entries, and CDC provides an
-    authoritative reconciliation stream. Retrying forever on a lossy bus (A)
-    doesn't help dropped messages; a longer TTL (B) makes staleness worse; cache
-    size (C) is irrelevant.
-  ref: concepts.md#distributed-cache-consistency
+    Since delivery isn't guaranteed, every layer needs recovery: durable delivery
+    and retries reduce drops, idempotent version-aware consumers make duplicates
+    and reordering safe, and CDC replay or reconciliation repairs what was still
+    missed. A TTL eventually removes an old copy but may not meet an immediate
+    freshness requirement on its own. Relying solely on the bus (A) leaves no
+    recovery for a message it truly lost; a longer TTL (B) makes staleness worse;
+    cache size (C) is irrelevant.
+  ref: concepts.md#10-some-invalidation-events-are-dropped-how-do-you-stay-correct
 - id: caching-and-cdn-078
   difficulty: beginner
   tags:
@@ -1921,11 +1953,12 @@ questions:
   answer: 1
   explanation: |
     Because the content is fingerprinted, the URL's bytes never change, so you can
-    cache it for a year and tell caches to never revalidate (immutable) — maximum
-    hit ratio and zero revalidation traffic. A new build gets a new hash/URL.
+    cache it for a year and mark it immutable so caches avoid unnecessary
+    revalidation while it is fresh. Immutable does not mean fresh forever; it
+    applies during the freshness lifetime. A new build gets a new hash/URL.
     no-store (A) and no-cache (D) prevent effective caching; 1-second TTL (C)
     wastes the immutability guarantee with constant revalidation.
-  ref: concepts.md#cdn-edge-and-origin-push-versus-pull-cache-busting
+  ref: concepts.md#versioned-urls-deploy-new-bytes-under-a-new-name
 - id: caching-and-cdn-079
   difficulty: advanced
   tags:
@@ -1951,7 +1984,7 @@ questions:
     cache (proxy/app/DB), the more control and consistency but a smaller win. So
     B inverts the relationship, C is false, and real systems deliberately layer
     MULTIPLE caches with different TTLs (D is wrong).
-  ref: concepts.md#cache-layers-from-client-to-database
+  ref: concepts.md#choose-freshness-separately-at-each-layer
 - id: caching-and-cdn-080
   difficulty: expert
   tags:
@@ -1982,4 +2015,826 @@ questions:
     DB asynchronously. Write-through per reaction (A) sacrifices the coalescing you
     wanted; more RAM (B) doesn't prevent crashes/loss; the browser (D) can't be the
     durable store.
-  ref: concepts.md#write-back-write-behind
+  ref: concepts.md#follow-the-failure-window
+- id: caching-and-cdn-081
+  difficulty: beginner
+  tags:
+  - fundamentals
+  - skew
+  - working-set
+  question: |
+    A database holds 500 million products, but a cache sized for a small
+    fraction of them answers most product reads. What property of the traffic
+    makes that possible?
+  options:
+  - The cache compresses each product so tightly that the whole catalog fits in a fraction of the memory
+  - Reads are skewed, so a small working set of items receives most requests and only that set needs to
+    be in memory
+  - Every product is requested with exactly equal frequency, so any subset of the catalog serves the same
+    share of reads
+  - Popularity follows an exact 80/20 formula in every workload, so caching 20% of items always yields
+    an 80% hit ratio
+  answer: 1
+  explanation: |
+    Most systems do not receive equal traffic per item: a few products, profiles,
+    or posts receive a large share of reads. This skew means the cache only needs
+    the useful working set, the items reused during the period that matters, not
+    the whole database. Uniform traffic (C) is the case where a small cache helps
+    least. Zipfian, 80/20, and power-law are related descriptions of popularity
+    concentration, not one exact formula every workload obeys (D). Compression (A)
+    is not the mechanism.
+  ref: concepts.md#why-a-small-cache-can-help-a-large-dataset
+- id: caching-and-cdn-082
+  difficulty: intermediate
+  tags:
+  - latency
+  - estimation
+  - fundamentals
+  question: |
+    A 0.5 ms round trip inside one datacenter is about 200 times faster than a
+    100 ms intercontinental round trip. What does that ratio let you conclude?
+  options:
+  - Any API request served from a same-datacenter cache will finish about 200 times faster end to end
+  - A CDN always cuts total page load time by a factor of 200 for users on another continent
+  - The intercontinental link must be 200 times more congested than the local network at peak load
+  - It compares those two named operations only, as an order-of-magnitude planning value to confirm by
+    measurement
+  answer: 3
+  explanation: |
+    The latency table gives rough planning values for comparing orders of
+    magnitude, and its ratios compare the named operations. They do not imply that
+    an entire cached API request becomes that many times faster (A, B), because a
+    request has other costs too. The gap comes from geographic distance, which
+    creates a latency floor, not from congestion (C). Measure your own hardware,
+    queries, network path, and load before sizing a system.
+  ref: concepts.md#put-the-latency-numbers-in-order
+- id: caching-and-cdn-083
+  difficulty: beginner
+  tags:
+  - layers
+  - database
+  - buffer-pool
+  question: |
+    A team has no Redis tier at all, yet repeated queries for the same hot rows
+    rarely touch the disk. Which existing caches explain this?
+  options:
+  - The database buffer pool (such as PostgreSQL shared_buffers or the InnoDB buffer pool) and the OS page
+    cache keep recently used pages in RAM
+  - The CDN edge automatically caches every SQL result set that passes between the application and the
+    database
+  - The browser cache stores the database rows locally and replays them to the server on each request
+  - Read replicas automatically intercept every query and answer it from a strongly consistent in-memory
+    copy
+  answer: 0
+  explanation: |
+    The database already caches hot data pages, for example in PostgreSQL
+    shared_buffers or the InnoDB buffer pool, so a query may read RAM rather than
+    disk. The operating system also keeps recently accessed file pages in its page
+    cache. A CDN (B) and the browser (C) do not see database traffic. Read replicas
+    (D) are additional database copies with their own consistency rules, not an
+    automatic in-memory interceptor.
+  ref: concepts.md#database-and-os-caches-remember-what-already-exists
+- id: caching-and-cdn-084
+  difficulty: advanced
+  tags:
+  - layers
+  - ttl
+  - staleness
+  question: |
+    An L1 cache with a 30 s TTL refills from a shared cache that itself serves
+    entries for up to 60 s. Why can a reader see data older than either TTL
+    suggests?
+  options:
+  - Because each layer's TTL is measured from the moment the database row was last written, so the two
+    TTLs always cancel out
+  - Because a TTL counts only cache hits, so a key read rarely can stay resident far past its configured
+    lifetime
+  - Because the L1 can reload an already-old value from the shared cache and give it a fresh 30 s TTL, so
+    staleness stacks across layers
+  - Because the shared cache evicts its entries early under pressure, which forces the L1 to keep serving
+    its own copy indefinitely
+  answer: 2
+  explanation: |
+    A TTL is usually measured from insertion or refresh, not from the age of the
+    underlying database value (A is wrong). If one cache reloads an old value from
+    another and gives it a fresh TTL, the upper layer extends staleness. HTTP age
+    accounting and application version checks help avoid this. TTL does not count
+    hits (B), and early eviction upstream (D) would cause more L1 refills, not
+    indefinite serving.
+  ref: concepts.md#choose-freshness-separately-at-each-layer
+- id: caching-and-cdn-085
+  difficulty: intermediate
+  tags:
+  - cache-aside
+  - invalidation
+  - failure
+  question: |
+    In cache-aside, the application commits a profile change to the database and
+    then crashes before it runs the cache delete. What happens, and what reduces
+    this risk?
+  options:
+  - The database rolls back the commit because the cache delete never ran, so readers see the old value
+    consistently everywhere
+  - Redis detects the missing delete and evicts the key automatically, so the next reader always loads
+    the new value
+  - Nothing goes wrong, because cache-aside writes the cache inside the same transaction as the database
+    commit
+  - The old copy stays in the cache because the two operations are separate; retrying invalidation, CDC,
+    and a TTL reduce the risk
+  answer: 3
+  explanation: |
+    The database commit and the cache delete are separate operations, so a crash
+    between them can leave the invalidation undone and readers keep hitting the
+    old copy. Retrying invalidation, driving it from CDC, and keeping a TTL reduce
+    that risk. The database does not roll back (A), Redis cannot know a delete was
+    intended (B), and cache-aside has no shared transaction with the cache (C).
+  ref: concepts.md#what-cache-aside-costs
+- id: caching-and-cdn-086
+  difficulty: expert
+  tags:
+  - write-through
+  - dax
+  - consistency
+  question: |
+    A team puts AWS DAX in front of DynamoDB and writes through it. They expect
+    every cached read to be fresh after a write. Where can that expectation
+    fail?
+  options:
+  - DAX acknowledges writes before DynamoDB commits them, so a crash loses the most recent item updates
+  - Cached query results have separate expiry behavior, so updating an item does not make every cached
+    query result immediately fresh
+  - DAX supports only read-through, so items written through it never appear in its item cache at all
+  - DAX stores every value on local disk, so reads after a write always return the previous version first
+  answer: 1
+  explanation: |
+    DAX's item cache supports read-through and write-through, but cached query
+    results have separate expiry behavior. Updating an item does not refresh every
+    cached query that contains it. This is why read-after-write consistency is a
+    property of the complete implementation and read route, not of the pattern's
+    name. Write-through does not acknowledge before the database write (A), DAX
+    supports write-through (C), and local disk storage (D) is not the issue.
+  ref: concepts.md#write-through-wait-for-the-database-before-success
+- id: caching-and-cdn-087
+  difficulty: intermediate
+  tags:
+  - write-back
+  - operations
+  - lag
+  question: |
+    A team adopts write-back for a hot counter. A reporting job reads the same
+    counter directly from the database. What should the team expect?
+  options:
+  - The report sees older values, because the database lags behind the cache until pending changes are
+    flushed
+  - The report always sees the newest value, because write-back updates the database before it acknowledges
+    each change
+  - The report fails with a lock error, because dirty keys hold a database lock until their flush completes
+  - The report reads directly from the write-back cache, because the database forwards its reads there
+    automatically
+  answer: 0
+  explanation: |
+    With write-back the database lags behind the cache, so analytics or services
+    that read it directly see older data. The acknowledgement happens before the
+    database has the value, the opposite of B. Dirty keys do not hold database
+    locks (C), and the database does not forward reads to the cache (D). The
+    design also needs retry logic, write ordering, dirty-key tracking, and recovery
+    of pending work after a failure.
+  ref: concepts.md#what-the-design-must-handle
+- id: caching-and-cdn-088
+  difficulty: advanced
+  tags:
+  - write-back
+  - coalescing
+  - idempotency
+  question: |
+    A write-back flusher coalesces 10,000 increments into one UPDATE that adds
+    10,000. The UPDATE times out and the flusher retries it. What must the flush
+    protocol guarantee?
+  options:
+  - That the retry replaces the stored total with the latest single increment, since replacement and increment
+    semantics are equivalent
+  - That the cache discards the batch on timeout, since a timed-out flush is guaranteed never to have reached
+    the database
+  - That the same batch of increments is not applied twice if the first attempt actually succeeded
+  - That every increment is flushed separately on retry, since a coalesced batch cannot be retried safely
+    in any design
+  answer: 2
+  explanation: |
+    Coalescing combines repeated changes to one key, but increments and
+    replacements have different semantics (A is wrong): for an increment the batch
+    carries an accumulated delta. The flusher must preserve the final result and
+    avoid applying the same increment twice after a retry, because a timeout does
+    not prove the first attempt failed (B). Discarding would lose acknowledged
+    counts, and splitting the batch (D) gives up the benefit without solving
+    duplication.
+  ref: concepts.md#why-batching-helps
+- id: caching-and-cdn-089
+  difficulty: intermediate
+  tags:
+  - eviction
+  - admission
+  - scan-resistance
+  question: |
+    Policies such as W-TinyLFU make an admission decision as well as an eviction
+    decision. What does admission decide?
+  options:
+  - Which entry leaves the cache when memory is full and a new item arrives
+  - Whether a new item deserves to enter the useful cache space at all, so a scan can be kept out before
+    it pollutes
+  - How long an entry remains fresh before it must be reloaded or revalidated from the source
+  - Which node in the cluster owns a key, based on the key's hash and the current membership list
+  answer: 1
+  explanation: |
+    Admission is the decision to let an item into the useful cache space; eviction
+    (A) is the decision about what leaves. Improving admission can stop a scan from
+    polluting the cache in the first place. W-TinyLFU uses a small LRU window to
+    give new entries a chance and a frequency estimate to decide whether a new
+    entry deserves to replace an established one. Freshness (C) is expiry, and key
+    ownership (D) is sharding.
+  ref: concepts.md#why-more-advanced-policies-exist
+- id: caching-and-cdn-090
+  difficulty: expert
+  tags:
+  - redis
+  - lfu
+  - internals
+  question: |
+    An engineer assumes Redis's allkeys-lfu works like Caffeine's W-TinyLFU.
+    How does Redis LFU actually track frequency?
+  options:
+  - With a shared Count-Min sketch plus a small LRU admission window in front of the main cache space
+  - With an exact global counter table that ranks every key by its total lifetime access count
+  - With three FIFO queues, including a ghost queue that remembers identifiers of evicted keys
+  - With a probabilistic counter stored per key that decays over time, combined with sampling of candidate
+    keys
+  answer: 3
+  explanation: |
+    Redis LFU uses a probabilistic counter stored per key, with time-based decay,
+    and LFU eviction also uses sampling and approximate counters. Do not assume
+    Redis maintains Caffeine's admission window or a Count-Min sketch (A). Redis
+    avoids an exact global ranking (B) to save CPU and bookkeeping. Three FIFO
+    queues with a ghost queue (C) describe S3-FIFO.
+  ref: concepts.md#why-more-advanced-policies-exist
+- id: caching-and-cdn-091
+  difficulty: beginner
+  tags:
+  - redis
+  - eviction
+  - maxmemory
+  question: |
+    A Redis node runs with maxmemory-policy noeviction and reaches maxmemory.
+    What happens to a command that needs additional memory?
+  options:
+  - Redis rejects it rather than evicting any existing entry
+  - Redis evicts the least recently used key and then accepts it
+  - Redis evicts a randomly chosen key from the whole keyspace
+  - Redis evicts the key closest to expiry among keys with a TTL
+  answer: 0
+  explanation: |
+    noeviction makes no keys eligible for eviction, so Redis rejects commands that
+    need additional memory. LRU eviction (B) is allkeys-lru or volatile-lru, random
+    eviction (C) is allkeys-random, and closest-to-expiry (D) is volatile-ttl.
+    volatile-* policies behave like noeviction when no TTL-bearing keys exist.
+  ref: concepts.md#read-redis-policy-names-correctly
+- id: caching-and-cdn-092
+  difficulty: expert
+  tags:
+  - invalidation
+  - pubsub
+  - kafka
+  question: |
+    Twenty application instances each keep an L1 cache. All twenty join one Kafka
+    consumer group on the invalidation topic. Why do many L1 copies stay stale?
+  options:
+  - Kafka drops any message that more than one consumer subscribes to, so the invalidations never arrive
+  - Kafka delivers every message to every member of a consumer group, so each instance deletes twice
+  - A single consumer group distributes messages among its members, so each invalidation reaches only one
+    instance
+  - Kafka guarantees exactly-once delete execution, so all instances wait for one to confirm before
+    deleting
+  answer: 2
+  explanation: |
+    A single consumer group distributes messages among its members; it does not
+    deliver every invalidation to every instance. Each event therefore clears only
+    one of the twenty L1 copies. L1 invalidation needs a fan-out design suited to
+    the copies you maintain, plus a short local TTL for missed events or
+    disconnected instances. Kafka does not drop shared messages (A), B describes
+    the opposite of group behavior, and D is not how delivery works.
+  ref: concepts.md#pubsub-notify-every-local-cache
+- id: caching-and-cdn-093
+  difficulty: advanced
+  tags:
+  - invalidation
+  - cdc
+  - ordering
+  question: |
+    A team replaces explicit deletes with CDC-driven invalidation. Which
+    statement about the resulting pipeline is accurate?
+  options:
+  - It is synchronous, so a write is not acknowledged until every affected cache key has been deleted
+  - It removes the need to map changed rows to cache keys, since the connector deletes every key automatically
+  - It provides one total order of changes across all shards and regions, so invalidations never arrive out
+    of order
+  - It has lag, often milliseconds to seconds and longer during failures, and orders changes only within
+    each log or partition's scope
+  answer: 3
+  explanation: |
+    CDC reads committed changes from the write-ahead log or binlog, so it catches
+    out-of-band writers. But it is asynchronous unless the write path explicitly
+    waits for it (A), with lag often tens of milliseconds to seconds in a healthy
+    pipeline and potentially longer during failures. You still need a row-to-key
+    mapping (B), because one changed row can invalidate an item and several query
+    results. Logs and partitions order changes within their scope, not one total
+    order across shards and regions (C).
+  ref: concepts.md#cdc-let-the-committed-database-log-drive-changes
+- id: caching-and-cdn-094
+  difficulty: beginner
+  tags:
+  - stampede
+  - quant
+  question: |
+    A popular key receives 1,000 reads per second and takes 200 ms to rebuild
+    from the database. It expires with no coordination in place. About how many
+    requests can start the same rebuild before the first one finishes?
+  options:
+  - About 5
+  - About 200
+  - About 1,000
+  - About 5,000
+  answer: 1
+  explanation: |
+    During one 200 ms rebuild, about 1,000 x 0.2 = 200 requests arrive, and
+    without coordination all of them can start the same expensive work. That is a
+    cache stampede. Worse, a slower rebuild lets more requests arrive before it
+    completes, and timeouts trigger retries that add still more load. 1,000 (C) is
+    a full second of traffic; 5 (A) and 5,000 (D) misapply the division.
+  ref: concepts.md#cache-stampede-thundering-herd-and-mitigations
+- id: caching-and-cdn-095
+  difficulty: intermediate
+  tags:
+  - stampede
+  - jitter
+  - ttl
+  question: |
+    A team adds TTL jitter to every key. Which problem does jitter NOT solve?
+  options:
+  - All readers of one expired hot key missing together and starting the same rebuild
+  - A million keys inserted by one warm-up job expiring at the same moment later
+  - Refresh load concentrating at one instant because many keys share an identical TTL
+  - A database spike that recurs each time a batch of keys inserted together expires
+  answer: 0
+  explanation: |
+    Jitter spreads different keys' expiry over time, so it fixes synchronized mass
+    expiry (B, C, D). Its scope is limited: it does not stop all readers of one
+    expired key from missing together, which needs single-flight or a per-key
+    lease. Jitter also does not permit exceeding a freshness limit: if 60 s is the
+    maximum allowed TTL, choose a random value at or below 60 s.
+  ref: concepts.md#ttl-jitter-avoid-making-many-keys-expire-together
+- id: caching-and-cdn-096
+  difficulty: advanced
+  tags:
+  - stampede
+  - xfetch
+  - quant
+  question: |
+    XFetch refreshes early when now - delta x beta x ln(rand) >= expiry. With
+    delta = 200 ms, beta = 1, and rand = 0.5, how much head start does this read
+    get?
+  options:
+  - None, because ln(0.5) is positive, so the term pushes the refresh time past expiry
+  - Exactly 200 ms, because beta = 1 makes the head start equal to the recomputation time
+  - About 140 ms, because -ln(0.5) is about 0.69 and 200 x 0.69 is about 140
+  - About 100 ms, because rand = 0.5 halves the 200 ms recomputation time directly
+  answer: 2
+  explanation: |
+    ln(rand) is negative for rand strictly between 0 and 1, so subtracting it
+    gives the request a positive head start (A is wrong). Here the head start is
+    200 x 0.69, about 140 ms. If the entry expires within that window, this read
+    refreshes it. The head start scales with -ln(rand), not with rand directly (B,
+    D). Larger beta refreshes earlier, but XFetch does not guarantee exactly one
+    refresher or that a refresh finishes before expiry.
+  ref: concepts.md#early-recomputation-refresh-before-the-miss
+- id: caching-and-cdn-097
+  difficulty: beginner
+  tags:
+  - warming
+  - stampede
+  - operations
+  question: |
+    After a cache restart, a team warms the cache before sending traffic. What is
+    the main way warming can itself cause trouble?
+  options:
+  - Warming disables TTLs on every loaded key, so warmed entries can never expire or refresh
+  - Warming forces every key onto one shard, which creates a hot node until rebalancing runs
+  - Warming makes the cache read-only until the job finishes, so writes fail during that window
+  - An unthrottled warm-up job can become its own database spike, especially if it loads every row instead
+    of the working set
+  answer: 3
+  explanation: |
+    Warming loads known-hot keys before demand arrives, which reduces cold misses.
+    But the preparation job hits the same database, so rate-limit warming,
+    stagger refreshes, and warm the useful working set rather than blindly loading
+    every row. Warming does not disable TTLs (A), force keys onto one shard (B), or
+    make the cache read-only (C).
+  ref: concepts.md#background-refresh-and-warming
+- id: caching-and-cdn-098
+  difficulty: advanced
+  tags:
+  - bloom-filter
+  - penetration
+  - correctness
+  question: |
+    A service rejects any key that its Bloom filter reports as absent. Users who
+    just signed up get "not found" for a few seconds. What is the cause?
+  options:
+  - New keys had not reached the filter yet, so the application's update path, not the filter's math, produced
+    the false rejection
+  - Bloom filters routinely produce false negatives, so some present keys are always reported absent by design
+  - The filter is too large, which makes present keys hash to cleared bits and report as definitely absent
+  - The negative cache stored "not found" for the new users before they existed, and that entry never expires
+  answer: 0
+  explanation: |
+    A correctly populated Bloom filter can give false positives (an absent key
+    passes and reaches the database) but not false negatives (B is wrong). If
+    newly created keys have not yet reached the filter, rejecting them is an
+    application-level correctness bug, so maintain the filter's update path. Size
+    (C) affects the false-positive rate, not false negatives. A negative-cache
+    entry could add to the problem, but D wrongly claims it never expires; such
+    entries should be short-lived.
+  ref: concepts.md#negative-caching-and-bloom-filters
+- id: caching-and-cdn-099
+  difficulty: intermediate
+  tags:
+  - hot-keys
+  - bulkhead
+  - isolation
+  question: |
+    A team moves a trending homepage list into its own dedicated cache pool,
+    a bulkhead. What does this isolation achieve on its own?
+  options:
+  - It multiplies the throughput available to the single hottest key by the number of nodes in the new pool
+  - It keeps hot traffic from consuming the capacity ordinary keys need, but it does not raise one key's
+    own throughput
+  - It removes the need for replication, because a dedicated pool cannot lose data during a node failure
+  - It guarantees the hot list is never stale, because an isolated pool receives invalidations first
+  answer: 1
+  explanation: |
+    A bulkhead is an isolated resource pool that limits how far overload spreads,
+    so a trending list cannot starve ordinary profiles. Isolation alone does not
+    increase one key's throughput (A): that key still has one owner in the pool,
+    so pair isolation with a read-distribution mechanism and enough capacity.
+    Isolation is unrelated to durability (C) or freshness (D).
+  ref: concepts.md#isolation-keep-hot-traffic-from-starving-everything-else
+- id: caching-and-cdn-100
+  difficulty: intermediate
+  tags:
+  - sharding
+  - modulo
+  - quant
+  question: |
+    A cache fleet places keys with hash % N and grows from 10 to 11 nodes. Under
+    uniform hashing, roughly what fraction of keys move to a different node?
+  options:
+  - About 9%
+  - About 50%
+  - About 91%
+  - About 100%
+  answer: 2
+  explanation: |
+    Changing N changes the divisor for every key. Growing from N to N+1 leaves
+    only about 1/(N+1) of keys on their old node, so about 1 - 1/11, roughly 91%,
+    move, which can create a mass miss storm. About 9% (A) is close to what
+    consistent hashing moves: about K/(N+1) when a node is added. 100% (D)
+    overstates it, since 1/11 still stay.
+  ref: concepts.md#where-the-ring-stops-helping-one-key-one-owner
+- id: caching-and-cdn-101
+  difficulty: beginner
+  tags:
+  - cdn
+  - pull
+  - cold-miss
+  question: |
+    A website serves millions of long-tail images through an origin-pull CDN.
+    What is the main price of choosing pull?
+  options:
+  - The first request for an object at a cold PoP may wait for the parent or origin fetch
+  - Every object must be uploaded to every PoP before any user can request it
+  - The CDN ignores Cache-Control and stores each object for a fixed provider-chosen period
+  - The origin must push an update to each PoP whenever any object changes at all
+  answer: 0
+  explanation: |
+    With pull, the first request for an uncached object triggers a fetch, so the
+    price is a cold miss at a cold PoP, plus less direct control over which
+    objects remain at each edge. A viral object can cause simultaneous cold demand,
+    so tiered caches and request coalescing matter. Uploading ahead (B) describes
+    push. Pull uses headers such as Cache-Control, Expires, and ETag (C), and needs
+    no per-PoP update pushing (D).
+  ref: concepts.md#pull-cdn-fetch-when-someone-asks
+- id: caching-and-cdn-102
+  difficulty: advanced
+  tags:
+  - http
+  - age
+  - freshness
+  question: |
+    A response carries Cache-Control: public, max-age=60, s-maxage=300 and reaches
+    a browser from a CDN copy whose Age is 50. How long does the browser treat it
+    as fresh?
+  options:
+  - 300 seconds, because the CDN's s-maxage also applies to the browser once the CDN has stored it
+  - 60 seconds, because the browser starts a fresh max-age countdown the moment it downloads the response
+  - Zero seconds, because any response with an Age header must be revalidated by the browser immediately
+  - About 10 seconds, because the browser must account for the 50 seconds of age the response already has
+  answer: 3
+  explanation: |
+    A shared cache uses s-maxage; a browser uses max-age, so the browser's
+    lifetime is 60 s, not 300 s (A). Each cache must account for the response's
+    existing age, so the browser does not receive a fresh 60 s just because it
+    downloaded an old CDN copy (B). With Age 50, about 10 s of freshness remain.
+    An Age header does not force immediate revalidation (C); only a response
+    already older than its freshness lifetime cannot be treated as fresh.
+  ref: concepts.md#freshness-max-age-s-maxage-and-age
+- id: caching-and-cdn-103
+  difficulty: intermediate
+  type: multi
+  tags:
+  - http
+  - cache-control
+  - cdn
+  question: |
+    Which Cache-Control directives still allow a shared cache such as a CDN to
+    store the response? Select all that apply.
+  options:
+  - public
+  - no-cache
+  - private
+  - no-store
+  answers: [0, 1]
+  explanation: |
+    public allows shared caches to store a response, subject to the other rules.
+    no-cache also allows storage, but reuse requires successful validation; it
+    means "check before reuse", not "do not keep a copy". private forbids storage
+    by shared caches while a private browser cache may keep it, and no-store
+    forbids any cache from storing the response.
+  ref: concepts.md#storage-and-revalidation-directives
+- id: caching-and-cdn-104
+  difficulty: advanced
+  tags:
+  - edge-compute
+  - ai-caching
+  - cache-keys
+  question: |
+    A team caches RAG answers at the edge with a 5 s TTL, keyed only by the
+    question text. What is wrong with this design?
+  options:
+  - Nothing, because a 5 s TTL is short enough to make any shared result safe across users and tenants
+  - The key omits inputs such as model and data version, tenant scope, and permission context, and a short
+    TTL does not fix a key that mixes users
+  - Edge platforms cannot store generated responses, so every RAG answer must be recomputed at the origin
+  - RAG answers depend only on the question text, so the key is correct but the TTL should be one year
+  answer: 1
+  explanation: |
+    API, GraphQL, and AI inference or RAG results can be cached at the edge, but
+    their keys must account for the relevant input, the model and data version,
+    the user or tenant scope, and the permission context. Running code at the edge
+    does not make personalized data safe to share, and a short TTL does not fix a
+    key that mixes users (A). Edge platforms can cache such results (C), and the
+    answer depends on more than the question text (D).
+  ref: concepts.md#edge-compute-and-partial-page-caching
+- id: caching-and-cdn-105
+  difficulty: beginner
+  tags:
+  - cdn
+  - personalization
+  - trade-offs
+  question: |
+    A product has static fingerprinted assets, public dynamic pages, and
+    personalized account pages. Which pairing matches the guidance for
+    personalized content?
+  options:
+  - Give it a long immutable lifetime like static assets, since the CDN purges personalized copies on logout
+  - Serve it from the shared edge with SWR, since a stale personalized page is harmless for a few seconds
+  - Use private caching, correct partitioning with explicit controls, safe fragment composition, or no
+    caching at all
+  - Cache it under the URL alone at the edge, since a shorter TTL keeps one user's copy from reaching another
+  answer: 2
+  explanation: |
+    Static immutable content is the easiest case, and public dynamic content may
+    use a short TTL or SWR. Personalized content needs private caching, correct
+    partitioning with explicit controls, safe fragment composition, or no caching,
+    and that choice comes before optimizing the hit ratio. An immutable lifetime
+    (A) and shared SWR (B) risk reuse across users, and a URL-only key (D) can
+    leak one user's response to another regardless of TTL.
+  ref: concepts.md#what-the-cdn-buys-and-costs
+- id: caching-and-cdn-106
+  difficulty: intermediate
+  tags:
+  - consistency
+  - race
+  - cache-aside
+  question: |
+    A writer commits V2 to the database and then deletes the cache key, exactly as
+    recommended. A reader that loaded V1 earlier then sets V1. Why did the delete
+    not prevent the stale copy?
+  options:
+  - The writer should have deleted the key before committing, since delete-then-commit removes the race entirely
+  - The delete was lost in transit, since a delete issued after a commit always races with the commit itself
+  - The TTL on V1 was too short, so the cache expired V2 and reloaded V1 from a lagging replica
+  - The key was already absent when the delete ran, and nothing stopped the reader's later SET from inserting
+    V1 with a new TTL
+  answer: 3
+  explanation: |
+    Delete-after-write avoids an older writer's value overwriting a newer one,
+    but it does not stop a slow reader from refilling an empty key with old data.
+    The delete found the key absent, so it had nothing to remove, and the reader's
+    later SET inserted V1 with a fresh TTL. The delete was not lost (B), and the
+    trace involves no replica (C). A short TTL helps the cache recover later, but
+    does not prevent this insertion.
+  ref: concepts.md#trace-the-stale-refill-race
+- id: caching-and-cdn-107
+  difficulty: expert
+  tags:
+  - consistency
+  - memcached
+  - add
+  - leases
+  question: |
+    To avoid the stale-refill race, an engineer makes the delayed reader use
+    Memcached add instead of set. Why is that not enough?
+  options:
+  - add only refuses to overwrite an existing value, so it can still insert the old V1 into the empty slot
+    left by the writer's delete
+  - add fails whenever the key has ever existed before, so legitimate refills would always be rejected
+  - add is rejected by the cache whenever any CAS token exists for the key, so a delayed refill can never use it
+  - add deletes the key first and then sets it, so it reproduces the same ordering race as a plain set
+  answer: 0
+  explanation: |
+    add avoids overwriting an existing value, but after the writer's delete the
+    slot is empty, so add can still insert old V1. CAS does not help either: the
+    reader's lookup missed, so it holds no CAS token, though add itself does not
+    require one, and it is not rejected because of tokens (C). add does not reject keys that merely existed earlier (B) or
+    delete first (D). A lease covers the gap: the miss issues a refill token, the
+    writer's invalidation revokes it, and the cache rejects the delayed fill.
+  ref: concepts.md#cas-protects-an-existing-version-a-lease-protects-the-right-to-fill
+- id: caching-and-cdn-108
+  difficulty: intermediate
+  tags:
+  - cache-poisoning
+  - security
+  - cache-keys
+  question: |
+    What is a common cause of cache poisoning in a shared cache?
+  options:
+  - A TTL that is too long, which lets correct entries remain after the source data changes
+  - An input that changes the response is missing from the cache key, so one bad fill is reused by many
+    readers
+  - An eviction policy that favors recency, which lets a burst of new keys displace hot entries
+  - A replica that lags the primary, which briefly serves an older but otherwise correct value
+  answer: 1
+  explanation: |
+    Cache poisoning means a wrong or maliciously influenced response enters the
+    cache and is reused by other requests. A common cause is a response-changing
+    input missing from the cache key, and shared caches amplify the impact because
+    one bad fill can affect many readers. A long TTL (A) and replica lag (D) cause
+    staleness of correct data, not poisoning, and recency eviction (C) is about
+    hit ratio.
+  ref: concepts.md#remember-the-full-cost
+- id: caching-and-cdn-109
+  difficulty: advanced
+  tags:
+  - what-not-to-cache
+  - reuse
+  - estimation
+  question: |
+    A value changes every 2 seconds, and the product allows a TTL of 1 second. It
+    receives 5,000 reads per second. Should it be cached?
+  options:
+  - No, because data that changes more often than its TTL can never produce a cache hit
+  - No, because any value updated every few seconds belongs on an authoritative path regardless of read rate
+  - Possibly yes, because about 5,000 reads land in each 1-second freshness interval, so safe reuse can
+    still be high
+  - Yes, but only with a TTL of at least 2 seconds, since a TTL shorter than the update interval wastes the
+    entry
+  answer: 2
+  explanation: |
+    Update rate alone is insufficient. Estimate reads per freshness interval: at
+    5,000 reads per second and a 1-second TTL, each cached copy can serve
+    thousands of hits, so caching may well pay off (A is wrong). Skip the cache
+    only when safe reuse is low (B overgeneralizes; the authoritative-path rule is
+    for decisions where an old answer is unacceptable). Raising the TTL to 2 s (D)
+    would break the freshness requirement.
+  ref: concepts.md#when-an-old-answer-can-make-the-business-decision-wrong
+- id: caching-and-cdn-110
+  difficulty: beginner
+  tags:
+  - layers
+  - l1
+  - trade-offs
+  question: |
+    A global configuration value is read thousands of times per second inside
+    every application instance. Which layer and policy fit it best?
+  options:
+  - A CDN with a versioned URL and a one-year immutable lifetime for every lookup
+  - A private browser cache marked private with a long lifetime on each user's device
+  - The database buffer pool, relying on shared_buffers to keep the row in memory
+  - A local L1 cache such as Caffeine, with a short TTL, local single-flight, and optional pub/sub invalidation
+  answer: 3
+  explanation: |
+    Extremely hot values read repeatedly within every instance belong in a local
+    L1 cache, often Caffeine, with a short TTL, local single-flight, and optional
+    pub/sub invalidation. A CDN (A) and a browser cache (B) sit on the client path
+    and do not serve server-side lookups. The buffer pool (C) still costs a
+    database round trip per read.
+  ref: concepts.md#choose-where-the-reusable-copy-belongs
+- id: caching-and-cdn-111
+  difficulty: advanced
+  tags:
+  - resilience
+  - circuit-breaker
+  - load-shedding
+  question: |
+    During a cache outage, a team relies on a circuit breaker and load shedding
+    to protect the database. Which statement about these mechanisms is accurate?
+  options:
+  - Neither creates extra database capacity, so the fallback path still needs a load budget
+  - A circuit breaker keeps sending every request to the failing dependency until it recovers
+  - Load shedding protects the database by retrying every rejected request immediately
+  - Both apply only between HTTP microservices and never to a database
+  answer: 0
+  explanation: |
+    A circuit breaker stops repeatedly calling a failing dependency according to a
+    defined recovery policy (B is wrong), and load shedding rejects
+    or degrades some work to protect the rest rather than retrying it (C is wrong). Neither creates extra
+    database capacity, so the fallback path still needs a load budget, such as
+    bounded fallback concurrency. They apply to any dependency, including a
+    database (D).
+  ref: concepts.md#specify-what-happens-when-the-cache-fails
+- id: caching-and-cdn-112
+  difficulty: beginner
+  tags:
+  - capacity
+  - quant
+  - hit-ratio
+  question: |
+    A service serves 80,000 reads per second at peak with a 95% hit ratio. How
+    many reads per second reach the database, and what is the upper bound if the
+    cache disappears entirely?
+  options:
+  - 400 reads per second, rising to about 8,000 without the cache
+  - 4,000 reads per second, rising to about 80,000 without the cache
+  - 4,000 reads per second, rising to about 8,000 without the cache
+  - 76,000 reads per second, rising to about 80,000 without the cache
+  answer: 1
+  explanation: |
+    Misses are 80,000 x 0.05 = 4,000 database reads per second. If the cache
+    disappears, the upper-bound read demand becomes the full 80,000 before any
+    protection or shedding, 20 times the normal database read load. 76,000 (D) is
+    the number of hits, and 400 and 8,000 (A, C) misplace a decimal.
+  ref: concepts.md#size-the-cache-and-state-the-assumption
+- id: caching-and-cdn-113
+  difficulty: intermediate
+  tags:
+  - write-around
+  - invalidation
+  - correctness
+  question: |
+    A service uses write-around with cache-aside reads. An update changes a
+    product that is already cached. What must the write path still do?
+  options:
+  - Nothing, because write-around means the cache is never involved in any write
+  - Write the new value into the cache, because write-around populates the cache on every update
+  - Flush the entire cache, because write-around cannot target a single cached key
+  - Invalidate or refresh the existing cached copy, or readers keep getting a stale hit
+  answer: 3
+  explanation: |
+    Write-around skips populating the cache just because a write occurred, but
+    bypassing population does not mean bypassing correctness (A is wrong). If the
+    update changes an item that is already cached, invalidate or refresh that
+    copy, otherwise write-around leaves a stale hit. Populating on every write (B)
+    is write-through behavior, and a full flush (C) is unnecessary because the
+    affected key can be deleted on its own.
+  ref: concepts.md#write-around
+- id: caching-and-cdn-114
+  difficulty: intermediate
+  tags:
+  - stampede
+  - mitigations
+  - judgment
+  question: |
+    Nonexistent keys keep reaching the backend, and separately a popular key is
+    approaching expiry. Which pairing of protections matches those two failures?
+  options:
+  - TTL jitter for the nonexistent keys; controlled warming for the key nearing expiry
+  - Negative caching with a maintained Bloom filter for the nonexistent keys; early recomputation or
+    background refresh for the key nearing expiry
+  - Single-flight for the nonexistent keys; SWR with no grace limit for the key nearing expiry
+  - Controlled warming for the nonexistent keys; TTL jitter for the key nearing expiry
+  answer: 1
+  explanation: |
+    The protections answer different failures. Nonexistent keys repeatedly
+    reaching the backend call for negative caching and a maintained Bloom filter.
+    A popular key approaching expiry calls for early recomputation or background
+    refresh. TTL jitter (A, D) spreads many keys expiring together, not one key.
+    Warming (A, D) fixes a cold cache after a restart. SWR needs a defined grace
+    period (C), and single-flight targets many misses on one existing key.
+  ref: concepts.md#combine-protections-by-failure-type
