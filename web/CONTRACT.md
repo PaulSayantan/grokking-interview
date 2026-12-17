@@ -3734,20 +3734,27 @@ TrueTime commit-wait. Block 24 (range consensus) carries a quorum-geography glob
 illustrative placements. Its specs were built from an uncommitted rewrite of that topic's prose,
 by the owner's choice.
 
+Topic 5, `cap-theorem-and-consistency`, replaces all 14 of its Mermaid blocks and adds seven
+simulations: majority under a partition, G-Counter and PN-Counter merges (with an illustrative
+escrow split), a vector-clock comparator, Cassandra consistency levels across one or two data
+centers, the new-old inversion and its read write-back, Merkle-tree repair, and session
+guarantees. Block 1 (CAP partition) and block 13 (LOCAL_QUORUM in us-east and eu-west) carry
+globes.
+
 ### 17.1 Files
 
 | File | Role |
 |---|---|
 | `src/diagrams/schema.ts` | Spec types per family (`flow`, `ladder`, `nines`, `saturation`, `sequence`, `state`, `sim`) and `validateSpec(spec, topic, stem)`, which also checks text fit and route safety |
 | `src/diagrams/text.ts` | `textWidth`, `wrap`: the width estimate `validateSpec` uses to reject text that overflows its box (title 13.5px semibold, other lines 11px mono at 0.6em, 20px of padding) |
-| `src/diagrams/sim/*.ts` | Pure simulation math (`scaling`, `ring`, `maglev`, `capacity`, `overload`, `arena`, `geo`, `cache`, `db`), shared by the build renderers, the client and the 3D views |
+| `src/diagrams/sim/*.ts` | Pure simulation math (`scaling`, `ring`, `maglev`, `capacity`, `overload`, `arena`, `geo`, `cache`, `db`, `consistency`), shared by the build renderers, the client and the 3D views |
 | `src/diagrams/hash.ts` | `normalizeMermaid`, `mermaidHash`. Build time only (`node:crypto`). |
 | `src/diagrams/math.ts` | The source's formulas and the plot geometry. Pure, shared by the renderers and the client, so the static figure and the live one agree. |
 | `src/diagrams/registry.ts` | `import.meta.glob("./system-design/*/*.ts")` → `SPECS`, `byHash(topic, hash)`, `anchored(topic)` |
-| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers, the optional 2D/3D toggle) plus one renderer per family. `graph.ts` holds the shared node/edge markup and orthogonal routing; `sim.ts` dispatches to `sim-<kind>.ts`; `sim-cache.ts` holds topic 3's six cache sims and `sim-db.ts` topic 4's nine. Each is a pure function from spec to HTML string and is deterministic. |
+| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers, the optional 2D/3D toggle) plus one renderer per family. `graph.ts` holds the shared node/edge markup and orthogonal routing; `sim.ts` dispatches to `sim-<kind>.ts`; `sim-cache.ts` holds topic 3's six cache sims, `sim-db.ts` topic 4's nine and `sim-consistency.ts` topic 5's seven. Each is a pure function from spec to HTML string and is deterministic. |
 | `src/diagrams/system-design/<topic>/<stem>.ts` | One spec per figure. A replacement is named `NN-…`; a new figure is named `new-…`. |
 | `plugins/rehype-mermaid.mjs` | Replaces a matching block with `renderSpec(spec)` and inserts the anchored specs (§17.3) |
-| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. Sims and 3D views load as lazy chunks from `src/scripts/dg/` (`index.ts` maps each sim kind to its module, e.g. the six cache kinds to `cache.ts` and the nine database kinds to `db.ts`; `globe.ts` and `bars3d.ts` are the WebGL views). |
+| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. Sims and 3D views load as lazy chunks from `src/scripts/dg/` (`index.ts` maps each sim kind to its module, e.g. the six cache kinds to `cache.ts` and the nine database kinds to `db.ts`, the seven consistency kinds to `consistency.ts`; `globe.ts` and `bars3d.ts` are the WebGL views). |
 | `scripts/diagram-blocks.mjs` | `node scripts/diagram-blocks.mjs <topic> [--json] [--only 3,7-9]`: every Mermaid block with its index, line, hash, heading and the spec that claims it |
 | `src/styles/diagrams.css` | The Instrument look: tokens only (§8), so every theme and accent applies |
 
@@ -3834,6 +3841,12 @@ Every figure has this shape:
       `dg-rl`, `dg-fo`, `dg-tt`. Their canvases are HTML, not SVG: cards and bars sized by a
       `--w` custom property, with `@container dg` rules for phones, so no narrow SVG is needed.
       Data the client needs beyond control attributes sits in a JSON `data-sim-data` attribute.
+    - Topic 5 kinds: `majority`, `gcounter`, `vclock`, `cl`, `inversion`, `merkle`, `session`,
+      prefixed `dg-mj`, `dg-gc`, `dg-vc`, `dg-cl`, `dg-inv`, `dg-mk`, `dg-ss`, with HTML canvases
+      like topic 4. The client redraws a canvas body by calling the same exported view function
+      the build used. Controls that only apply to one panel sit in a `display: contents` wrapper
+      that is `hidden` when the panel is not shown. A redrawn button (a Merkle leaf) gets its
+      focus back after the redraw.
     - Prose `p`, `ol` and `li` rules are overridden with `.dg .x` selectors, since `.prose`
       styles otherwise win.
 - **3D views (D7).** A spec with `view3d` (`{ family: "globe", sites, legs, failing? }` on a flow,
@@ -3851,6 +3864,8 @@ Every figure has this shape:
     phone (block 18's Tokyo user and edge, Seoul parent) get labels on different sides.
   - The travelling packet clamps its timeline, so a mode click in mid-frame never asks a curve
     for a point outside 0–1.
+  - A failing leg `[a, b]` marks `b` red. The healthy end `a` keeps a neutral label (`is-end`),
+    so a red arc never has an unnamed end.
 - **Phones (spec §4 amendment).**
   - A figure with a `.dg-narrow` SVG gets `dg-r`. Each `.dg` is an inline-size container named
     `dg`, and at `@container dg (max-width: 600px)` the wide SVG hides and the narrow one shows.
@@ -3901,3 +3916,9 @@ Every figure has this shape:
   quoted isolation cells; 24,000 / 32 = 750 and the 24-key lower bound; 4 B+tree levels for 300 M
   rows at 500 entries per page; 16 KB / 200 B ≈ 80×; 101 calls ≈ 202 ms; 100 M feed writes; the
   100–110 ms TrueTime interval), sim validation, and block 24's globe legs.
+- **`diagrams-consistency.test.ts`**: topic 5's worked examples (the majority table 3→2/1 to
+  6→4/2 and the 2–2 split; G-Counter [5,3] = 8 and idempotent redelivery; max of totals discards
+  3; 10 − 8 − 8 = −6 and escrow; concurrent versus dominating vectors; LOCAL_QUORUM disjoint
+  across us-east and eu-west, QUORUM/QUORUM overlap at RF 3, ONE/ONE miss; the inversion and its
+  write-back; 7 Merkle comparisons for any one differing leaf of 8), sim validation, and the
+  globe legs of blocks 1 and 13.

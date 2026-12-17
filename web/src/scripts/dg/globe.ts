@@ -145,7 +145,7 @@ export function mount(fig: HTMLElement, host: HTMLElement): void {
     }
     for (const s of sites.values()) {
       s.mesh.material = markMat;
-      s.div.classList.remove("is-on", "is-bad");
+      s.div.classList.remove("is-on", "is-bad", "is-end");
     }
     const live = scene3.legs[mode] ?? [];
     const bad = scene3.failing?.[mode] ?? [];
@@ -155,6 +155,8 @@ export function mount(fig: HTMLElement, host: HTMLElement): void {
       arc.tube.material = badMat;
       sites.get(b)!.mesh.material = badMat;
       sites.get(b)!.div.classList.add("is-bad");
+      // The healthy end of a failing leg keeps a neutral label, so the red arc is never unnamed.
+      sites.get(a)!.div.classList.add("is-end");
     }
     legs = live.map(([a, b]) => {
       const arc = arcFor(a, b);
@@ -218,7 +220,7 @@ export function mount(fig: HTMLElement, host: HTMLElement): void {
     for (const s of sites.values()) {
       s.mesh.getWorldPosition(wp);
       // Label only the sites in the current mode, and only on the near side.
-      const active = s.div.classList.contains("is-on") || s.div.classList.contains("is-bad");
+      const active = ["is-on", "is-bad", "is-end"].some((c) => s.div.classList.contains(c));
       s.label.visible = active && wp.dot(camPos) > R * R * 1.02;
     }
     renderer.render(scene, camera);

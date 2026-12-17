@@ -122,6 +122,15 @@ and 5 new domains added; counts below reflect the current READMEs.
 
 ## Session log
 
+- **Session 57 (2026-12-17) — diagram components, topic 5 (`cap-theorem-and-consistency`).**
+  All 14 Mermaid blocks replaced (two parallel spec agents plus blocks 1 and 13 by the controller)
+  and seven simulations added: majority under a partition, G-Counter and PN-Counter merges with an
+  illustrative escrow split, vector-clock comparison, Cassandra consistency levels across one or
+  two data centers, the new-old inversion and its write-back, Merkle-tree repair, and session
+  guarantees. Blocks 1 (CAP partition) and 13 (LOCAL_QUORUM across us-east and eu-west) get
+  globes; a failing globe leg now labels its healthy end. `diagrams-consistency.test.ts` pins the
+  worked examples. Next: topic 6 when the owner confirms.
+
 - **Session 56 (2026-12-17) — diagram components, topic 4 (`databases-sql-nosql-sharding-replication`).**
   Built on the owner's rewrite (`edd72ebc`): all 42 Mermaid blocks replaced (three parallel spec
   agents) and nine simulations added: quorum overlap with a sloppy-quorum miss, isolation anomalies

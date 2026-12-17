@@ -27,4 +27,11 @@ export const SIMS: Record<string, () => Promise<Init>> = {
   replag: () => import("./db").then((m) => m.initReplag),
   fanout: () => import("./db").then((m) => m.initFanout),
   truetime: () => import("./db").then((m) => m.initTrueTime),
+  majority: () => import("./consistency").then((m) => m.initMajority),
+  gcounter: () => import("./consistency").then((m) => m.initCounter),
+  vclock: () => import("./consistency").then((m) => m.initVClock),
+  cl: () => import("./consistency").then((m) => m.initCl),
+  inversion: () => import("./consistency").then((m) => m.initInversion),
+  merkle: () => import("./consistency").then((m) => m.initMerkle),
+  session: () => import("./consistency").then((m) => m.initSession),
 };

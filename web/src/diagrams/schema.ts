@@ -582,6 +582,90 @@ export interface TrueTimeSim extends SimBase {
   captions: { wait: string; safe: string };
 }
 
+/* Topic 5 (cap-theorem-and-consistency) simulations. */
+
+/** Majority and failure tolerance for N voters, and which side of a split can decide. */
+export interface MajoritySim extends SimBase {
+  sim: "majority";
+  minN: number;
+  maxN: number;
+  presets: { id: string; label: string; n: number; side: number; caption: string }[];
+}
+
+/** G-Counter merge versus max-of-totals, and a PN-Counter with optional escrow. */
+export interface CounterSim extends SimBase {
+  sim: "gcounter";
+  regions: [string, string];
+  likes0: [number, number];
+  maxLikes: number;
+  seats: number;
+  sold0: [number, number];
+  /** Region A's allocation under escrow (B gets the rest); illustrative. */
+  escrowA: number;
+  captions: { merge: string; naive: string; repeat: string; pn: string; escrow: string };
+}
+
+/** Compare two vector clocks. */
+export interface VClockSim extends SimBase {
+  sim: "vclock";
+  writers: string[];
+  max: number;
+  presets: { id: string; label: string; a: number[]; b: number[]; caption: string }[];
+  /** One caption per relation: equal, dominates, dominated, concurrent. */
+  captions: { equal: string; dominates: string; dominated: string; concurrent: string };
+}
+
+export type ConsistencyLevel = "ONE" | "TWO" | "QUORUM" | "ALL" | "LOCAL_ONE" | "LOCAL_QUORUM" | "EACH_QUORUM";
+
+/** Cassandra-style consistency levels for a write and a later read. */
+export interface ClSim extends SimBase {
+  sim: "cl";
+  topologies: {
+    id: string;
+    label: string;
+    replicas: { id: string; dc: string }[];
+    /** Where the write is coordinated, and where the read may be. */
+    writeDc: string;
+    readDcs: string[];
+    caption: string;
+  }[];
+  writeLevels: ConsistencyLevel[];
+  readLevels: ConsistencyLevel[];
+  write0: ConsistencyLevel;
+  read0: ConsistencyLevel;
+  topology0: string;
+  captions: { overlap: string; miss: string };
+}
+
+/** The new-old inversion: an in-flight write, reader X, then reader Y. */
+export interface InversionSim extends SimBase {
+  sim: "inversion";
+  /** One caption per step (start, write reaches R1, X returns, Y returns), without and with X's write-back. */
+  steps: { label: string; plain: string; repair: string }[];
+  verdicts: { inversion: string; repaired: string };
+}
+
+/** Merkle-tree comparison of two replicas over key ranges. */
+export interface MerkleSim extends SimBase {
+  sim: "merkle";
+  leaves: number;
+  diff0: number[];
+  captions: { same: string; diff: string };
+}
+
+/** Session guarantees across a fresh and a lagging replica. */
+export interface SessionSim extends SimBase {
+  sim: "session";
+  /** Primary, then replicas, each with the log position it has applied. */
+  replicas: { id: string; label: string; applied: number }[];
+  guarantees: {
+    id: string;
+    label: string;
+    caption: string;
+    routes: { id: string; label: string; target: string; returns: string; ok: boolean; text: string }[];
+  }[];
+}
+
 export type SimSpec =
   | ScalingSim
   | RingSim
@@ -604,7 +688,14 @@ export type SimSpec =
   | NPlusOneSim
   | ReplagSim
   | FanoutSim
-  | TrueTimeSim;
+  | TrueTimeSim
+  | MajoritySim
+  | CounterSim
+  | VClockSim
+  | ClSim
+  | InversionSim
+  | MerkleSim
+  | SessionSim;
 
 export type DiagramSpec = FlowSpec | LadderSpec | NinesSpec | SaturationSpec | SequenceSpec | StateSpec | SimSpec;
 
@@ -864,6 +955,56 @@ export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: s
           if (!(spec.eps0 >= 1 && spec.eps0 <= spec.maxEps && spec.t0 < spec.maxT)) p.push(`${where}: bad TrueTime inputs`);
           if (!(spec.captions.wait.trim() && spec.captions.safe.trim())) p.push(`${where}: TrueTime captions missing`);
           break;
+        case "majority":
+          if (!(spec.minN >= 2 && spec.minN <= spec.maxN && spec.presets.length)) p.push(`${where}: bad majority range`);
+          for (const q of spec.presets) if (!(q.n >= spec.minN && q.n <= spec.maxN && q.side >= 1 && q.side < q.n)) p.push(`${where}: preset ${q.id} out of range`);
+          caps(spec.presets);
+          break;
+        case "gcounter":
+          if (!(spec.likes0.every((x) => x >= 0 && x <= spec.maxLikes) && spec.sold0.every((x) => x >= 0 && x <= spec.seats))) p.push(`${where}: counter inputs out of range`);
+          if (!(spec.escrowA > 0 && spec.escrowA < spec.seats)) p.push(`${where}: escrow allocation must split the seats`);
+          if (!Object.values(spec.captions).every((c) => c.trim())) p.push(`${where}: counter captions missing`);
+          break;
+        case "vclock":
+          if (!spec.presets.length) p.push(`${where}: vclock needs a preset`);
+          for (const q of spec.presets)
+            if (!(q.a.length === spec.writers.length && q.b.length === spec.writers.length && [...q.a, ...q.b].every((x) => x >= 0 && x <= spec.max)))
+              p.push(`${where}: preset ${q.id} does not match the writers`);
+          caps(spec.presets);
+          if (!Object.values(spec.captions).every((c) => c.trim())) p.push(`${where}: vclock captions missing`);
+          break;
+        case "cl": {
+          if (!spec.topologies.some((t) => t.id === spec.topology0)) p.push(`${where}: topology0 not found`);
+          if (!(spec.writeLevels.includes(spec.write0) && spec.readLevels.includes(spec.read0))) p.push(`${where}: initial levels not offered`);
+          if (spec.topologies.length > 8 || spec.topologies.some((t) => t.replicas.length > 9)) p.push(`${where}: too many replicas to enumerate`);
+          for (const t of spec.topologies) {
+            const dcs = new Set(t.replicas.map((r) => r.dc));
+            if (!(dcs.has(t.writeDc) && t.readDcs.length && t.readDcs.every((d) => dcs.has(d)))) p.push(`${where}: topology ${t.id} names an unknown data center`);
+          }
+          caps(spec.topologies);
+          if (!(spec.captions.overlap.trim() && spec.captions.miss.trim())) p.push(`${where}: cl captions missing`);
+          break;
+        }
+        case "inversion":
+          if (spec.steps.length !== 4) p.push(`${where}: inversion needs four steps`);
+          if (spec.steps.some((s) => !(s.label.trim() && s.plain.trim() && s.repair.trim()))) p.push(`${where}: inversion step text missing`);
+          if (!(spec.verdicts.inversion.trim() && spec.verdicts.repaired.trim())) p.push(`${where}: inversion verdicts missing`);
+          break;
+        case "merkle":
+          if (!(spec.leaves >= 2 && spec.leaves <= 16 && (spec.leaves & (spec.leaves - 1)) === 0)) p.push(`${where}: leaves must be a power of two up to 16`);
+          if (!spec.diff0.every((i) => i >= 0 && i < spec.leaves)) p.push(`${where}: diff0 out of range`);
+          if (!(spec.captions.same.trim() && spec.captions.diff.trim())) p.push(`${where}: merkle captions missing`);
+          break;
+        case "session": {
+          const ids = new Set(spec.replicas.map((r) => r.id));
+          if (!spec.guarantees.length) p.push(`${where}: session needs a guarantee`);
+          for (const g of spec.guarantees) {
+            if (!g.routes.length) p.push(`${where}: guarantee ${g.id} has no routes`);
+            for (const r of g.routes) if (!ids.has(r.target)) p.push(`${where}: route ${g.id}:${r.id} targets an unknown replica`);
+          }
+          caps(spec.guarantees);
+          break;
+        }
         case "overload":
         case "bucket":
           break;

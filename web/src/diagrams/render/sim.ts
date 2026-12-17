@@ -4,6 +4,7 @@ import { renderArena } from "./sim-arena";
 import { renderBucket } from "./sim-bucket";
 import { renderEviction, renderFreshness, renderHitRatio, renderHotKey, renderJitter, renderStampede } from "./sim-cache";
 import { renderCapacity } from "./sim-capacity";
+import { renderCl, renderCounter, renderInversion, renderMajority, renderMerkle, renderSession, renderVClock } from "./sim-consistency";
 import { renderBtree, renderFanout, renderIsolation, renderNPlusOne, renderPageWrite, renderQuorum, renderReplag, renderTrueTime, renderWriteShard } from "./sim-db";
 import { renderMaglev } from "./sim-maglev";
 import { renderOverload } from "./sim-overload";
@@ -56,5 +57,19 @@ export function renderSim(spec: SimSpec): string {
       return renderFanout(spec);
     case "truetime":
       return renderTrueTime(spec);
+    case "majority":
+      return renderMajority(spec);
+    case "gcounter":
+      return renderCounter(spec);
+    case "vclock":
+      return renderVClock(spec);
+    case "cl":
+      return renderCl(spec);
+    case "inversion":
+      return renderInversion(spec);
+    case "merkle":
+      return renderMerkle(spec);
+    case "session":
+      return renderSession(spec);
   }
 }
