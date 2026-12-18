@@ -49,12 +49,15 @@ questions:
       - "Every worker in the pool processes its own copy of every message"
       - "None; messages are only stored on disk for later replay"
       - "A random number between one and the total worker count"
-      - "Exactly one worker processes it, then it is removed after acknowledgment"
+      - "One worker at a time receives it; acknowledging lets the queue remove it, though a crash or lost ack can cause redelivery"
     answer: 3
     explanation: |
-      A work queue delivers each message to exactly one competing consumer and
-      deletes it on ack. "Every worker gets every message" describes pub/sub;
-      replay-without-delete describes a log. There is no random duplication by design.
+      A work queue distributes messages among competing workers, so a job goes to one
+      worker at a time and an acknowledgment or delete tells the queue it can remove
+      it. A crash or a lost acknowledgment can lead to redelivery, which is why the
+      effect must still be safe to repeat. "Every worker gets every message" describes
+      pub/sub across subscriptions, and storing without delivering describes neither
+      model.
     ref: "concepts.md#queue-vs-pub-sub-vs-log-based-streaming"
   - id: message-queues-and-async-004
     difficulty: beginner
@@ -63,14 +66,15 @@ questions:
       What best describes the publish-subscribe delivery model?
     options:
       - "Each message is delivered to exactly one subscriber and deleted"
-      - "Each message is delivered to every subscriber, each getting its own copy"
+      - "Each event reaches every matching subscription, and workers inside one subscription can still share that subscription's work"
       - "Messages are stored on the broker forever and never delivered"
       - "Only the single fastest subscriber receives each message"
     answer: 1
     explanation: |
-      Pub/sub broadcasts each message to all subscribers. One-subscriber-then-delete
-      is a queue. Neither "stored forever, never delivered" nor "fastest wins"
-      describes pub/sub.
+      Pub/sub distributes an event to each matching subscription, copying work across
+      subscriptions while still letting several workers share the work inside one
+      subscription. One-recipient-then-delete is a work queue. "Stored forever, never
+      delivered" and "fastest wins" describe no pub/sub product.
     ref: "concepts.md#queue-vs-pub-sub-vs-log-based-streaming"
   - id: message-queues-and-async-005
     difficulty: beginner
@@ -98,13 +102,15 @@ questions:
     options:
       - "Messages may be lost but are never duplicated"
       - "Each message is delivered exactly one time with no coordination"
-      - "Messages are never lost but may be delivered more than once"
+      - "An unacknowledged message stays eligible for another delivery, so it may be processed more than once"
       - "Messages are silently dropped and delivered zero times"
     answer: 2
     explanation: |
-      At-least-once guarantees no loss but permits duplicates (retry after a lost
-      ack). "May be lost, never duplicated" is at-most-once. Exactly-once requires
-      coordination and is not free. Zero delivery is not a semantic.
+      Under at-least-once, an unacknowledged record remains eligible for redelivery
+      while it is durable, retained and retryable. A worker can commit its result and
+      crash before the acknowledgment lands, so the next worker repeats the task. "May
+      be lost, never duplicated" is at-most-once. Exactly-once effects need a protocol
+      that recognizes or atomically commits the result, so they are not free.
     ref: "concepts.md#delivery-semantics-at-most-once-at-least-once-exactly-once"
   - id: message-queues-and-async-007
     difficulty: beginner
@@ -234,10 +240,11 @@ questions:
       - "HDFS"
     answer: 2
     explanation: |
-      RabbitMQ's exchanges provide rich routing, priority queues, and per-message
-      TTL. Kafka and Kinesis are log-based streams without native per-message
-      priorities; HDFS is a filesystem, not a broker.
-    ref: "concepts.md#kafka-vs-rabbitmq-vs-sqs-sns-vs-pulsar"
+      RabbitMQ routes through direct, topic, fanout and headers exchanges, lets
+      workers acknowledge or reject individual messages, and supports message TTL and
+      priority on supported queue types. Classic Kafka groups have no priority queues
+      or arbitrary per-record TTL. HDFS is a filesystem, not a broker.
+    ref: "concepts.md#kafka-and-rabbitmq"
   - id: message-queues-and-async-015
     difficulty: intermediate
     tags: [delivery-semantics, offsets]
@@ -273,7 +280,7 @@ questions:
       effect, so a replay is rejected by the unique constraint. A larger visibility
       timeout only delays redelivery; at-most-once risks losing charges entirely;
       more consumers does not prevent duplicates.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#your-own-route-commit-the-effect-and-the-dedup-marker-together"
   - id: message-queues-and-async-017
     difficulty: intermediate
     tags: [kafka, exactly-once, scope]
@@ -291,13 +298,13 @@ questions:
       transactions + read_committed). It cannot make an external DB or API
       atomic; those sinks still need idempotency. acks=0 is at-most-once, the
       opposite of EOS.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
   - id: message-queues-and-async-018
     difficulty: intermediate
     tags: [partitioning, parallelism]
     question: |
-      In a Kafka consumer group, what caps the maximum consumer parallelism for a
-      topic?
+      In a classic Kafka consumer group, what caps the maximum consumer parallelism
+      for a topic?
     options:
       - "The number of brokers in the cluster, since each broker serves exactly one consumer"
       - "The replication factor, because each replica feeds its own dedicated consumer instance"
@@ -305,9 +312,11 @@ questions:
       - "The number of topics the consumer group happens to be subscribed to at once"
     answer: 2
     explanation: |
-      Each partition is assigned to at most one consumer within a group, so
-      parallelism is capped by partition count; extra consumers sit idle. Broker
-      count, replication factor, and topic count do not set this ceiling.
+      A classic group assigns each partition to one member at a time, so twelve
+      partitions let at most twelve members consume that topic and any extra members
+      sit idle. Broker count, replication factor and topic count do not set this
+      ceiling. (Kafka's newer share groups change this one-owner rule, which is why
+      the question says classic.)
     ref: "concepts.md#consumer-groups-offsets-backpressure-and-consumer-lag"
   - id: message-queues-and-async-019
     difficulty: intermediate
@@ -330,8 +339,9 @@ questions:
     difficulty: intermediate
     tags: [sqs, fifo, throughput]
     question: |
-      A team needs strict ordering and exactly-once processing on AWS but only ~200
-      messages/sec. Which is the most appropriate and cost-effective choice?
+      A team on AWS needs strict per-group ordering and deduplication of repeated
+      sends, at only ~200 messages/sec. Which is the most appropriate and
+      cost-effective choice?
     options:
       - "SQS Standard queue"
       - "SQS FIFO queue"
@@ -339,17 +349,19 @@ questions:
       - "SNS fan-out with no queue"
     answer: 1
     explanation: |
-      SQS FIFO gives strict ordering (per message group) and exactly-once
-      processing within its 5-minute dedup window, and 300 ops/sec easily covers
-      200/sec. Standard is best-effort order with duplicates; standing up Kafka is
-      over-engineering here; SNS alone is pub/sub without ordering guarantees.
-    ref: "concepts.md#kafka-vs-rabbitmq-vs-sqs-sns-vs-pulsar"
+      SQS FIFO preserves order within a message group and deduplicates repeated sends
+      by content hash or MessageDeduplicationId within a five-minute window, and its
+      300 API transactions per second baseline covers 200 msg/s. That window protects
+      sends, not processing: a worker that deletes late can still process a delivery
+      again. Standard is best-effort order, a 100-partition Kafka cluster is
+      over-engineering, and SNS alone is fan-out without these guarantees.
+    ref: "concepts.md#sqs-sns-and-pulsar"
   - id: message-queues-and-async-021
     difficulty: intermediate
     tags: [outbox, cdc, debezium]
     question: |
-      In the outbox pattern, what is the modern, low-latency way to move rows from
-      the outbox table to the broker without polling?
+      In the outbox pattern, what moves outbox rows to the broker without polling the
+      table?
     options:
       - "Change Data Capture (e.g., Debezium tailing the DB transaction log) streaming changes to Kafka"
       - "A cron job that truncates the entire outbox table once every hour"
@@ -357,10 +369,11 @@ questions:
       - "Having the application publish directly to Kafka before committing the DB"
     answer: 0
     explanation: |
-      CDC via Debezium tails the WAL/binlog and streams outbox rows with low
-      latency and no polling. A truncating cron loses data; 2PC is slow and
-      fragile; publishing before commit reintroduces the exact dual-write
-      inconsistency the outbox avoids.
+      CDC reads committed changes from the database log (the PostgreSQL WAL or MySQL
+      binlog), and Debezium can stream them through Kafka Connect, so no relay polls
+      the table. It adds connector operations, log permissions and replication lag to
+      monitor. A truncating cron loses data, 2PC needs a coordinator and supporting
+      participants, and publishing before commit reintroduces the dual-write gap.
     ref: "concepts.md#the-outbox-pattern-and-change-data-capture"
   - id: message-queues-and-async-022
     difficulty: intermediate
@@ -396,7 +409,7 @@ questions:
       Kappa uses one streaming codebase and replays the retained log for
       reprocessing, avoiding Lambda's dual batch+speed layers and duplicated logic.
       It relies on a log for replay and is not batch-only.
-    ref: "concepts.md#batch-vs-stream-processing"
+    ref: "concepts.md#count-events-that-arrive-out-of-order"
   - id: message-queues-and-async-024
     difficulty: intermediate
     tags: [backpressure, push-pull]
@@ -410,10 +423,12 @@ questions:
       - "Push-based brokers never actually deliver messages, so a slow consumer simply has nothing to receive"
     answer: 1
     explanation: |
-      Kafka consumers pull at their own pace, so slowness shows up as lag against
-      the durable log. A naive push broker can overwhelm a slow consumer unless it
-      uses prefetch/credit limits. Kafka does not have infinite memory nor delete
-      unread data early.
+      Kafka consumers pull, so they decide how quickly to fetch and a slow one shows
+      up as lag against the retained log. That holds only if the consumer bounds its
+      own buffering: a fast poll loop can move the backlog into memory until the
+      process runs out of memory. A push broker needs a limit such as RabbitMQ's
+      basic.qos prefetch. Kafka has no infinite memory and does not delete unread data
+      early.
     ref: "concepts.md#consumer-groups-offsets-backpressure-and-consumer-lag"
   - id: message-queues-and-async-025
     difficulty: intermediate
@@ -451,7 +466,7 @@ questions:
       commits consumer offsets inside the transaction, and consumers reading only
       committed records. acks=0 is lossy, single-partition is unrelated, and
       disabling idempotence breaks the guarantee.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
   - id: message-queues-and-async-027
     difficulty: intermediate
     tags: [feed, fan-out]
@@ -467,7 +482,7 @@ questions:
       Fan-out on write pre-computes inboxes, making reads cheap but causing a write
       storm for celebrities. Expensive reads and reading followees at read time
       describe fan-out on read (pull). Hybrid designs mix both to handle whales.
-    ref: "concepts.md#fan-out-patterns"
+    ref: "concepts.md#push-and-pull-for-a-timeline"
   - id: message-queues-and-async-028
     difficulty: intermediate
     tags: [dedup, storage]
@@ -504,7 +519,7 @@ questions:
       as dead, triggering a rebalance loop even though the consumer is alive but
       slow. Fix by processing faster, reducing max.poll.records, or raising the
       interval. Disk, RF, and partition count are not the cause here.
-    ref: "concepts.md#consumer-groups-offsets-backpressure-and-consumer-lag"
+    ref: "concepts.md#three-timeouts-that-decide-when-a-member-is-dead"
   - id: message-queues-and-async-030
     difficulty: intermediate
     tags: [estimation, partitions]
@@ -533,13 +548,14 @@ questions:
       - "Pulsar has no concept of topics and instead routes purely by consumer name"
       - "Pulsar supports only a single tenant per cluster, with no multi-tenancy at all"
       - "Pulsar cannot retain messages after consumption, deleting each one on first read"
-      - "Pulsar separates serving (stateless brokers) from storage (Apache BookKeeper), enabling independent scaling"
+      - "Pulsar separates serving (brokers) from durable storage (Apache BookKeeper), so each layer can scale separately"
     answer: 3
     explanation: |
-      Pulsar's compute/storage separation (brokers + BookKeeper) lets you scale
-      serving and storage independently and aids multi-tenancy and geo-replication.
-      It has topics, retains messages, and is explicitly multi-tenant.
-    ref: "concepts.md#kafka-vs-rabbitmq-vs-sqs-sns-vs-pulsar"
+      In Pulsar, brokers handle client requests and Apache BookKeeper stores the data,
+      so serving and storage scale separately. Pulsar has topics, retains messages,
+      and offers multi-tenancy and geo-replication, so the other options describe the
+      opposite of the product.
+    ref: "concepts.md#sqs-sns-and-pulsar"
   - id: message-queues-and-async-032
     difficulty: intermediate
     tags: [sqs, retention, replay]
@@ -553,11 +569,11 @@ questions:
       - "SQS cannot sustain 30 days of throughput; store everything in a single Postgres table instead"
     answer: 1
     explanation: |
-      SQS deletes on consumption and caps retention at 14 days, so it cannot replay
-      30 days of history. A retained, replayable log (Kafka/Kinesis, ideally with
-      tiered storage) is the right tool. RabbitMQ classic queues also lack long
-      replay; SNS is pub/sub without retention.
-    ref: "concepts.md#queue-vs-pub-sub-vs-log-based-streaming"
+      SQS retention can be up to 14 days and acknowledged messages cannot be replayed
+      as a log, so 30 days of history is out of reach. A retained, replayable log such
+      as Kafka fits. RabbitMQ classic queues also remove acknowledged work, and SNS is
+      fan-out without retained history.
+    ref: "concepts.md#sqs-sns-and-pulsar"
   - id: message-queues-and-async-033
     difficulty: intermediate
     tags: [ordering, retries]
@@ -595,7 +611,7 @@ questions:
       the user's own recent write from the write path (read-your-writes) or do that
       specific write synchronously. Nothing was lost, and it is inherent to async,
       not merely a cache bug.
-    ref: "concepts.md#trade-offs-and-when-to-use-what"
+    ref: "concepts.md#when-async-messaging-hurts-deeper-failure-modes"
   - id: message-queues-and-async-035
     difficulty: intermediate
     tags: [rabbitmq, backpressure, prefetch]
@@ -630,7 +646,7 @@ questions:
       The idempotent producer dedupes retried sends on a partition within a producer
       session via producer ID and monotonic sequence numbers. It does not address
       consumer-side reprocessing, cross-cluster dupes, or external DB writes.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
   - id: message-queues-and-async-037
     difficulty: intermediate
     tags: [inbox, dedup]
@@ -721,7 +737,7 @@ questions:
       them lets a redelivery re-apply the effect (or mark without applying). Bundling
       them makes the operation atomic: on replay the unique constraint blocks the
       duplicate. It is about correctness, not connection count or broker rules.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#your-own-route-commit-the-effect-and-the-dedup-marker-together"
   - id: message-queues-and-async-042
     difficulty: advanced
     tags: [scenario, broker-choice]
@@ -736,10 +752,11 @@ questions:
       - "SNS alone, because pub/sub topics guarantee strict per-subscriber ordering and durably retain events for later reprocessing"
     answer: 2
     explanation: |
-      Kafka provides per-key ordering via partitions, replay via retention/tiered
-      storage, and very high throughput, matching all requirements. SQS Standard
-      lacks replay and strict ordering; RabbitMQ does not lead on throughput and
-      lacks native long replay; SNS is pub/sub without ordering guarantees.
+      Kafka gives per-key ordering within a partition, replay from a retained log
+      (with tiered storage for long retention), and partitioned high throughput. SQS
+      keeps at most 14 days and cannot replay acknowledged messages. RabbitMQ classic
+      queues remove acknowledged work (RabbitMQ added Streams in 3.9 for replay) and
+      their published rates are lower. SNS is fan-out, not a retained ordered log.
     ref: "concepts.md#kafka-vs-rabbitmq-vs-sqs-sns-vs-pulsar"
   - id: message-queues-and-async-043
     difficulty: advanced
@@ -759,7 +776,7 @@ questions:
       and RPC, and 40k/sec is within its range. Kafka lacks native priorities and
       per-message TTL; Kinesis shards don't do per-message priority; S3 is object
       storage, not a broker.
-    ref: "concepts.md#kafka-vs-rabbitmq-vs-sqs-sns-vs-pulsar"
+    ref: "concepts.md#kafka-and-rabbitmq"
   - id: message-queues-and-async-044
     difficulty: advanced
     tags: [repartition, ordering]
@@ -773,10 +790,11 @@ questions:
       - "It reduces the replication factor proportionally, since replicas are redistributed across the larger partition set"
     answer: 1
     explanation: |
-      Because partition assignment is hash(key) % numPartitions, adding partitions
-      remaps keys and breaks per-key ordering across the transition. This is why you
-      size partitions for peak up front. It does not delete data or change
-      replication factor, and it does not preserve ordering.
+      Partition choice follows hash(key) % numPartitions, so 42 % 8 = 2 but 42 % 16 =
+      10. An older edit can still wait in partition 2 while the deletion is read from
+      partition 10. If order matters during a repartition, drain or fence the old
+      route first, or use versions and an explicit migration rule. Adding partitions
+      does not delete data or change the replication factor.
     ref: "concepts.md#ordering-and-partitioning"
   - id: message-queues-and-async-045
     difficulty: advanced
@@ -796,7 +814,7 @@ questions:
       end-state cheaply and across heterogeneous sinks. At-least-once is not the
       only loss-avoidance mechanism, EOS does not lose data, and idempotency scales
       fine.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#where-it-breaks-the-kafka-boundary-and-the-dedup-stores-price"
   - id: message-queues-and-async-046
     difficulty: advanced
     tags: [dual-write, 2pc, tradeoff]
@@ -841,15 +859,16 @@ questions:
       In stream processing, a watermark primarily controls:
     options:
       - "Which TLS cipher suite encrypts records as they travel between the broker and the stream processor"
-      - "How long the system waits for late/out-of-order events before finalizing a window: a trade-off between completeness and latency"
+      - "The engine's estimate of event-time progress, which decides when a window can publish: a trade-off between completeness and latency"
       - "How many partitions a topic is split into, computed from the configured watermark interval"
       - "Which consumer group is assigned ownership of a given partition during a rebalance"
     answer: 1
     explanation: |
-      Watermarks decide how long to wait for stragglers before closing an event-time
-      window, trading result completeness against latency. They are unrelated to
-      encryption, partition count, or consumer-group ownership.
-    ref: "concepts.md#batch-vs-stream-processing"
+      A watermark estimates how far event time has progressed, and a window can
+      publish once the watermark passes its end. Waiting longer lets more late events
+      in (completeness) at the cost of delay (latency). It has nothing to do with
+      encryption, partition count or group ownership.
+    ref: "concepts.md#count-events-that-arrive-out-of-order"
   - id: message-queues-and-async-049
     difficulty: advanced
     tags: [fan-out, hybrid, feed]
@@ -867,7 +886,7 @@ questions:
       celebrities (avoids the write storm), merging at read time. Push and pull have
       opposite cost profiles, hybrid is not a single global inbox, and caching is
       still used.
-    ref: "concepts.md#fan-out-patterns"
+    ref: "concepts.md#push-and-pull-for-a-timeline"
   - id: message-queues-and-async-050
     difficulty: advanced
     tags: [estimation, storage]
@@ -882,9 +901,10 @@ questions:
       - "~7 PB once replicated and retained; only aggressive cross-broker sharding of each partition can hold a dataset that large"
     answer: 2
     explanation: |
-      5e9 x 500 B = 2.5 TB/day raw; x3 replication x7 days ~= 52 TB. Tiered storage
-      offloads old segments to cheap object storage, making months of retention
-      affordable. The other magnitudes are off by orders of magnitude.
+      5e9 x 500 B = 2.5 TB/day for one logical copy; x 7 days x 3 copies = 52.5 TB
+      before overhead or compression. Keeping months of segments on local disks is
+      expensive, and tiered storage moves older closed segments to object storage. The
+      other magnitudes are off by orders of magnitude.
     ref: "concepts.md#capacity-estimation-and-back-of-envelope"
   - id: message-queues-and-async-051
     difficulty: advanced
@@ -903,7 +923,7 @@ questions:
       storm). Capping attempts, backoff with jitter, and circuit breakers stop the
       amplification. The other options misdiagnose the failure or prescribe harmful
       fixes.
-    ref: "concepts.md#dead-letter-queues-retries-and-poison-messages"
+    ref: "concepts.md#retry-amplification-retry-budgets-and-metastable-failures"
   - id: message-queues-and-async-052
     difficulty: advanced
     tags: [cdc, use-cases]
@@ -1045,11 +1065,11 @@ questions:
       - "Shared"
     answer: 3
     explanation: |
-      Pulsar's Shared subscription distributes messages across multiple consumers
-      round-robin with per-message ack, i.e., queue-like semantics. Exclusive and
-      Failover give single-active-consumer streaming semantics; "Read-only" is not a
-      Pulsar subscription mode.
-    ref: "concepts.md#kafka-vs-rabbitmq-vs-sqs-sns-vs-pulsar"
+      Pulsar's Shared mode distributes individual messages among workers, which is
+      queue semantics. Exclusive and Failover keep one active consumer, and Key_Shared
+      keeps each key on one consumer at a time. "Read-only" is not a Pulsar
+      subscription mode.
+    ref: "concepts.md#sqs-sns-and-pulsar"
   - id: message-queues-and-async-060
     difficulty: advanced
     tags: [scenario, batch-vs-stream, cost]
@@ -1083,11 +1103,12 @@ questions:
       - "Increase max.poll.records so the consumer fetches larger batches and automatically skips past any records that were aborted"
     answer: 0
     explanation: |
-      read_committed makes consumers skip uncommitted/aborted records, fixing the
-      dirty read, but adds latency because the consumer waits for transaction commit
-      markers (LSO). read_uncommitted is exactly the buggy behavior; removing
-      transactional.id or bumping max.poll.records does not filter aborts.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+      read_committed makes consumers skip aborted transactional records, which fixes
+      the dirty read. The cost is delay: an open transaction can hold back later
+      records in the same partition until it resolves. read_uncommitted is the buggy
+      behavior, and removing transactional.id or raising max.poll.records filters
+      nothing.
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
   - id: message-queues-and-async-062
     difficulty: expert
     tags: [outbox, ordering, cross-aggregate]
@@ -1115,9 +1136,9 @@ questions:
       an external Elasticsearch index. A user claims the whole pipeline is now
       exactly-once end-to-end. What is the precise correction?
     options:
-      - "Correct; exactly_once_v2 extends the Kafka transaction to enroll the Elasticsearch write, so the index update commits or aborts atomically with the offsets"
+      - "Correct; setting exactly_once_v2 automatically enrolls the Elasticsearch write in the Kafka transaction, so the index update commits or aborts atomically with the offsets"
       - "You must disable EOS before writing to Elasticsearch, because the transactional producer refuses to flush records to any non-Kafka external sink"
-      - "Elasticsearch enlists as a transactional participant with Kafka via a two-phase commit connector, so the end-to-end claim holds as stated"
+      - "Correct; once exactly_once_v2 is on, Kafka coordinates Elasticsearch as a two-phase-commit participant with no connector work, so the end-to-end claim holds as stated"
       - "The EOS guarantee stops at Kafka's boundary; the Elasticsearch write is a separate side effect that must be made idempotent (e.g., deterministic document IDs / upserts) to avoid duplicates"
     answer: 3
     explanation: |
@@ -1125,7 +1146,7 @@ questions:
       of the transaction, so the write must be idempotent (deterministic IDs /
       upserts) to be effectively-once. Elasticsearch is not transactional with Kafka,
       and disabling EOS is unnecessary and counterproductive.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
   - id: message-queues-and-async-064
     difficulty: expert
     tags: [rebalance, static-membership, cooperative]
@@ -1144,7 +1165,7 @@ questions:
       cooperative/incremental rebalancing revokes only affected partitions instead of
       all of them, cutting stop-the-world pauses. Producer acks/batching, replication,
       and isolation level do not address rebalance disruption.
-    ref: "concepts.md#consumer-groups-offsets-backpressure-and-consumer-lag"
+    ref: "concepts.md#four-protocols-from-stop-the-world-to-incremental"
   - id: message-queues-and-async-065
     difficulty: expert
     tags: [scenario, ordering, poison, tradeoff]
@@ -1183,7 +1204,7 @@ questions:
       re-initialized producer bumps the epoch so a stale/zombie predecessor is
       fenced (its writes rejected), preventing duplicate transactional writes. It has
       nothing to do with compression, encryption, or removing ordering.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
   - id: message-queues-and-async-067
     difficulty: expert
     tags: [scenario, cost, at-scale]
@@ -1194,41 +1215,43 @@ questions:
       - "SQS is always cheaper at any scale because being fully managed removes servers, and per-request pricing only ever falls as monthly volume grows"
       - "There is essentially no cost difference between the two at this scale, so the team should just pick whichever product their org already has support for"
       - "Kafka is always both cheaper and simpler than SQS, since running your own brokers avoids per-message fees and needs no ongoing operational effort"
-      - "SQS minimizes ops and is great to start, but per-request cost and lack of replay can make it expensive and limiting at very high sustained volume; Kafka (or MSK) amortizes cost via batching/log storage and adds replay, at the price of operational burden"
+      - "SQS minimizes ops, but per-request cost, quotas and no replay can make it expensive and limiting at very high sustained volume; Kafka (or MSK) gives partitioned scale and replay at the price of a cluster to operate or procure"
     answer: 3
     explanation: |
-      The real trade-off is ops-simplicity/pay-per-use (SQS) versus
-      cost-amortization + replay at high sustained volume (Kafka/MSK) with more ops
-      burden. Neither is universally cheaper; managed convenience and per-request cost
-      cut opposite ways at scale, and the choice is driven by constraints, not
-      branding.
-    ref: "concepts.md#kafka-vs-rabbitmq-vs-sqs-sns-vs-pulsar"
+      The broker comparison frames this as managed service versus operated cluster:
+      SQS is a managed service with request, batching and FIFO quotas and no replay,
+      while Kafka gives partitioned scale and replay with a cluster to operate or
+      procure (MSK reduces that work). Neither is universally cheaper or simpler, so
+      the choice follows the constraints, not the org's existing product.
+    ref: "concepts.md#sqs-sns-and-pulsar"
   - id: message-queues-and-async-068
     difficulty: expert
-    tags: [saga, distributed-transaction, async]
+    tags: [outbox, cdc, event-contracts]
     question: |
-      A multi-service booking (flight + hotel + car) cannot use a distributed ACID
-      transaction. Using async messaging, which pattern maintains consistency and
-      what is its key property?
+      To avoid writing any publishing code, a team proposes running Debezium CDC
+      directly on its `orders` business table instead of capturing an outbox table.
+      What is the main trade-off?
     options:
-      - "A synchronous two-phase-commit coordinator spanning all three services, holding locks on each until every participant votes to commit the booking together"
-      - "A Saga: a sequence of local transactions coordinated via events/messages, with compensating transactions to undo prior steps on failure; it provides atomicity-like outcomes with eventual consistency, not isolation"
-      - "A single shared database table that all three services lock for the entire duration of the booking, so the whole reservation commits or rolls back as one row"
-      - "Ignore partial failures entirely, since moving the steps onto async messaging makes any individual booking step effectively impossible to fail"
+      - "Nothing changes for consumers; CDC on a business table publishes the same deliberate business events an outbox would, with less code"
+      - "Consumers now depend on the database's row-change contract instead of a deliberate business event contract, and CDC still adds connector operations, log permissions and replication lag"
+      - "CDC on a business table requires two-phase commit between PostgreSQL and Kafka, so every order write blocks on the broker"
+      - "CDC can only read an outbox table, so capturing a business table silently publishes nothing"
     answer: 1
     explanation: |
-      A Saga chains local transactions via messages, using compensations to roll back
-      completed steps on failure, achieving an all-or-nothing business outcome under
-      eventual consistency (no global isolation). 2PC and a shared lock defeat the
-      purpose of loose coupling, and failures are certainly still possible in async.
+      Capturing business tables directly can need no application publishing code, but
+      consumers then depend on the database row-change contract, so a column rename
+      becomes a consumer-facing change. Capturing the outbox table preserves a
+      deliberate business event contract. Either way CDC adds connector operations,
+      database log permissions, replication lag and log retention to monitor. It needs
+      no 2PC and can read any captured table.
     ref: "concepts.md#the-outbox-pattern-and-change-data-capture"
   - id: message-queues-and-async-069
     difficulty: expert
     tags: [ordering, dedup, version]
     question: |
-      With at-least-once delivery AND possible reordering, you must apply the LATEST
-      state per entity correctly. Which single technique handles both duplicates and
-      out-of-order updates?
+      With at-least-once delivery AND possible reordering, each update carries the
+      entity's full new state, and you must keep the LATEST state per entity. Which
+      single technique handles both duplicates and out-of-order updates?
     options:
       - "Conditional writes using a monotonically increasing version/sequence number: reject any update whose version is not newer than the stored one"
       - "A larger visibility timeout on the queue, so an in-flight update is never redelivered until the previous one has fully committed the entity"
@@ -1236,10 +1259,11 @@ questions:
       - "Increasing the consumer count to match the partitions, so every update is applied fast enough that reordering never has time to occur"
     answer: 0
     explanation: |
-      A version/sequence check (compare-and-set, reject non-newer) makes a replayed
-      duplicate a no-op AND discards a stale out-of-order update, solving both at
-      once. Visibility timeout, partition strategy, and consumer count address
-      neither reordering nor dedup semantics.
+      A version check (an update with version 7 is rejected once version 8 is stored)
+      makes a replayed duplicate a no-op and discards a stale snapshot. It works
+      because each newer snapshot supersedes older ones; ordered deltas would also
+      need a gap policy. Visibility timeout, partition assignment and consumer count
+      address neither reordering nor duplicates.
     ref: "concepts.md#idempotency-and-deduplication"
   - id: message-queues-and-async-070
     difficulty: expert
@@ -1253,11 +1277,12 @@ questions:
       - "KRaft eliminates partitions entirely, replacing them with a single Raft-managed log that all consumers in every group read from directly"
     answer: 2
     explanation: |
-      KRaft removes ZooKeeper by keeping metadata in a Raft-based quorum, and tiered
-      storage moves cold segments to object storage for cheap long retention. KRaft
-      does not add ZooKeeper, tiered storage extends (not shortens) retention, and
-      partitions remain fundamental.
-    ref: "concepts.md#kafka-vs-rabbitmq-vs-sqs-sns-vs-pulsar"
+      KRaft keeps metadata in a Kafka controller quorum that uses Raft
+      (production-ready for new clusters in 3.3, with ZooKeeper mode removed in 4.0).
+      Tiered storage moves older closed segments to a remote layer such as object
+      storage while readers still use offsets. KRaft adds no ZooKeeper, tiered storage
+      extends retention rather than shortening it, and partitions remain fundamental.
+    ref: "concepts.md#the-version-specific-truth-kraft-and-tiered-storage"
   - id: message-queues-and-async-071
     difficulty: expert
     tags: [scenario, exactly-once, external-effect]
@@ -1277,7 +1302,7 @@ questions:
       transaction makes local state effectively-once. Kafka transactions cannot cover
       an external API; disabling retries risks losing charges; and an unguarded
       two-step design double-charges on replay.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+    ref: "concepts.md#your-own-route-commit-the-effect-and-the-dedup-marker-together"
   - id: message-queues-and-async-072
     difficulty: expert
     tags: [scenario, backpressure, oom]
@@ -1303,17 +1328,18 @@ questions:
     question: |
       Which is a real, notable SQS limit a designer should account for?
     options:
-      - "Maximum message size is 256 KB and retention is at most 14 days; larger payloads use the Extended Client Library with S3"
+      - "Maximum payload is 1 MiB (raised from 256 KiB in August 2025) and retention is at most 14 days"
       - "Maximum message size is 1 GB, with retention configurable up to 90 days and no separate library needed for large payloads"
       - "Messages are retained forever by default and are only deleted once every consumer in the account has explicitly acknowledged them"
       - "FIFO queues offer unlimited throughput with no configuration, automatically scaling ordering guarantees to any producer rate"
     answer: 0
     explanation: |
-      SQS caps messages at 256 KB and retention at 14 days, with the Extended Client
-      Library (S3-backed) for larger payloads. Messages are not retained forever, and
-      FIFO throughput is bounded (300/s, 3,000 batched, up to 70k/s high-throughput
-      mode).
-    ref: "concepts.md#capacity-estimation-and-back-of-envelope"
+      AWS raised the SQS maximum payload from 256 KiB to 1 MiB for Standard and FIFO
+      in August 2025, and retention can be up to 14 days. Messages are not retained
+      forever, and FIFO throughput is bounded: a 300 API transactions per second
+      baseline, up to 3,000 messages per second with batches of 10, and
+      Region-specific high-throughput quotas.
+    ref: "concepts.md#sqs-sns-and-pulsar"
   - id: message-queues-and-async-074
     difficulty: intermediate
     tags: [pub-sub, durable-subscription]
@@ -1374,10 +1400,10 @@ questions:
     difficulty: advanced
     tags: [retry-amplification, resilience, call-graph]
     question: |
-      A logical request traverses 3 async hops, and each hop independently retries
-      up to 3 times on failure. During a partial downstream brownout, roughly how
-      much can offered load amplify at the deepest layer, and what is the core
-      lesson?
+      A logical request traverses 3 layers, and each layer allows 3 total attempts
+      (including its first try) against the layer below. During a partial downstream
+      brownout, how much can offered load amplify at the deepest layer, and what is
+      the core lesson?
     options:
       - "About 3x; retries add linearly across hops, so the deepest layer only ever sees the sum of each hop's attempts"
       - "Up to 27x (3^3); retries multiply through the call graph, so you should retry at only one layer and use a retry budget"
@@ -1385,11 +1411,11 @@ questions:
       - "About 6x; each hop simply doubles the offered load, so three hops yield roughly two times three attempts"
     answer: 1
     explanation: |
-      Retries multiply multiplicatively through a call graph: 3 hops x 3 attempts =
-      up to 3^3 = 27 downstream attempts per logical request. The lesson is to retry
-      at a single layer and bound total retry load with a budget, not to retry at
-      every hop. Amplification is multiplicative, not linear or doubling, and the
-      queue does not neutralize it.
+      Each upper-layer retry starts a fresh lower-layer retry sequence, so attempts
+      multiply: 3 x 3 x 3 = 27 attempts at the deepest service for one original
+      request. The lesson is to give one layer ownership of retries and bound retry
+      load with a budget. Amplification is multiplicative, not additive, and a queue
+      between layers does not neutralize it.
     ref: "concepts.md#retry-amplification-retry-budgets-and-metastable-failures"
   - id: message-queues-and-async-078
     difficulty: expert
@@ -1467,7 +1493,7 @@ questions:
       max.poll.interval.ms (the max gap between poll calls), so the coordinator evicts
       the consumer as stuck. Fix by shrinking batches (max.poll.records) or raising
       the poll interval. The other timeouts and remedies are unrelated.
-    ref: "concepts.md#rebalance-protocols-storms-and-mitigation"
+    ref: "concepts.md#three-timeouts-that-decide-when-a-member-is-dead"
   - id: message-queues-and-async-082
     difficulty: advanced
     tags: [rebalance, cooperative, static-membership]
@@ -1481,13 +1507,13 @@ questions:
       - "read_committed isolation combined with transactions, so the coordinator can skip reassigning partitions for consumers that only read committed records"
     answer: 1
     explanation: |
-      Cooperative/incremental rebalancing revokes only the partitions that must move
-      (not all of them), and static membership lets a pod that rejoins within
-      session.timeout.ms reclaim its partitions with no rebalance at all -- exactly
-      what smooths rolling deploys. Eager rebalancing is the stop-the-world default
-      you want to avoid; producer/isolation settings do not affect rebalance
-      disruption.
-    ref: "concepts.md#rebalance-protocols-storms-and-mitigation"
+      Cooperative assignment (CooperativeStickyAssignor) keeps assignments where
+      possible and revokes only partitions that must move. Static membership
+      (group.instance.id) lets a briefly restarted member recover its assignment
+      without a full rebalance if it returns in time. Eager assignment revokes
+      everything and is what you want to avoid; producer acks and isolation level do
+      not affect rebalances.
+    ref: "concepts.md#four-protocols-from-stop-the-world-to-incremental"
   - id: message-queues-and-async-083
     difficulty: expert
     tags: [static-membership, failover, tradeoff]
@@ -1505,7 +1531,7 @@ questions:
       genuinely dead member's partitions are not reassigned until session.timeout.ms
       elapses -- delaying failover. That is the trade-off against smoother restarts:
       it does not corrupt offsets, lose data, or disable cooperative rebalancing.
-    ref: "concepts.md#rebalance-protocols-storms-and-mitigation"
+    ref: "concepts.md#four-protocols-from-stop-the-world-to-incremental"
   - id: message-queues-and-async-084
     difficulty: advanced
     tags: [log-vs-queue, ack-model]
@@ -1528,20 +1554,21 @@ questions:
     difficulty: advanced
     tags: [log-vs-queue, redelivery]
     question: |
-      In a Kafka partition, you process offset 4 successfully but offset 3 (earlier)
-      failed. Why can't you simply "ack 4 and leave 3 for later" like a queue would?
+      In a classic Kafka consumer group, you process offset 4 successfully but offset
+      3 (earlier) failed. Why can't you simply "ack 4 and leave 3 for later" like a
+      queue would?
     options:
-      - "Because a committed offset is monotonic: committing offset 4 implies 0-4 are done, so you cannot durably mark 4 complete while 3 is outstanding"
+      - "Because the committed offset is a resume position, not a per-record ack: committing past 4 tells the group everything before that position is handled, which would skip pending offset 3"
       - "Because Kafka automatically deletes offset 3 the moment a later offset is committed, so there is nothing left to reprocess for the failed record"
       - "Because a failed offset like 3 is automatically relocated to a different partition for retry, so it is no longer available on the original partition"
-      - "You can do exactly this; Kafka natively supports per-message selective acknowledgment, letting you ack 4 and leave 3 pending just like a queue"
+      - "You can do exactly this; classic consumer groups natively support per-record selective acknowledgment, letting you ack 4 and leave 3 pending just like a queue"
     answer: 0
     explanation: |
-      A log tracks one monotonic committed offset per partition, so committing 4
-      asserts everything through 4 is handled -- there is no per-message selective
-      ack. Redelivery means rewinding the cursor and reprocessing the tail. Kafka
-      does not auto-delete or relocate a single offset, and it has no native
-      per-message selective ack.
+      A classic group commits where to resume, not which records finished, so
+      committing a position assumes all earlier work is done. With offset 3 pending
+      you can commit only 3, and a crash then replays 4 as well. Kafka does not delete
+      or relocate a single offset. Per-record acknowledgment exists only in the newer
+      share groups, not in a classic group.
     ref: "concepts.md#the-log-versus-queue-distinction-at-depth"
   - id: message-queues-and-async-086
     difficulty: advanced
@@ -1581,7 +1608,7 @@ questions:
       informs how many concurrent in-flight messages, visibility-timeout sizing, and
       buffer depth to provision. It is not the arrival rate, the service time, or a
       replication setting.
-    ref: "concepts.md#capacity-estimation-and-back-of-envelope"
+    ref: "concepts.md#littles-law-and-why-a-busy-queue-explodes"
   - id: message-queues-and-async-088
     difficulty: expert
     tags: [utilization, queueing-theory, latency]
@@ -1601,7 +1628,7 @@ questions:
       no slack, so a small arrival-rate bump produces a large latency jump. Latency is
       very much utilization-dependent; it is not a partition count issue, and high
       utilization increases, not decreases, queueing delay.
-    ref: "concepts.md#capacity-estimation-and-back-of-envelope"
+    ref: "concepts.md#littles-law-and-why-a-busy-queue-explodes"
   - id: message-queues-and-async-089
     difficulty: expert
     tags: [littles-law, backlog, capacity]
@@ -1620,7 +1647,7 @@ questions:
       capacity or load shedding will. Buffers absorb bursts, not sustained overload.
       Disabling idempotency, shortening retention, or single-partitioning do not add
       throughput and can cause loss.
-    ref: "concepts.md#capacity-estimation-and-back-of-envelope"
+    ref: "concepts.md#littles-law-and-why-a-busy-queue-explodes"
   - id: message-queues-and-async-090
     difficulty: advanced
     tags: [schema-evolution, compatibility]
@@ -1666,15 +1693,16 @@ questions:
       poison messages, compared to publishing ad-hoc JSON?
     options:
       - "It transparently compresses every message with Snappy so undersized or malformed payloads are padded to a valid frame and therefore never fail deserialization"
-      - "It rejects an incompatible schema at publish time (fail fast at the producer) instead of letting malformed data poison every consumer at read time"
+      - "It rejects registration of an incompatible schema, so an integrated producer fails before publishing instead of consumers discovering the break at read time"
       - "It guarantees exactly-once delivery by assigning each validated schema a transactional ID the broker uses to deduplicate every message written under it"
       - "It removes the need for consumers to deserialize anything by delivering messages as fully materialized native objects resolved from the registered schema on the broker side"
     answer: 1
     explanation: |
-      A registry validates the producer's schema against the compatibility policy and
-      rejects incompatible writes up front, so the failure surfaces at the producer
-      rather than as a read-time poison message across all consumers. It is not about
-      compression, exactly-once, or skipping deserialization.
+      A schema registry stores versions and can reject registration of an incompatible
+      one, so a producer that integrates with it fails early. Enforcement at publish
+      time depends on that producer integration or broker-side validation: the
+      registry does not inspect messages sent around it. It does not compress,
+      deduplicate, or remove deserialization.
     ref: "concepts.md#schema-evolution-and-message-contracts"
   - id: message-queues-and-async-093
     difficulty: advanced
@@ -1742,15 +1770,16 @@ questions:
     options:
       - "The message is permanently lost the moment the timeout elapses, and the only fix is to shorten the visibility timeout so it expires before the consumer can stall on it"
       - "Nothing happens; SQS silently extends the timeout and waits indefinitely for the in-flight consumer to finish, so no other consumer can ever pick the message up"
-      - "The message becomes visible again and is redelivered/processed concurrently (a duplicate); fix by extending the visibility timeout to exceed p99 processing time, or heartbeat via ChangeMessageVisibility while working"
+      - "The message becomes visible again and a second worker can process it concurrently (a duplicate); set the timeout from measured processing time plus room for deletion, or extend it while working with ChangeMessageVisibility"
       - "The queue automatically converts to FIFO mode on the slow message so redelivery is serialized behind it, guaranteeing the original consumer finishes before any duplicate runs"
     answer: 2
     explanation: |
-      If processing outlasts the visibility timeout, SQS makes the message visible
-      again and another consumer picks it up, causing duplicate processing. The fixes
-      are to set the timeout above p99 processing time or to extend it dynamically with
-      ChangeMessageVisibility (a heartbeat). The message is not lost, SQS does not wait
-      forever, and it does not switch to FIFO.
+      A received SQS message is hidden for the visibility timeout. If processing
+      outlasts it, the message becomes visible and another worker may receive it while
+      the first is still running. Size the timeout from measured processing times with
+      room for deletion, or extend it with ChangeMessageVisibility (up to 12 hours
+      from the receive). The message is not lost, SQS does not wait forever, and it
+      does not switch to FIFO.
     ref: "concepts.md#delivery-semantics-at-most-once-at-least-once-exactly-once"
   - id: message-queues-and-async-097
     difficulty: expert
@@ -1820,16 +1849,16 @@ questions:
       topic. What second-order effect must you plan for?
     options:
       - "Redrive is instantaneous and free of side effects, because the broker moves the 10,000 messages back atomically in their original positions without adding any load to live consumers"
-      - "The redriven messages re-enter out of their original order and mixed with live traffic, so consumers must be idempotent and tolerate reordering; a redrive surge can also spike lag/load, so throttle it"
+      - "The redriven messages re-enter mixed with live traffic and a later event for the same key may overtake them, so consumers must be idempotent and tolerate reordering; a redrive surge can also spike lag/load, so throttle it"
       - "Redrive guarantees the messages process in original order, since the DLQ preserves their initial offsets and re-injects them ahead of any live traffic on the main topic"
       - "Redrive deletes the main topic's live messages, because re-injecting the DLQ backlog overwrites the current head of the partition and purges anything published during the outage"
     answer: 1
     explanation: |
-      Redriven messages rejoin later and interleaved with current traffic, so ordering
-      relative to their original position is lost and consumers must be idempotent; the
-      sudden volume can also spike lag, so throttle the redrive. It is neither
-      instantaneous/side-effect-free, order-preserving, nor destructive to live
-      messages.
+      Redriven messages rejoin later and interleaved with current traffic, so a later
+      event for the same key may overtake them. Redrive also increases load and can
+      repeat old effects, so consumers must be idempotent and the redrive rate
+      throttled. It is neither instantaneous/side-effect-free, order-preserving, nor
+      destructive to live messages.
     ref: "concepts.md#dead-letter-queues-retries-and-poison-messages"
   - id: message-queues-and-async-101
     difficulty: expert
@@ -1839,18 +1868,19 @@ questions:
       and throughput drops noticeably. Which explanation and mitigation are most
       accurate?
     options:
-      - "Transactions add coordinator round-trips and commit-marker overhead, and read_committed consumers wait for commit markers; mitigate by batching more work per transaction (fewer, larger commits) to amortize the cost"
+      - "Transactions add a coordinator, markers and a commit round trip, and open transactions can hold back read_committed readers; the cost depends on record size and commit interval, so measure at your required settings"
       - "EOS should increase throughput because transactional batching coalesces writes, so the observed drop must be an unrelated network bug rather than a cost of transactions"
       - "Reduce throughput loss by committing a transaction after every single record, so each commit stays tiny and the coordinator overhead per message is minimized"
       - "Disable the idempotent producer to speed transactions up, since dropping the per-partition sequence-number bookkeeping removes the main overhead slowing the transactional path"
     answer: 0
     explanation: |
-      Transactions incur coordinator interactions and commit markers, and
-      read_committed consumers await those markers, all of which cost throughput; you
-      amortize it by doing more records per transaction (fewer, larger commits). EOS
-      does not increase throughput, per-record commits maximize overhead, and
-      disabling idempotence breaks EOS entirely.
-    ref: "concepts.md#how-exactly-once-is-really-achieved"
+      A Kafka transaction has a coordinator, markers and a commit round trip, and open
+      transactions and rebalances can increase consumer lag. Measured costs vary by
+      test: about 3% in one 1 KB producer benchmark, and about 15% (1 KB) to 30%
+      (100-byte records) in a Kafka Streams test with a 100 ms commit interval.
+      Committing after every record maximizes that overhead, and disabling idempotence
+      breaks the guarantee.
+    ref: "concepts.md#where-it-breaks-the-kafka-boundary-and-the-dedup-stores-price"
   - id: message-queues-and-async-102
     difficulty: advanced
     tags: [poison-message, validation, dlq]
@@ -1925,7 +1955,7 @@ questions:
       workers just to keep up; you provision above that (headroom) so utilization stays
       under 1, because queueing delay explodes as rho approaches 1. 4,000 and 20 are
       arithmetic errors, and a single worker cannot sustain 4,000 msg/s at 50 ms each.
-    ref: "concepts.md#capacity-estimation-and-back-of-envelope"
+    ref: "concepts.md#littles-law-and-why-a-busy-queue-explodes"
   - id: message-queues-and-async-106
     difficulty: advanced
     tags: [schema-evolution, field-rules]
@@ -1992,17 +2022,18 @@ questions:
       fix?
     options:
       - "More consumers always help, so the autoscaler is behaving correctly; keep adding instances well past the partition count and each extra consumer will still claim a share of the load and push net throughput steadily higher under pressure"
-      - "Each scale event triggers a rebalance that pauses the group, so flapping membership spends more time rebalancing than consuming; fix with cooperative rebalancing, static membership, stabilization windows/cooldowns, and scaling on lag rather than twitchy CPU"
+      - "Each scale event triggers a rebalance that pauses the group, so flapping membership spends more time rebalancing than consuming; fix with cooperative rebalancing, static membership and scaling cooldowns, and watch rebalance rate alongside lag"
       - "The brokers are simply undersized for the offered load, so the fix is to keep adding partitions at a steady rate throughout the spike, giving the autoscaled consumers more lanes and eliminating the rebalance-driven throughput loss"
       - "Throughput here is fundamentally capped by the topic's replication factor, so lowering it frees broker bandwidth and lets the aggressive autoscaling translate directly into higher net consumption under load"
     answer: 1
     explanation: |
-      Frequent membership changes cause repeated rebalances that pause consumption, so
-      aggressive autoscaling can reduce net throughput. Stabilize it with cooperative
-      rebalancing, static membership, scaling cooldowns/stabilization windows, and a
-      lag-based (not jumpy CPU) metric. Adding consumers beyond partitions or changing
-      RF does not address rebalance thrash.
-    ref: "concepts.md#rebalance-protocols-storms-and-mitigation"
+      Every membership change triggers reassignment, so autoscaling that repeatedly
+      adds and removes members near one threshold can cut net throughput. Use
+      cooperative assignment and static membership, avoid flapping, and track
+      rebalance rate, time unavailable, processing duration and lag together.
+      Consumers past the partition count sit idle, and replication factor does not
+      cause rebalance thrash.
+    ref: "concepts.md#four-protocols-from-stop-the-world-to-incremental"
   - id: message-queues-and-async-110
     difficulty: advanced
     tags: [log-vs-queue, fan-out, replay]
@@ -2024,3 +2055,1217 @@ questions:
       the entire history. Logs support many consumer groups, and synchronous calls are
       irrelevant to the need.
     ref: "concepts.md#the-log-versus-queue-distinction-at-depth"
+  - id: message-queues-and-async-111
+    difficulty: intermediate
+    tags: [load-leveling, capacity, backlog]
+    question: |
+      Jobs normally arrive at 100 per second and workers complete 200 per second. A
+      30-second burst arrives at 1,000 per second. How large is the backlog when the
+      burst ends, and how long does it take to clear once traffic returns to 100 per
+      second?
+    options:
+      - "About 30,000 jobs, cleared in about 300 seconds, because the workers stall during the burst"
+      - "About 24,000 jobs, cleared in about 120 seconds, because the fleet drains at its full 200 per second"
+      - "About 27,000 jobs, cleared in about 135 seconds, because only arrivals above the normal 100 per second count"
+      - "About 24,000 jobs, cleared in about another 240 seconds"
+    answer: 3
+    explanation: |
+      During the burst the queue grows by arrivals minus completions: (1,000 - 200) x
+      30 = 24,000. Afterwards arrivals continue at 100 per second, so the fleet has
+      only 100 spare completions per second: 24,000 / 100 = 240 seconds. Draining at
+      the full 200 ignores the arrivals that keep coming, and the workers do not stop
+      during the burst.
+    ref: "concepts.md#why-asynchronous-messaging-and-when-it-hurts"
+  - id: message-queues-and-async-112
+    difficulty: beginner
+    tags: [sync-vs-async, job-status]
+    question: |
+      An image resize takes several minutes after upload. What should the upload API
+      return to the user?
+    options:
+      - "Hold the HTTP request open until the resize completes, since an accepted job and a completed job mean the same thing"
+      - "A job ID right away, with status exposed by polling, a callback, or a WebSocket"
+      - "A final success response as soon as the job is enqueued, since a durable handoff means the resize has succeeded"
+      - "Publish a request and block on a reply queue, which removes failure paths compared with a direct call"
+    answer: 1
+    explanation: |
+      An accepted job and a completed job mean different things. For minutes-long
+      work, return a job ID and let the user check status by polling, callback or
+      WebSocket. Blocking on a reply queue adds a broker hop and more failure paths,
+      and enqueueing does not mean the resize succeeded.
+    ref: "concepts.md#why-asynchronous-messaging-and-when-it-hurts"
+  - id: message-queues-and-async-113
+    difficulty: beginner
+    tags: [kafka, offsets]
+    question: |
+      In Kafka, what does a consumer group's committed offset for a partition record?
+    options:
+      - "The broker position at which records for that group will be deleted"
+      - "The next position the group will resume reading from"
+      - "The highest offset any producer has written to the partition"
+      - "A list of the individual records the group has acknowledged"
+    answer: 1
+    explanation: |
+      The committed group offset records the next position to resume from: a worker
+      that processed offset 40 commits 41. Retention does not depend on it, a classic
+      group has no per-record acknowledgment list, and the highest written offset is
+      the end offset, which lag compares against.
+    ref: "concepts.md#queue-vs-pub-sub-vs-log-based-streaming"
+  - id: message-queues-and-async-114
+    difficulty: intermediate
+    tags: [log, queue, choosing]
+    question: |
+      A search index must be rebuilt after a schema change by reprocessing every past
+      order, and a separate email job needs per-message retry. Which pairing fits?
+    options:
+      - "A work queue for both, because acknowledged items can be read again for the rebuild"
+      - "A retained log for both, because its partition cursor isolates one failed email from the rest"
+      - "Pub/sub for both, because every subscription retains full history by default"
+      - "A retained log for the search rebuild and a work queue for the email jobs"
+    answer: 3
+    explanation: |
+      A rebuild needs history, which a retained log keeps independently of who has
+      read it. An email job benefits more from per-message retry than from history,
+      which a queue gives. Acknowledged queue items are usually gone, a log cursor
+      does not isolate a single failure, and pub/sub retains history only when the
+      product supports replay.
+    ref: "concepts.md#what-each-model-costs-history-ordering-and-operations"
+  - id: message-queues-and-async-115
+    difficulty: intermediate
+    tags: [log, retention, consumer-lag]
+    question: |
+      In a retained log, what does a consumer group that reads far slower than the
+      others cost?
+    options:
+      - "Nothing, because the broker stores a separate copy of the log for each group that waits indefinitely"
+      - "It still uses read bandwidth, and if it falls far enough behind, its unread records can age out of retention"
+      - "It makes the broker delete records the faster groups have not yet read"
+      - "It forces producers to stop appending until the slow group catches up"
+    answer: 1
+    explanation: |
+      Groups share one retained log, so a slow reader adds read work and can fall
+      outside retention, losing records it never read. The broker keeps no per-group
+      copy, does not throttle producers for a slow group, and retention is by time or
+      size, not by another group's progress.
+    ref: "concepts.md#what-each-model-costs-history-ordering-and-operations"
+  - id: message-queues-and-async-116
+    difficulty: beginner
+    tags: [rabbitmq, routing, exchanges]
+    question: |
+      Which RabbitMQ exchange type routes a message by matching its routing key
+      against a pattern such as `order.*.eu`?
+    options:
+      - "A topic exchange"
+      - "A direct exchange"
+      - "A fanout exchange"
+      - "A headers exchange"
+    answer: 0
+    explanation: |
+      A topic exchange matches a pattern. A direct exchange needs an exact routing
+      key, a fanout exchange sends to all bindings regardless of key, and a headers
+      exchange matches configured headers instead of the routing key.
+    ref: "concepts.md#kafka-and-rabbitmq"
+  - id: message-queues-and-async-117
+    difficulty: intermediate
+    tags: [rabbitmq, replication, streams]
+    question: |
+      Which statement about RabbitMQ replication and replay is accurate?
+    options:
+      - "Quorum queues replicate through a ZooKeeper ensemble, and RabbitMQ offers no replay of any kind"
+      - "Quorum queues replicate data using Raft, and RabbitMQ 3.9 introduced Streams for retained, replayable logs"
+      - "Streams replaced exchanges in 3.9, so routing keys no longer apply to RabbitMQ messages"
+      - "Classic queues keep acknowledged messages for replay, which is why Streams were never added"
+    answer: 1
+    explanation: |
+      Quorum queues use Raft to replicate data, and Streams (since 3.9) add retained,
+      replayable logs. RabbitMQ uses no ZooKeeper, classic queues remove acknowledged
+      work, and exchanges still route messages.
+    ref: "concepts.md#kafka-and-rabbitmq"
+  - id: message-queues-and-async-118
+    difficulty: intermediate
+    tags: [sqs, fifo, throughput]
+    question: |
+      An SQS FIFO queue partition outside high-throughput mode has a baseline of 300
+      API transactions per second per action. Sending full batches of 10, what message
+      rate can that carry per action per partition?
+    options:
+      - "About 3,000 messages per second"
+      - "300 messages per second, because batching does not change the quota"
+      - "30 messages per second, because each batch counts as 10 transactions"
+      - "70,000 messages per second, because batching unlocks the high-throughput quota"
+    answer: 0
+    explanation: |
+      The quota counts API transactions, and one batch call carries up to 10 messages,
+      so 300 x 10 = 3,000 messages per second. A batch is one transaction, not ten.
+      The 70,000 figure is a Region-specific high-throughput quota for unbatched
+      transactions, not what batching yields at the baseline.
+    ref: "concepts.md#sqs-sns-and-pulsar"
+  - id: message-queues-and-async-119
+    difficulty: advanced
+    tags: [sqs, fifo, message-group]
+    question: |
+      An SQS FIFO queue in high-throughput mode is still slow, and every message
+      carries the same message group ID. What does the material recommend?
+    options:
+      - "Extend the deduplication window beyond five minutes so fewer sends are filtered"
+      - "Turn off content-based deduplication, which is the throughput bottleneck"
+      - "Distribute work across message group IDs so different groups can progress in parallel"
+      - "Raise the payload toward 1 MiB so fewer, larger messages carry the same work"
+    answer: 2
+    explanation: |
+      FIFO preserves order within a message group and lets different groups progress
+      independently, so one group ID serializes everything. Spreading work across
+      group IDs uses the parallel capacity. The dedup window and payload size do not
+      create parallelism.
+    ref: "concepts.md#sqs-sns-and-pulsar"
+  - id: message-queues-and-async-120
+    difficulty: intermediate
+    tags: [pulsar, subscriptions, ordering]
+    question: |
+      Which Pulsar subscription mode lets several consumers share a subscription while
+      keeping each key on one consumer at a time?
+    options:
+      - "Exclusive"
+      - "Key_Shared"
+      - "Shared"
+      - "Failover"
+    answer: 1
+    explanation: |
+      Key_Shared keeps a key on one consumer at a time under its ordering and batching
+      rules. Shared distributes individual messages without regard to key, and
+      Exclusive and Failover have a single active consumer.
+    ref: "concepts.md#sqs-sns-and-pulsar"
+  - id: message-queues-and-async-121
+    difficulty: advanced
+    tags: [pulsar, kafka, trade-offs]
+    question: |
+      Pulsar gives one platform both queue-like delivery and replay. What does that
+      design cost compared with Kafka?
+    options:
+      - "BookKeeper and a metadata service to operate, and a smaller ecosystem than Kafka's"
+      - "No replay at all, because Pulsar subscriptions delete each message on acknowledgment"
+      - "No queue-style delivery, because every Pulsar subscription is Exclusive"
+      - "No geo-replication or multi-tenancy, which only Kafka provides"
+    answer: 0
+    explanation: |
+      Pulsar separates brokers from Apache BookKeeper storage, which adds BookKeeper
+      and a metadata service to operate, and its ecosystem is smaller than Kafka's.
+      Pulsar does retain topics, offers Shared and Key_Shared modes, and provides
+      multi-tenancy and geo-replication.
+    ref: "concepts.md#sqs-sns-and-pulsar"
+  - id: message-queues-and-async-122
+    difficulty: advanced
+    tags: [kafka, kraft, versions]
+    question: |
+      Which sequence correctly describes KRaft's maturity in Apache Kafka?
+    options:
+      - "Production-ready in 2.8, with ZooKeeper mode removed in 3.0"
+      - "Preview in 3.3, production-ready in 4.0, with ZooKeeper mode still supported throughout 4.x"
+      - "Early access in 2.8, preview in 3.0, production-ready for new clusters in 3.3 (KIP-833), and ZooKeeper mode removed in 4.0"
+      - "Production-ready in 3.9 alongside tiered storage, with ZooKeeper mode removed in 4.2"
+    answer: 2
+    explanation: |
+      KRaft was early access in 2.8, in preview in 3.0, and production-ready for new
+      clusters in 3.3 under KIP-833. Kafka 4.0 removed ZooKeeper mode. Kafka 3.9 is
+      the tiered-storage milestone, and 4.2 is the share-groups milestone.
+    ref: "concepts.md#the-version-specific-truth-kraft-and-tiered-storage"
+  - id: message-queues-and-async-123
+    difficulty: advanced
+    tags: [kafka, tiered-storage, retention]
+    question: |
+      Kafka 3.9 marked tiered storage (KIP-405) production-ready. What does a
+      deployment still need before relying on it?
+    options:
+      - "Nothing; the broker moves every segment to object storage automatically with no retention settings"
+      - "A ZooKeeper ensemble to track which segments live in the remote tier"
+      - "Consumers rewritten to read remote segments by object key instead of by offset"
+      - "A compatible remote storage implementation and a retention plan for both the local and remote tiers"
+    answer: 3
+    explanation: |
+      Tiered storage moves older closed segments to a remote layer while readers still
+      use offsets, but the deployment needs a compatible remote storage implementation
+      and a retention plan for both tiers. It needs no ZooKeeper and no change to how
+      consumers address records.
+    ref: "concepts.md#the-version-specific-truth-kraft-and-tiered-storage"
+  - id: message-queues-and-async-124
+    difficulty: intermediate
+    tags: [sqs, visibility-timeout, duplicates]
+    question: |
+      An SQS queue keeps the default visibility timeout, and a worker takes 45 seconds
+      to process each message. What can happen?
+    options:
+      - "A second worker can receive the same message after second 30 while the first is still running"
+      - "Nothing, because the default visibility timeout is 12 hours"
+      - "The message moves to the dead-letter queue at second 30"
+      - "SQS deletes the message at second 30 because its receive expired"
+    answer: 0
+    explanation: |
+      The visibility timeout defaults to 30 seconds, so a 45-second job lets the
+      message become visible again at second 30 and a second worker may process it
+      concurrently. Twelve hours is the maximum, not the default. Visibility expiry
+      does not delete the message or dead-letter it by itself.
+    ref: "concepts.md#delivery-semantics-at-most-once-at-least-once-exactly-once"
+  - id: message-queues-and-async-125
+    difficulty: advanced
+    tags: [sqs, visibility-timeout, retries]
+    question: |
+      Why not simply set every SQS visibility timeout to its 12-hour maximum?
+    options:
+      - "A long timeout makes a second worker more likely to receive the message while the first is still running"
+      - "Messages with a long visibility timeout lose their FIFO ordering"
+      - "If a worker crashes, its message stays hidden until the timeout expires, delaying the retry"
+      - "SQS deletes any message whose visibility timeout is longer than its processing time"
+    answer: 2
+    explanation: |
+      A long timeout protects against duplicate processing but delays retry after a
+      crash, because the message stays invisible until the timeout runs out. Size it
+      from measured processing time plus room for deletion, or extend it while
+      working. A longer timeout makes concurrent redelivery less likely, not more, and
+      it neither changes FIFO order nor deletes the message.
+    ref: "concepts.md#delivery-semantics-at-most-once-at-least-once-exactly-once"
+  - id: message-queues-and-async-126
+    difficulty: intermediate
+    tags: [delivery-semantics, effectively-once]
+    question: |
+      A payment consumer can receive the same message several times, but its ledger
+      applies one business effect per stable operation ID. Which guarantee describes
+      this?
+    options:
+      - "Exactly-once within a transactional broker scope"
+      - "At-most-once, because the second delivery is skipped"
+      - "At-least-once with no duplicate handling"
+      - "Effectively-once at a sink"
+    answer: 3
+    explanation: |
+      The messages arrive at least once, but the sink recognizes the stable ID and
+      applies the effect once: effectively-once at a sink. Exactly-once within a
+      transactional scope keeps output and checkpoints in one scope such as Kafka.
+      At-most-once risks skipping work, and here duplicates are handled.
+    ref: "concepts.md#delivery-semantics-at-most-once-at-least-once-exactly-once"
+  - id: message-queues-and-async-127
+    difficulty: intermediate
+    tags: [kafka, idempotent-producer, configuration]
+    question: |
+      Which producer settings does Kafka's idempotent producer require?
+    options:
+      - "acks=all, retries enabled, and max.in.flight.requests.per.connection no greater than 5"
+      - "acks=0, retries disabled, and max.in.flight.requests.per.connection set to 1"
+      - "acks=1, a transactional.id, and an unlimited number of in-flight requests"
+      - "isolation.level=read_committed together with enable.auto.commit=true"
+    answer: 0
+    explanation: |
+      enable.idempotence=true needs acks=all, retries enabled, and at most 5 in-flight
+      requests per connection, and modern clients turn it on by default when no
+      setting conflicts. acks=0 disables confirmation, a transactional.id is for
+      transactions, and isolation.level and auto-commit are consumer settings.
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
+  - id: message-queues-and-async-128
+    difficulty: advanced
+    tags: [kafka, idempotent-producer, transactions]
+    question: |
+      A processor reads order offset 90, publishes an invoice with the idempotent
+      producer, and crashes before committing offset 91. It does not use transactions.
+      What happens on restart?
+    options:
+      - "The broker rejects the second invoice because its producer ID and sequence number match the first"
+      - "Nothing, because the invoice acknowledgment committed offset 91 automatically"
+      - "It rereads offset 90 and can produce a second invoice record, because producer deduplication covers only retries of the same send"
+      - "The first invoice is rolled back, so only the second one remains"
+    answer: 2
+    explanation: |
+      The idempotent producer recognizes a repeated batch within a producer session.
+      The restarted processor sends a new invoice, which is a new send, so producer
+      deduplication does not catch it. Committing the output and input offset together
+      needs a transaction. Nothing commits offset 91 or rolls back the earlier record.
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
+  - id: message-queues-and-async-129
+    difficulty: intermediate
+    tags: [kafka, idempotent-producer, outbox]
+    question: |
+      An outbox relay restarts and publishes `OrderPlaced{id=812}` again as a new
+      send. Does Kafka's idempotent producer stop the second copy?
+    options:
+      - "Yes; the broker deduplicates records by the business key 812"
+      - "Yes, as long as the topic's retention is at least seven days"
+      - "No, because modern Kafka clients disable the idempotent producer by default"
+      - "No; it deduplicates retries of a batch within a producer session, and a second send of the same event is a new record"
+    answer: 3
+    explanation: |
+      The producer ID and per-partition sequence identify a retried batch, not a
+      business event, so publishing the same event twice as two sends can create two
+      records. The consumer must recognize the stable event ID. Kafka does not
+      deduplicate by business key, retention is unrelated, and modern clients enable
+      idempotence by default.
+    ref: "concepts.md#kafkas-route-the-idempotent-producer-transactions-and-read_committed"
+  - id: message-queues-and-async-130
+    difficulty: advanced
+    tags: [dedup-store, atomicity, redis]
+    question: |
+      A consumer writes its dedup marker to Redis first, then writes a $40 debit to
+      PostgreSQL. What can a crash between the two writes cause?
+    options:
+      - "The retry finds the marker and skips a debit that never happened"
+      - "A double debit, because Redis drops the marker on a crash"
+      - "Nothing, because Redis and PostgreSQL commit as a single outcome"
+      - "PostgreSQL rolls back the Redis marker automatically, so the retry works normally"
+    answer: 0
+    explanation: |
+      A standalone Redis marker and a PostgreSQL debit do not share an outcome. With
+      the marker saved first, a crash leaves a marker without a debit, so the retry
+      skips the payment. Saving the debit first fails the other way: the retry can
+      charge again. Putting the marker and debit in one database transaction removes
+      both cases.
+    ref: "concepts.md#your-own-route-commit-the-effect-and-the-dedup-marker-together"
+  - id: message-queues-and-async-131
+    difficulty: advanced
+    tags: [dedup-store, postgresql, idempotency]
+    question: |
+      Why does the payment transaction insert its marker with `INSERT ... ON CONFLICT
+      (id) DO NOTHING RETURNING id`?
+    options:
+      - "It locks the whole marker table so only one worker can process any message at a time"
+      - "It raises an error on a duplicate so the broker redelivers the message later"
+      - "A returned row means the marker is new, so the transaction applies the debit only then and finishes normally in either case"
+      - "It replaces the existing marker, refreshing its expiry for another retention window"
+    answer: 2
+    explanation: |
+      ON CONFLICT DO NOTHING RETURNING distinguishes a new marker from a duplicate: a
+      new key returns a row and the debit is recorded, while a duplicate returns
+      nothing and the transaction commits without a debit. The unique constraint
+      handles racing workers, so no table lock is needed, no error forces redelivery,
+      and the existing marker is left alone.
+    ref: "concepts.md#your-own-route-commit-the-effect-and-the-dedup-marker-together"
+  - id: message-queues-and-async-132
+    difficulty: intermediate
+    tags: [idempotency-key, payments]
+    question: |
+      One order can legitimately have several payments, such as a deposit and a final
+      balance. Which idempotency key fits the payment consumer?
+    options:
+      - "The order ID, so every payment for the order deduplicates together"
+      - "A payment operation ID generated once for each payment at the source"
+      - "The broker offset of the message carrying the payment"
+      - "A UUID that the consumer generates freshly on each delivery"
+    answer: 1
+    explanation: |
+      The key must be stable across duplicate deliveries and distinct for each
+      legitimate operation. The order ID would drop the second real payment. A UUID
+      minted per delivery differs on redelivery, and two published copies of one
+      payment land at different offsets, so neither recognizes a duplicate.
+    ref: "concepts.md#your-own-route-commit-the-effect-and-the-dedup-marker-together"
+  - id: message-queues-and-async-133
+    difficulty: expert
+    tags: [kafka, transactions, benchmarks]
+    question: |
+      One Confluent benchmark measured about 3% lower throughput for a transactional
+      producer, while a separate Kafka Streams test measured drops of about 15% to
+      30%. How should a designer read these numbers?
+    options:
+      - "Each figure belongs to its own test; the Streams cost was higher for 100-byte records than for 1 KB records, so measure at your own batch size and commit interval"
+      - "The 3% figure is a measurement error, so plan for 30% in every pipeline"
+      - "Transactions cost more for larger records, so 1 KB records are the worst case to plan for"
+      - "The gap comes from consumers using read_uncommitted in one test and read_committed in the other"
+    answer: 0
+    explanation: |
+      The producer benchmark used 1 KB messages and 100 ms transactions. The Kafka
+      Streams test used a 100 ms commit interval and saw about 15% with 1 KB records
+      and 30% with 100-byte records. Neither figure transfers to another workload, so
+      measure with your settings. Smaller records cost more here, not larger ones.
+    ref: "concepts.md#where-it-breaks-the-kafka-boundary-and-the-dedup-stores-price"
+  - id: message-queues-and-async-134
+    difficulty: beginner
+    tags: [idempotency, side-effects]
+    question: |
+      A handler runs `SET status = 'shipped'` and sends an email on every call. The
+      same message is delivered twice. What happens?
+    options:
+      - "Nothing is duplicated, because the status update is idempotent"
+      - "The status flips back to its previous value on the second delivery"
+      - "The status stays shipped, but the customer can receive two emails"
+      - "The second delivery fails, because the row is already shipped"
+    answer: 2
+    explanation: |
+      Setting an absolute status is idempotent, so the end state is the same. The
+      handler also sends an email on every call, and that side effect repeats. Check
+      everything an operation changes, not only the database write.
+    ref: "concepts.md#idempotency-and-deduplication"
+  - id: message-queues-and-async-135
+    difficulty: intermediate
+    tags: [dedup-store, capacity]
+    question: |
+      A dedup store must remember 2,000 distinct IDs per second for 24 hours, at an
+      assumed 64 bytes per stored ID. Roughly how much storage is that, before index
+      and replication overhead?
+    options:
+      - "About 128 KB, because only one second of IDs is kept at a time"
+      - "About 11 TB, for 172.8 billion IDs"
+      - "About 5.5 GB, because half of the IDs expire within the window"
+      - "About 11 GB, for 172.8 million IDs"
+    answer: 3
+    explanation: |
+      2,000 x 86,400 = 172.8 million IDs, and 172.8 million x 64 bytes is about 11 GB.
+      Doubling the window to 48 hours doubles the estimate. The window keeps all IDs
+      for the full day, and 172.8 billion overstates the count by a factor of 1,000.
+    ref: "concepts.md#idempotency-and-deduplication"
+  - id: message-queues-and-async-136
+    difficulty: advanced
+    tags: [idempotency, versioning, ordering]
+    question: |
+      A version check rejects an update with version 7 once version 8 is stored. Where
+      does the material say this technique is not enough on its own?
+    options:
+      - "For ordered deltas such as increments, which also need a policy for gaps"
+      - "For full-state snapshots, because a newer snapshot cannot replace an older one"
+      - "For deletes by key, because deletes carry no version"
+      - "For any entity whose version number has passed 1"
+    answer: 0
+    explanation: |
+      A version check suits snapshots, where each newer version supersedes older ones
+      and a stale one can be dropped. Ordered deltas each change the state, so a
+      missing version cannot simply be skipped and the design needs a gap policy.
+      Snapshots are the case version checks handle well.
+    ref: "concepts.md#idempotency-and-deduplication"
+  - id: message-queues-and-async-137
+    difficulty: advanced
+    tags: [idempotency-key, stripe, redrive]
+    question: |
+      A card payment worker retries with the same Stripe `Idempotency-Key`. What
+      retention fact matters if the failed message is redriven from a DLQ several days
+      later?
+    options:
+      - "Stripe keeps idempotency keys permanently, so any later retry is always recognized"
+      - "Stripe keys expire after five minutes, like SQS FIFO deduplication"
+      - "Stripe can remove keys once they are at least 24 hours old, so a late retry may not be recognized unless you can look up the original payment"
+      - "Stripe deduplicates by card number, so the key is not needed after a day"
+    answer: 2
+    explanation: |
+      Stripe returns the stored result for a repeated key, but it can remove keys once
+      they are at least 24 hours old. Keep redrive within the provider's window or
+      make sure you can look up the original payment. The five-minute window belongs
+      to SQS FIFO, and Stripe does not deduplicate by card number.
+    ref: "concepts.md#idempotency-and-deduplication"
+  - id: message-queues-and-async-138
+    difficulty: intermediate
+    tags: [partitioning, hot-key, ordering]
+    question: |
+      A celebrity key produces 8,000 independent events per second, and you split it
+      across 8 salted suffixes. What do you gain and lose?
+    options:
+      - "Order is preserved automatically, because all salted suffixes hash to the same partition"
+      - "Nothing is lost, because Kafka merges suffixed keys back into offset order on read"
+      - "Throughput falls, because each suffix needs its own consumer group"
+      - "About 1,000 events per second per suffix if the split is even, but the original key no longer has a single order unless the application restores it"
+    answer: 3
+    explanation: |
+      Salting spreads one key's load across streams: 8,000 / 8 = 1,000 per suffix. The
+      suffixes land in different partitions with independent offsets, so the key loses
+      its single order. Kafka does not merge keys back, and suffixes share the same
+      consumer group.
+    ref: "concepts.md#ordering-and-partitioning"
+  - id: message-queues-and-async-139
+    difficulty: advanced
+    tags: [ordering, consumer-retries]
+    question: |
+      The producer has idempotence enabled with 5 requests in flight, yet records for
+      one key are sometimes applied out of order. Where can that still come from?
+    options:
+      - "Consumer-side retries that let a later record run first; pause that key or partition, use a per-key holding area, or reject stale versions"
+      - "The broker reorders batches within a partition whenever idempotence is enabled"
+      - "Idempotence still requires max.in.flight.requests.per.connection=1 to keep order"
+      - "Kafka orders records within a partition by timestamp rather than by offset"
+    answer: 0
+    explanation: |
+      With idempotence and at most 5 in-flight requests, per-partition sequences
+      preserve producer order on retry. Consumer retries can still run a later record
+      before an earlier one. The broker keeps append order within a partition, the
+      limit of 1 is needed only without idempotence, and partitions are ordered by
+      offset.
+    ref: "concepts.md#ordering-and-partitioning"
+  - id: message-queues-and-async-140
+    difficulty: beginner
+    tags: [sqs, fifo, ordering]
+    question: |
+      In SQS FIFO, what is the unit of ordering and concurrency?
+    options:
+      - "The message deduplication ID"
+      - "The queue as a whole"
+      - "The message group ID"
+      - "The receipt handle of each delivery"
+    answer: 2
+    explanation: |
+      SQS FIFO orders and limits concurrency per message group ID, and different
+      groups progress independently. The deduplication ID filters repeated sends, a
+      whole-queue order would remove that parallelism, and a receipt handle identifies
+      one receive for deletion.
+    ref: "concepts.md#ordering-and-partitioning"
+  - id: message-queues-and-async-141
+    difficulty: beginner
+    tags: [consumer-groups, rebalance]
+    question: |
+      A 12-partition topic is read by a classic consumer group with four members,
+      three partitions each. A fifth member joins. What does a balanced assignment
+      look like?
+    options:
+      - "Each member reads 2.4 partitions by splitting reads within partitions"
+      - "Two members own three partitions and three members own two"
+      - "All five members read all twelve partitions"
+      - "The four original members keep three each and the fifth stays idle"
+    answer: 1
+    explanation: |
+      A classic group assigns each partition to one member, so 12 partitions over 5
+      members balance as 3, 3, 2, 2, 2. A partition cannot be split between members,
+      and leaving the newcomer idle is not balanced. Reading every partition is what
+      separate groups do.
+    ref: "concepts.md#consumer-groups-offsets-backpressure-and-consumer-lag"
+  - id: message-queues-and-async-142
+    difficulty: intermediate
+    tags: [consumer-lag, capacity]
+    question: |
+      6,000 events per second arrive, and four consumers each finish 1,200 per second.
+      How fast does lag grow, and how long would six consumers at the same
+      per-consumer rate take to clear a 72,000-event backlog while arrivals stay at
+      6,000?
+    options:
+      - "Lag grows by 1,200 per second, and six consumers clear the backlog in about one minute"
+      - "Lag grows by 4,800 per second, and six consumers clear it in about 12 seconds"
+      - "Lag grows by 1,200 per second, and six consumers clear it in about 10 seconds"
+      - "Lag does not grow, and six consumers clear it immediately"
+    answer: 0
+    explanation: |
+      Four consumers finish 4,800 per second, so lag grows by 6,000 - 4,800 = 1,200
+      per second. Six finish 7,200, leaving 1,200 spare per second: 72,000 / 1,200 =
+      60 seconds. Dividing by 7,200 ignores the 6,000 still arriving. The estimate
+      assumes balanced work and a database that keeps up.
+    ref: "concepts.md#consumer-groups-offsets-backpressure-and-consumer-lag"
+  - id: message-queues-and-async-143
+    difficulty: advanced
+    tags: [consumer-lag, monitoring]
+    question: |
+      A partition's end offset is 11,700 and the group has committed 10,900. Why might
+      the 800-offset gap not equal 800 unprocessed records, and what else should you
+      measure?
+    options:
+      - "Lag is reported in bytes rather than records, so divide by the average record size"
+      - "The broker counts only individually acknowledged records, so the true backlog is always larger"
+      - "Offset gaps on compacted or transactional streams and in-flight work can make the count differ; also measure the oldest unprocessed work's age and time until retention expires"
+      - "The gap is always exact; only consumer CPU needs separate monitoring"
+    answer: 2
+    explanation: |
+      800 offsets is about 800 records on a simple uncompacted, nontransactional
+      stream, but offset gaps and in-flight work change the exact count. Age of the
+      oldest unprocessed work and time until retention expire show whether the backlog
+      is dangerous. Lag here is an offset distance, and classic groups have no
+      per-record acknowledgments.
+    ref: "concepts.md#consumer-groups-offsets-backpressure-and-consumer-lag"
+  - id: message-queues-and-async-144
+    difficulty: advanced
+    type: multi
+    tags: [rabbitmq, dlq, dead-letter-exchange]
+    question: |
+      With a dead-letter exchange configured, which of these can dead-letter a
+      RabbitMQ message? Select all that apply.
+    options:
+      - "A consumer rejects it without requeue"
+      - "A successful manual acknowledgment"
+      - "The message's TTL expires"
+      - "The consumer reaches its prefetch limit"
+    answers: [0, 2]
+    explanation: |
+      Rejection without requeue, TTL expiry, and some queue limits can dead-letter a
+      message through a DLX configured by policy or x-dead-letter-exchange. A
+      successful acknowledgment completes the message, and the prefetch limit only
+      bounds how much unacknowledged work a consumer holds.
+    ref: "concepts.md#dead-letter-queues-retries-and-poison-messages"
+  - id: message-queues-and-async-145
+    difficulty: advanced
+    tags: [kafka, dlq, handoff]
+    question: |
+      An application moves a failed Kafka record to `orders.DLT`. In what order should
+      it act, outside a Kafka transaction?
+    options:
+      - "Commit past the original offset first, then publish to the DLT"
+      - "Publish to the DLT with acks=0 so the handoff never blocks the partition"
+      - "Delete the original record from the partition, then publish the copy"
+      - "Confirm the DLT message is durable before committing past the original offset, and keep the event ID so a duplicate handoff can be recognized"
+    answer: 3
+    explanation: |
+      Committing first risks losing the record if the process crashes before the DLT
+      publish. Confirming durability first can, at worst, publish twice after a crash,
+      so preserve the event ID for the retry consumer. acks=0 gives up confirmation,
+      and a consumer cannot delete one record from a partition.
+    ref: "concepts.md#dead-letter-queues-retries-and-poison-messages"
+  - id: message-queues-and-async-146
+    difficulty: intermediate
+    tags: [kafka, consumer-groups, fan-out]
+    question: |
+      A source writes 8,000 events per second to one Kafka topic, and three consumer
+      groups each read every record. What does the system serve?
+    options:
+      - "About 24,000 record reads per second from one logical copy of the log, before replication"
+      - "8,000 reads per second, because groups share their reads"
+      - "24,000 reads per second from three stored copies, one per group"
+      - "About 2,667 reads per second per group, because the groups divide the stream"
+    answer: 0
+    explanation: |
+      Each group reads independently, so read work grows with the number of groups:
+      8,000 x 3 = 24,000 record reads per second. Kafka keeps one logical copy of the
+      log for all groups. Groups do not share or divide reads; members inside one
+      group divide partitions.
+    ref: "concepts.md#fan-out-patterns"
+  - id: message-queues-and-async-147
+    difficulty: intermediate
+    tags: [fan-out, partial-failure]
+    question: |
+      A worker calls five destinations directly for each event. Two succeed and the
+      third times out. What is the problem with retrying all five calls?
+    options:
+      - "Nothing, because HTTP calls are idempotent by default"
+      - "The broker automatically skips the two destinations that already succeeded"
+      - "It can reapply the first two effects, so someone must track which destinations succeeded, which independent subscriptions do per destination"
+      - "The retry deletes the original event, so the last two destinations never receive it"
+    answer: 2
+    explanation: |
+      In application-side fan-out the worker owns per-destination progress. Repeating
+      all five calls reapplies the effects that already succeeded. Independent
+      subscriptions let each destination track its own outcome. Calls are not
+      idempotent by default, and no broker sits in the path to skip anything.
+    ref: "concepts.md#fan-out-patterns"
+  - id: message-queues-and-async-148
+    difficulty: intermediate
+    tags: [fan-out, timeline, capacity]
+    question: |
+      A celebrity with 100 million followers posts, and fan-out on write can perform
+      an assumed 500,000 inbox writes per second. Roughly how long does the post
+      occupy that capacity?
+    options:
+      - "About 2 seconds"
+      - "About 200 seconds, using the entire capacity"
+      - "About 2,000 seconds"
+      - "About 20 seconds"
+    answer: 1
+    explanation: |
+      100,000,000 / 500,000 = 200 seconds, with no capacity left for other posts.
+      Concurrent posts and a skewed key distribution make it worse. This is why hybrid
+      feeds fetch high-follower accounts at read time.
+    ref: "concepts.md#push-and-pull-for-a-timeline"
+  - id: message-queues-and-async-149
+    difficulty: advanced
+    tags: [fan-out, timeline, hybrid]
+    question: |
+      A fan-out worker budget is 50,000 inbox writes per second, and a post should
+      reach inboxes within two seconds. Under ideal conditions, what audience size can
+      the push path cover?
+    options:
+      - "About 100,000 followers"
+      - "About 25,000 followers"
+      - "About 50,000 followers"
+      - "About 1 million followers"
+    answer: 0
+    explanation: |
+      50,000 writes per second x 2 seconds = 100,000 pushes. A much larger audience
+      needs another path, such as fan-out on read. A real threshold also depends on
+      follower activity, read frequency, latency and how fast the pipeline drains.
+    ref: "concepts.md#push-and-pull-for-a-timeline"
+  - id: message-queues-and-async-150
+    difficulty: intermediate
+    tags: [stream-processing, micro-batch, latency]
+    question: |
+      Events arrive at 2,000 per second and the engine uses five-second micro-batches.
+      About how many events does each batch hold, and how long can a record wait just
+      to enter a batch?
+    options:
+      - "About 400 events, and a record waits under one second"
+      - "About 10,000 events, and a record waits no time, because batches form continuously"
+      - "About 10,000 events, and a record can wait nearly five seconds before processing starts"
+      - "About 2,000 events, and a record waits five seconds after processing"
+    answer: 2
+    explanation: |
+      2,000 x 5 = 10,000 events per batch. A record arriving just after a batch closes
+      waits almost five seconds for the next one, and processing and output then add
+      their own latency. Micro-batching trades that wait for per-batch efficiency.
+    ref: "concepts.md#batch-vs-stream-processing"
+  - id: message-queues-and-async-151
+    difficulty: beginner
+    tags: [stream-processing, event-time, windows]
+    question: |
+      A click happens at 12:04:50 and the worker receives it at 12:05:20. The service
+      counts clicks in five-minute tumbling windows by event time. Which window does
+      the click belong to?
+    options:
+      - "The 12:05 to 12:10 window, because that is when it was processed"
+      - "Both windows, because tumbling windows overlap"
+      - "Neither window, because late events are always dropped"
+      - "The 12:00 to 12:05 window"
+    answer: 3
+    explanation: |
+      Event time is the timestamp at the source, so a click at 12:04:50 belongs to
+      12:00 to 12:05 even if it arrives later. Processing time would place it in the
+      next window. Tumbling windows do not overlap, and late events follow a policy
+      (correct, route aside or drop) rather than always being dropped.
+    ref: "concepts.md#count-events-that-arrive-out-of-order"
+  - id: message-queues-and-async-152
+    difficulty: advanced
+    tags: [stream-processing, watermark]
+    question: |
+      A watermark is estimated as the largest seen event time minus 30 seconds, for a
+      single input. After the engine sees an event dated 12:05:30, what can happen to
+      the 12:00 to 12:05 window?
+    options:
+      - "The watermark reaches 12:05:00, so that window can publish"
+      - "The watermark reaches 12:06:00, so the window is already overdue"
+      - "The watermark reaches 12:05:30, so the 12:05 to 12:10 window also publishes"
+      - "Nothing, until the processing-time clock passes 12:05:30"
+    answer: 0
+    explanation: |
+      12:05:30 - 30 seconds = 12:05:00, which passes the window's end, so it can
+      publish. The engine may keep its state longer to absorb accepted late events.
+      The 12:05 to 12:10 window ends at 12:10, and a watermark tracks event time, not
+      the wall clock.
+    ref: "concepts.md#count-events-that-arrive-out-of-order"
+  - id: message-queues-and-async-153
+    difficulty: beginner
+    tags: [stream-processing, windows]
+    question: |
+      A product team wants to group a user's clicks until 15 minutes pass without a
+      new click. Which window type fits?
+    options:
+      - "A tumbling window"
+      - "A sliding window"
+      - "A session window"
+      - "A watermark"
+    answer: 2
+    explanation: |
+      A session window groups activity until a gap, such as 15 minutes without a
+      click. Tumbling windows are fixed and non-overlapping, sliding windows overlap
+      at fixed starts, and a watermark is a progress estimate, not a window.
+    ref: "concepts.md#count-events-that-arrive-out-of-order"
+  - id: message-queues-and-async-154
+    difficulty: beginner
+    tags: [outbox, duplicates]
+    question: |
+      An outbox relay publishes row 812, the broker acknowledges, and the relay
+      crashes before marking the row sent. What follows?
+    options:
+      - "The order is rolled back, because its outbox row was never marked"
+      - "The event is lost, because the broker discards unmarked rows"
+      - "The broker rejects the second publish, because outbox rows are unique"
+      - "The relay can publish row 812 again, so the event ID must stay stable and consumers must be duplicate-safe"
+    answer: 3
+    explanation: |
+      The order and its outbox row already committed, so nothing rolls back. The relay
+      still sees the row as unpublished and publishes it again: at-least-once
+      publication. A stable event ID lets the consumer recognize the copy. The broker
+      knows nothing about outbox rows.
+    ref: "concepts.md#the-outbox-pattern-and-change-data-capture"
+  - id: message-queues-and-async-155
+    difficulty: intermediate
+    tags: [outbox, polling, latency]
+    question: |
+      A polling publisher checks for unpublished outbox rows every two seconds. What
+      does shortening the interval trade?
+    options:
+      - "A shorter wait for new rows to be found, at the cost of more database queries"
+      - "Fewer duplicate publishes, at the cost of occasionally losing events"
+      - "Stronger ordering across aggregates, at the cost of broker throughput"
+      - "Nothing, because the polling interval does not affect latency"
+    answer: 0
+    explanation: |
+      With a two-second interval an event can wait nearly two seconds to be found,
+      before publishing and processing. Polling more often lowers that wait and adds
+      database queries. The interval does not change duplicates or cross-aggregate
+      order.
+    ref: "concepts.md#the-outbox-pattern-and-change-data-capture"
+  - id: message-queues-and-async-156
+    difficulty: advanced
+    tags: [capacity, partitions, consumers]
+    question: |
+      Peak traffic is 175,000 events per second, and each worker safely processes
+      8,000 per second. The write rate alone implied 9 partitions. What does the
+      consumer side require from a classic group?
+    options:
+      - "9 consumers, because the partition count from write rate also sets consumer needs"
+      - "22 consumers, with partition count irrelevant because consumers share partitions"
+      - "At least 22 active consumers, so at least 22 usable partitions, with something like 32 for uneven load and growth"
+      - "175 consumers, one for every thousand events per second"
+    answer: 2
+    explanation: |
+      ceil(175,000 / 8,000) = 22 consumers, and a classic group needs at least that
+      many partitions to keep them busy, so consumer parallelism, not write rate, sets
+      the count. 32 adds headroom at the cost of metadata, file handles, memory and
+      assignment work.
+    ref: "concepts.md#capacity-estimation-and-back-of-envelope"
+  - id: message-queues-and-async-157
+    difficulty: intermediate
+    tags: [capacity, replication, bandwidth]
+    question: |
+      Producers send 87 MB/s of payload, and each record is copied to two follower
+      replicas. How much inter-broker replication payload does that add?
+    options:
+      - "About 87 MB/s, because followers share one copy"
+      - "About 174 MB/s, before protocol overhead and consumer reads"
+      - "About 29 MB/s, the average rate rather than the peak"
+      - "About 261 MB/s, because the leader's own write also crosses the network"
+    answer: 1
+    explanation: |
+      Copying 87 MB/s to two followers sends 2 x 87 = 174 MB/s between brokers. The
+      leader's own write is local, not inter-broker traffic. Consumer reads and
+      protocol overhead come on top.
+    ref: "concepts.md#capacity-estimation-and-back-of-envelope"
+  - id: message-queues-and-async-158
+    difficulty: advanced
+    tags: [queueing-theory, utilization, latency]
+    question: |
+      In an M/M/1 queue with a worker capable of 100 messages per second, mean wait in
+      line is 10 ms at 50% utilization. What is it at 95%, with the service rate
+      unchanged?
+    options:
+      - "About 190 ms, 19 times as long"
+      - "About 19 ms, roughly double"
+      - "About 20 ms, proportional to utilization"
+      - "About 95 ms, matching the utilization percentage"
+    answer: 0
+    explanation: |
+      Mean wait is rho / (mu x (1 - rho)). At 0.5: 0.5 / (100 x 0.5) = 10 ms. At 0.95:
+      0.95 / (100 x 0.05) = 190 ms. Wait grows non-linearly as utilization nears 100%,
+      because one late job has less spare capacity behind it.
+    ref: "concepts.md#littles-law-and-why-a-busy-queue-explodes"
+  - id: message-queues-and-async-159
+    difficulty: intermediate
+    tags: [backlog, drain-time]
+    question: |
+      A backlog of 60,000 messages drains at 2,500 per second while 2,000 more arrive
+      each second. How long until it catches up?
+    options:
+      - "24 seconds"
+      - "120 seconds"
+      - "30 seconds"
+      - "Never, because arrivals exceed completions"
+    answer: 1
+    explanation: |
+      The net drain rate is completions minus arrivals: 2,500 - 2,000 = 500 per
+      second, so 60,000 / 500 = 120 seconds. 24 seconds divides by 2,500 and ignores
+      arrivals, and 30 divides by 2,000. Completions do exceed arrivals here.
+    ref: "concepts.md#littles-law-and-why-a-busy-queue-explodes"
+  - id: message-queues-and-async-160
+    difficulty: expert
+    tags: [littles-law, percentiles]
+    question: |
+      A team plugs the p99 time-in-system into Little's Law to compute a "p99
+      in-flight message count." What is the correct critique?
+    options:
+      - "The calculation is valid, because Little's Law holds for any percentile"
+      - "Little's Law applies only to SQS, so it cannot describe a Kafka pipeline"
+      - "Little's Law relates averages; p99 durations can help plan visibility or headroom, but they do not produce a p99 in-flight count"
+      - "The team should use processing time only, because waiting time does not count"
+    answer: 2
+    explanation: |
+      L = lambda x W relates average count, throughput and average time in the system.
+      Substituting p99 for W does not yield a p99 count. Time in the system includes
+      waiting, and the law applies to any stable system boundary, such as receive to
+      delete in SQS.
+    ref: "concepts.md#littles-law-and-why-a-busy-queue-explodes"
+  - id: message-queues-and-async-161
+    difficulty: intermediate
+    tags: [retries, amplification]
+    question: |
+      Each attempt fails independently with 50% probability, and a caller allows three
+      total attempts. What is the mean number of attempts per request?
+    options:
+      - "1.5"
+      - "1.75"
+      - "3.0"
+      - "2.0"
+    answer: 1
+    explanation: |
+      Every request makes its first attempt, half make a second, and a quarter reach
+      the third: 1 + 0.5 + 0.25 = 1.75. At 10,000 requests per second that is about
+      17,500 attempts per second. Real outage failures are often correlated, so use
+      measured rates.
+    ref: "concepts.md#retry-amplification-retry-budgets-and-metastable-failures"
+  - id: message-queues-and-async-162
+    difficulty: expert
+    tags: [retry-budget, admission-control]
+    question: |
+      A layer admits 10,000 original requests per second and grants retry tokens equal
+      to 10% of that rate, but the downstream can now finish only 8,000 attempts per
+      second. Which steady-state admission fits?
+    options:
+      - "Admit about 7,000 originals plus up to 700 retries"
+      - "Keep 10,000 originals plus 1,000 retries, because the budget already caps retries"
+      - "Admit 8,000 originals plus up to 800 retries"
+      - "Admit 10,000 originals and allow no retries"
+    answer: 0
+    explanation: |
+      A retry budget bounds retry load but not total load: 10,000 + 1,000 = 11,000
+      attempts is still above 8,000. 7,000 + 700 = 7,700 fits. 8,000 + 800 exceeds it,
+      and 10,000 originals alone already do.
+    ref: "concepts.md#retry-amplification-retry-budgets-and-metastable-failures"
+  - id: message-queues-and-async-163
+    difficulty: beginner
+    tags: [backoff, jitter]
+    question: |
+      What does "full jitter" mean in exponential backoff?
+    options:
+      - "Adding a fixed delay of one second to every retry"
+      - "Picking a random delay from zero up to the current backoff limit"
+      - "Doubling the delay exactly on every attempt with no randomness"
+      - "Retrying every request at the same instant once the limit expires"
+    answer: 1
+    explanation: |
+      Full jitter picks a randomized delay between zero and the current backoff limit,
+      so workers do not wake at the same instant. Fixed or purely doubling delays keep
+      them synchronized, and synchronized retries are what jitter prevents.
+    ref: "concepts.md#retry-amplification-retry-budgets-and-metastable-failures"
+  - id: message-queues-and-async-164
+    difficulty: intermediate
+    tags: [kafka, consumer-groups, timeouts]
+    question: |
+      For the classic Java consumer, which defaults are correct for
+      heartbeat.interval.ms, session.timeout.ms and max.poll.interval.ms?
+    options:
+      - "10 seconds, 30 seconds and 5 minutes"
+      - "3 seconds, 10 seconds and 30 seconds"
+      - "3 seconds, 45 seconds and 5 minutes"
+      - "1 second, 45 seconds and 30 minutes"
+    answer: 2
+    explanation: |
+      The classic defaults are a 3-second heartbeat interval, a 45-second session
+      timeout (how long the coordinator waits without heartbeats) and a 5-minute poll
+      interval (the gap allowed between poll() calls).
+    ref: "concepts.md#three-timeouts-that-decide-when-a-member-is-dead"
+  - id: message-queues-and-async-165
+    difficulty: expert
+    tags: [kafka, kip-848, timeouts]
+    question: |
+      Under Kafka's newer consumer protocol, where are the heartbeat interval and
+      session timeout controlled?
+    options:
+      - "On each client, through heartbeat.interval.ms and session.timeout.ms as before"
+      - "In ZooKeeper, under the group's metadata node"
+      - "By max.poll.interval.ms alone, which replaces both settings"
+      - "On the broker, through group.consumer.heartbeat.interval.ms and group.consumer.session.timeout.ms"
+    answer: 3
+    explanation: |
+      The classic settings live on the client. Under the newer protocol the broker
+      controls them through group.consumer.heartbeat.interval.ms and
+      group.consumer.session.timeout.ms. Client-side poll progress still matters, so
+      max.poll.interval.ms does not replace them, and modern Kafka has no ZooKeeper.
+    ref: "concepts.md#three-timeouts-that-decide-when-a-member-is-dead"
+  - id: message-queues-and-async-166
+    difficulty: advanced
+    tags: [kafka, rebalance, assignment]
+    question: |
+      Six members of a classic group own 48 partitions, eight each, and one member
+      leaves. If survivors keep the partitions they had, how many new placements are
+      needed, and what is the balanced result?
+    options:
+      - "Eight placements, leaving two members with nine partitions and three with ten"
+      - "48 placements, leaving every member with ten partitions"
+      - "Eight placements, leaving each of the five members with 9.6 partitions"
+      - "40 placements, because every surviving partition is reassigned"
+    answer: 0
+    explanation: |
+      Only the departed member's eight partitions need new owners. 48 over five
+      members balances as 9, 9, 10, 10, 10. An eager rebalance would temporarily
+      revoke all 48, but the placements actually needed are eight. Partitions cannot
+      be split.
+    ref: "concepts.md#four-protocols-from-stop-the-world-to-incremental"
+  - id: message-queues-and-async-167
+    difficulty: expert
+    tags: [kafka, kip-848, versions]
+    question: |
+      How does a compatible client opt in to the KIP-848 consumer rebalance protocol,
+      and when did it reach general availability?
+    options:
+      - "By setting partition.assignment.strategy=CooperativeStickyAssignor; it reached general availability in 2.4"
+      - "By setting group.protocol=consumer; it was early access in 3.7 and reached general availability in Kafka 4.0"
+      - "By setting group.instance.id; it reached general availability in 3.3"
+      - "No opt-in is needed, because it became the only protocol in 3.7"
+    answer: 1
+    explanation: |
+      KIP-848 moves incremental assignment to the broker and removes the classic
+      group-wide synchronization barrier. Clients opt in with group.protocol=consumer,
+      and it shipped in early access in 3.7 and reached general availability in 4.0.
+      The cooperative assignor is classic cooperative assignment (KIP-429), and
+      group.instance.id is static membership (KIP-345).
+    ref: "concepts.md#four-protocols-from-stop-the-world-to-incremental"
+  - id: message-queues-and-async-168
+    difficulty: advanced
+    tags: [kafka, share-groups, log-vs-queue]
+    question: |
+      Kafka 4.2 made share groups (KIP-932) production-ready. What do they change?
+    options:
+      - "They let several consumer groups share one committed offset per partition"
+      - "They add native priority queues and per-record TTL to classic groups"
+      - "Multiple consumers can process records from one partition with individual acknowledgments, which changes the classic one-owner and replay assumptions"
+      - "They remove partitions, replacing them with a single shared queue per topic"
+    answer: 2
+    explanation: |
+      A share group gives Kafka a queue-like option: several consumers on one
+      partition, each acknowledging records individually. Classic groups keep one
+      owner per partition and a cursor. Share groups do not merge groups' offsets, add
+      priority or TTL, or remove partitions.
+    ref: "concepts.md#the-log-versus-queue-distinction-at-depth"
+  - id: message-queues-and-async-169
+    difficulty: intermediate
+    tags: [log-vs-queue, replay, archive]
+    question: |
+      A team processes jobs on a per-message queue and later learns it will need to
+      replay historical jobs. What does the material advise?
+    options:
+      - "Nothing, because acknowledged queue messages can be replayed by resetting an offset"
+      - "Increase the visibility timeout so acknowledged messages stay available"
+      - "Move the queue to FIFO mode, which retains acknowledged messages"
+      - "Keep an archive of the records before acknowledgment removes them"
+    answer: 3
+    explanation: |
+      Completion can remove a message from a queue, so old jobs need a separate
+      archive for replay. A queue has no offset to reset, and visibility and FIFO
+      settings do not keep acknowledged messages.
+    ref: "concepts.md#the-log-versus-queue-distinction-at-depth"
+  - id: message-queues-and-async-170
+    difficulty: advanced
+    tags: [schema-evolution, units, contracts]
+    question: |
+      A producer keeps the integer field `amount` but changes its units from dollars
+      to cents. What catches the break?
+    options:
+      - "A schema registry may not; introduce an explicit field or version, define how to convert old records, and test with retained messages"
+      - "The registry's backward-compatibility check rejects the change"
+      - "Full compatibility mode rejects any change to a field's meaning"
+      - "Avro fills in a default that converts old dollar values to cents"
+    answer: 0
+    explanation: |
+      A registry checks structure, and a units change keeps the same name and type, so
+      it can pass. A worker may then read 1,299 cents as $1,299. Make the change
+      explicit with a new field or version, define conversion for old records, and
+      test the transition against retained data.
+    ref: "concepts.md#schema-evolution-and-message-contracts"
+  - id: message-queues-and-async-171
+    difficulty: advanced
+    tags: [schema-evolution, compatibility, replay]
+    question: |
+      A stream retains records written with schema versions 1 to 4. Version 5 passes a
+      non-transitive backward check. What risk remains?
+    options:
+      - "None, because passing against version 4 implies compatibility with every earlier version"
+      - "A non-transitive check compares only against the latest version, so version 5 readers may still fail on versions 1 to 3; a transitive mode checks all earlier versions"
+      - "Version 5 records will be rejected by version 4 readers in every compatibility mode"
+      - "The registry rewrites versions 1 to 3 into version 5 during compaction"
+    answer: 1
+    explanation: |
+      Non-transitive modes check the latest registered version, and transitive modes
+      check all earlier versions in the subject. A version 5 consumer replaying the
+      retained stream may need to read all four versions, so compatibility with
+      version 4 alone is not enough. The registry does not rewrite stored records.
+    ref: "concepts.md#schema-evolution-and-message-contracts"
+  - id: message-queues-and-async-172
+    difficulty: intermediate
+    tags: [schema-registry, confluent]
+    question: |
+      Which statement about Confluent Schema Registry is accurate?
+    options:
+      - "It defaults to full compatibility and inspects every message on the broker"
+      - "It defaults to no compatibility checking until a mode is configured"
+      - "It defaults to backward compatibility, and it does not automatically inspect every message sent directly to the broker"
+      - "It defaults to forward compatibility and rewrites incompatible messages on publish"
+    answer: 2
+    explanation: |
+      Confluent Schema Registry defaults to backward compatibility. Enforcement at
+      publish time depends on producer integration or broker-side validation, so the
+      registry does not inspect messages that bypass it, and it never rewrites
+      messages.
+    ref: "concepts.md#schema-evolution-and-message-contracts"
+  - id: message-queues-and-async-173
+    difficulty: advanced
+    tags: [latency, percentiles, observability]
+    question: |
+      An order takes 80 ms to save, waits 400 ms in the queue, then takes 120 ms in
+      the worker, completing about 600 ms after it started. Why can't you add each
+      stage's p99 to get the end-to-end p99?
+    options:
+      - "You can; the sum of stage p99s is exactly the end-to-end p99"
+      - "Queue wait does not count toward latency, so only the 200 ms of work matters"
+      - "The end-to-end p99 always equals the slowest single stage's p99"
+      - "Stage p99s do not generally add up to the end-to-end p99; measure the distribution for whole requests or trace their stages"
+    answer: 3
+    explanation: |
+      Adding one order's stages gives that order's latency, but the slow tail of each
+      stage rarely lands on the same requests, so p99s do not add. Measure submit to
+      completed effect directly. Queue wait often dominates during a replay or
+      deployment.
+    ref: "concepts.md#when-async-messaging-hurts-deeper-failure-modes"
+  - id: message-queues-and-async-174
+    difficulty: intermediate
+    tags: [idempotency, versioning, design]
+    question: |
+      In the timeline design at 8,000 peak posts per second, what event identity keeps
+      retries from reapplying work and stops a delayed edit from overwriting newer
+      state?
+    options:
+      - "A stable event ID, or a post ID plus a version"
+      - "A random UUID generated on each publish attempt"
+      - "The consumer's processing timestamp"
+      - "The idempotent producer's sequence number alone"
+    answer: 0
+    explanation: |
+      A stable ID lets a consumer recognize a retried event, and a version lets it
+      reject a delayed older edit. A per-attempt UUID differs on every retry, a
+      processing timestamp reflects arrival order rather than edit order, and producer
+      sequence numbers cover only producer retries.
+    ref: "concepts.md#trade-offs-and-when-to-use-what"
+  - id: message-queues-and-async-175
+    difficulty: intermediate
+    tags: [broker-choice, pulsar]
+    question: |
+      Which requirement points to Pulsar in the trade-off table?
+    options:
+      - "Tasks that need priorities, routing, and per-message expiry"
+      - "One platform that needs replay, queue-style subscriptions, and geo-replication"
+      - "AWS-integrated work that fits a managed queue"
+      - "A user who needs the outcome before continuing"
+    answer: 1
+    explanation: |
+      The table maps combined replay, queue-style subscriptions and geo-replication to
+      Pulsar, at the cost of operating brokers, BookKeeper and metadata services.
+      Priorities and expiry point to RabbitMQ, managed AWS queues to SQS and SNS, and
+      an immediate outcome to a direct call.
+    ref: "concepts.md#trade-offs-and-when-to-use-what"
+  - id: message-queues-and-async-176
+    difficulty: intermediate
+    tags: [exactly-once, effect-boundary, payments]
+    question: |
+      The outbox relay publishes `OrderPlaced{id=812}` twice, and each copy requests a
+      $40 payment recorded by a payment consumer. Where must the duplicate protection
+      live?
+    options:
+      - "In a Kafka transaction around the consumer, which also makes the ledger write and provider charge atomic"
+      - "Nowhere, because the broker already deletes the second copy before delivery"
+      - "At the ledger or payment provider that owns the effect, because a Kafka transaction covers only Kafka results and offsets"
+      - "In the producer's retry settings, because the relay's second publish is a producer retry"
+    answer: 2
+    explanation: |
+      Applying both copies as new work charges $80. A Kafka transaction can commit
+      Kafka outputs and offsets together, but the ledger and the payment provider are
+      outside it, so the guarantee has to sit where the effect lives. The broker does
+      not drop the second copy, and a relay republish after restart is a new send, not
+      a producer retry.
+    ref: "concepts.md#how-exactly-once-is-really-achieved"
+  - id: message-queues-and-async-177
+    difficulty: beginner
+    tags: [kafka, rebalance, storms]
+    question: |
+      Which of these is a typical sign of a rebalance storm in a Kafka consumer group?
+    options:
+      - "Consumer CPU is pinned at 100% while committed offsets advance quickly"
+      - "The producer's error rate rises while consumer lag falls to zero"
+      - "Committed offsets jump backward to the earliest retained record"
+      - "Consumers look healthy while committed offsets barely move and lag keeps rising"
+    answer: 3
+    explanation: |
+      A rebalance storm is repeated reassignment that interrupts processing faster
+      than the group can settle, so members stay up but spend their time reassigning:
+      offsets barely move and lag climbs. Joins, failures and topic metadata changes
+      can each trigger a round. High CPU with fast progress, producer errors and
+      offset resets are different problems.
+    ref: "concepts.md#rebalance-protocols-storms-and-mitigation"
