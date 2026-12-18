@@ -286,6 +286,12 @@ describe("remark plugin", () => {
     // Sub-headings stay inside the section; the figure lands before the next H2.
     expect(at("new-saturation-curve")).toBe(hd("Next") - 1);
   });
+
+  it("matches an anchor whose heading smartypants curled (Little’s Law)", () => {
+    const file = { path: "/w/src/content/concepts/system-design/message-queues-and-async.md" };
+    const kids = run("### Little’s Law and why a busy queue explodes\n\nPara.\n\n## Next\n", file);
+    expect(kids.some((n) => n.type === "html" && String(n.value).includes('data-dg="message-queues-and-async/new-queue"'))).toBe(true);
+  });
 });
 
 /* ---------------------------------------------------------------- drift */

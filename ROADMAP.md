@@ -122,6 +122,17 @@ and 5 new domains added; counts below reflect the current READMEs.
 
 ## Session log
 
+- **Session 58 (2026-12-18) — diagram components, topic 6 (`message-queues-and-async`).**
+  Built on the owner's uncommitted rewrite (18 Mermaid blocks, none shared with HEAD): all 18
+  replaced (three parallel spec agents) and eight simulations added: consumer-group lag (with a
+  partition-lag 3D view), retry amplification and its load, a stream capacity estimator,
+  event-time windows with a watermark delay, ack and commit timing plus SQS visibility,
+  partition remap and hot-key salting, rebalance protocols plus the poll interval, and queue
+  wait (Little's Law, M/M/1, backlog drain). Shared fixes: anchors match curly quotes, phone
+  sliders keep the value beside the track (all topics), Greek symbols stay lowercase in labels,
+  and a `3D` tag marks every figure with a 3D view. `diagrams-mq.test.ts` pins the worked
+  examples. Push held until the owner commits the rewrite.
+
 - **Session 57 (2026-12-17) — diagram components, topic 5 (`cap-theorem-and-consistency`).**
   All 14 Mermaid blocks replaced (two parallel spec agents plus blocks 1 and 13 by the controller)
   and seven simulations added: majority under a partition, G-Counter and PN-Counter merges with an

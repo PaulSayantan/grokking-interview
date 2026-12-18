@@ -31,7 +31,7 @@ export interface FrameParts {
   /** Extra figure attributes (pre-escaped), e.g. a family's initial state. */
   attrs?: string;
   /** Optional 3D view (spec §3.4): adds the 2D / 3D toggle, the scene host and the scene data. */
-  view3d?: { family: "globe" | "bars"; scene?: unknown };
+  view3d?: { family: "globe" | "bars" | "lag"; scene?: unknown };
 }
 
 export function frame(spec: DiagramSpec, parts: FrameParts): string {
@@ -50,7 +50,7 @@ export function frame(spec: DiagramSpec, parts: FrameParts): string {
   const sceneAttr = v3?.scene ? ` data-scene="${esc(JSON.stringify(v3.scene))}"` : "";
   return [
     `<figure class="dg dg-${spec.family}${responsive}" data-dg="${esc(spec.id)}" data-family="${spec.family}"${parts.attrs ? ` ${parts.attrs}` : ""}${sceneAttr}${style}>`,
-    `<figcaption class="dg-head"><span class="dg-title">${esc(spec.title)}</span><span class="dg-kind">${esc(parts.kind)}</span></figcaption>`,
+    `<figcaption class="dg-head"><span class="dg-title">${esc(spec.title)}</span><span class="dg-kind">${esc(parts.kind)}${v3 ? `<span class="dg-3d-tag" title="Has a 3D view: press 3D">3D</span>` : ""}</span></figcaption>`,
     parts.controls || toggle3d ? `<div class="dg-controls">${parts.controls ?? ""}${toggle3d}</div>` : "",
     `<div class="dg-canvas">${parts.canvas}${host3d}</div>`,
     parts.caption !== undefined ? `<p class="dg-cap" aria-live="polite">${esc(parts.caption)}</p>` : "",

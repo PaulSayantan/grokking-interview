@@ -321,7 +321,7 @@ function init3d(fig: HTMLElement): void {
           return;
         }
         const kind = host.dataset.family3d;
-        const mod = kind === "globe" ? await import("./dg/globe") : await import("./dg/bars3d");
+        const mod = kind === "globe" ? await import("./dg/globe") : kind === "lag" ? await import("./dg/lag3d") : await import("./dg/bars3d");
         mod.mount(fig, host);
         mounted = true;
       }

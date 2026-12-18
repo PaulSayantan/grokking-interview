@@ -666,6 +666,108 @@ export interface SessionSim extends SimBase {
   }[];
 }
 
+/* Topic 6 (message-queues-and-async) simulations. */
+
+/** Consumer-group assignment and lag over time; optional partition-lag 3D view. */
+export interface GroupSim extends SimBase {
+  sim: "group";
+  partitions: number;
+  /** Records per second arriving across the topic. */
+  arrival: number;
+  /** Records per second one member completes. */
+  perMember: number;
+  maxMembers: number;
+  /** Length of the run, seconds. */
+  seconds: number;
+  /** Second shown in the static figure. */
+  t0: number;
+  presets: { id: string; label: string; members: number; backlog: number; caption: string }[];
+  view3d?: { family: "lag" };
+}
+
+/** Retry amplification across layers, and retry load against a budget and capacity. */
+export interface RetryAmpSim extends SimBase {
+  sim: "retryamp";
+  layers0: number;
+  attempts0: number;
+  failure0: number;
+  originals0: number;
+  budget: number;
+  capacity: number;
+  captions: { layers: string; load: string; budget: string; capacity: string };
+}
+
+/** Back-of-envelope stream sizing; each input steps through the listed values. */
+export interface MqCapSim extends SimBase {
+  sim: "mqcap";
+  users: number[];
+  eventsPerUser: number[];
+  bytes: number[];
+  peak: number[];
+  /** Index of the default value in each list above. */
+  i0: { users: number; eventsPerUser: number; bytes: number; peak: number };
+  partitionMBs: number;
+  days: number;
+  copies: number;
+  perConsumer: number;
+  caption: string;
+}
+
+/** Event-time tumbling window with a watermark that lags the largest event time seen. */
+export interface WindowsSim extends SimBase {
+  sim: "windows";
+  /** Window length, seconds from 12:00:00. */
+  size: number;
+  clicks: { id: string; event: number; arrival: number }[];
+  /** The click the section follows (12:04:50 arriving 12:05:20). */
+  focus: string;
+  delays: number[];
+  delay0: number;
+  captions: { ontime: string; late: string; pending: string };
+}
+
+/** Acknowledge-first versus commit-first, and the SQS visibility timeout. */
+export interface AckSim extends SimBase {
+  sim: "ack";
+  orders: { id: "ack-first" | "commit-first" | "idempotent"; label: string; caption: string }[];
+  timeout0: number;
+  job0: number;
+  maxJob: number;
+  captions: { overlap: string; fits: string; extend: string };
+}
+
+/** Repartitioning moves keys; salting splits a hot key. */
+export interface RemapSim extends SimBase {
+  sim: "remap";
+  key0: number;
+  counts: number[];
+  from0: number;
+  to0: number;
+  hotRate: number;
+  salts0: number;
+  maxSalts: number;
+  captions: { remap: string; hot: string };
+}
+
+/** One member leaves a consumer group: what each protocol revokes and moves; plus the poll-interval check. */
+export interface RebalanceSim extends SimBase {
+  sim: "rebalance";
+  partitions: number;
+  members: number;
+  protocols: { id: "eager" | "cooperative" | "static-return" | "static-dead" | "kip848"; label: string; caption: string }[];
+  poll: { records0: number; ms0: number; limitS: number; maxRecords: number };
+  captions: { over: string; fits: string };
+}
+
+/** Little's Law, M/M/1 wait against utilization, and backlog drain time. */
+export interface QueueSim extends SimBase {
+  sim: "queue";
+  little: { throughput: number; seconds: number };
+  mm1: { mu: number; rho0: number };
+  backlog: { size: number; completion: number; arrival: number };
+  captions: { little: string; wait: string; drain: string; never: string };
+}
+
 export type SimSpec =
   | ScalingSim
   | RingSim
@@ -695,7 +797,15 @@ export type SimSpec =
   | ClSim
   | InversionSim
   | MerkleSim
-  | SessionSim;
+  | SessionSim
+  | GroupSim
+  | RetryAmpSim
+  | MqCapSim
+  | WindowsSim
+  | AckSim
+  | RemapSim
+  | RebalanceSim
+  | QueueSim;
 
 export type DiagramSpec = FlowSpec | LadderSpec | NinesSpec | SaturationSpec | SequenceSpec | StateSpec | SimSpec;
 
@@ -1005,6 +1115,54 @@ export function validateSpec(spec: DiagramSpec, folderTopic: string, fileStem: s
           caps(spec.guarantees);
           break;
         }
+        case "group":
+          if (!(spec.partitions >= 1 && spec.partitions <= 32 && spec.maxMembers >= 1 && spec.maxMembers <= 24 && spec.seconds >= 1 && spec.seconds <= 600))
+            p.push(`${where}: bad consumer-group size`);
+          if (!(spec.arrival > 0 && spec.perMember > 0 && spec.t0 >= 0 && spec.t0 <= spec.seconds)) p.push(`${where}: bad consumer-group rates`);
+          for (const q of spec.presets) if (!(q.members >= 1 && q.members <= spec.maxMembers && q.backlog >= 0)) p.push(`${where}: preset ${q.id} out of range`);
+          if (!spec.presets.length) p.push(`${where}: consumer group needs a preset`);
+          caps(spec.presets);
+          break;
+        case "retryamp":
+          if (!(spec.layers0 >= 1 && spec.layers0 <= 4 && spec.attempts0 >= 1 && spec.attempts0 <= 5)) p.push(`${where}: layers or attempts out of range`);
+          if (!(spec.failure0 >= 0 && spec.failure0 <= 0.9 && spec.budget > 0 && spec.budget < 1 && spec.capacity > 0 && spec.originals0 > 0)) p.push(`${where}: bad retry load inputs`);
+          if (!Object.values(spec.captions).every((c) => c.trim())) p.push(`${where}: retry captions missing`);
+          break;
+        case "mqcap": {
+          const lists = [spec.users, spec.eventsPerUser, spec.bytes, spec.peak];
+          const idx = [spec.i0.users, spec.i0.eventsPerUser, spec.i0.bytes, spec.i0.peak];
+          if (lists.some((l, i) => !l.length || !(idx[i] >= 0 && idx[i] < l.length) || l.some((x) => !(x > 0)))) p.push(`${where}: bad capacity input lists`);
+          if (!(spec.partitionMBs > 0 && spec.days > 0 && spec.copies >= 1 && spec.perConsumer > 0)) p.push(`${where}: bad capacity constants`);
+          if (!spec.caption.trim()) p.push(`${where}: capacity caption missing`);
+          break;
+        }
+        case "windows":
+          if (!(spec.size > 0 && spec.clicks.some((c) => c.id === spec.focus) && spec.delays.includes(spec.delay0))) p.push(`${where}: bad window inputs`);
+          if (spec.clicks.some((c) => !(c.arrival >= c.event))) p.push(`${where}: a click arrives before it happens`);
+          if (!(spec.captions.ontime.trim() && spec.captions.late.trim() && spec.captions.pending.trim())) p.push(`${where}: window captions missing`);
+          break;
+        case "ack":
+          if (!(spec.orders.length && spec.timeout0 >= 10 && spec.timeout0 <= spec.maxJob && spec.job0 >= 5 && spec.job0 <= spec.maxJob)) p.push(`${where}: bad ack inputs`);
+          caps(spec.orders);
+          if (!(spec.captions.overlap.trim() && spec.captions.fits.trim() && spec.captions.extend.trim())) p.push(`${where}: ack captions missing`);
+          break;
+        case "remap":
+          if (!(spec.counts.includes(spec.from0) && spec.counts.includes(spec.to0) && spec.key0 >= 0 && spec.key0 <= 99)) p.push(`${where}: bad remap inputs`);
+          if (!(spec.salts0 >= 1 && spec.salts0 <= spec.maxSalts && spec.maxSalts <= 16 && spec.hotRate > 0)) p.push(`${where}: bad hot-key inputs`);
+          if (!(spec.captions.remap.trim() && spec.captions.hot.trim())) p.push(`${where}: remap captions missing`);
+          break;
+        case "rebalance":
+          if (!(spec.members >= 2 && spec.partitions >= spec.members && spec.partitions <= 64)) p.push(`${where}: bad rebalance group`);
+          if (!(spec.poll.records0 >= 50 && spec.poll.records0 <= spec.poll.maxRecords && spec.poll.ms0 >= 100 && spec.poll.ms0 <= 1000 && spec.poll.limitS > 0))
+            p.push(`${where}: bad poll inputs`);
+          caps(spec.protocols);
+          if (!(spec.captions.over.trim() && spec.captions.fits.trim())) p.push(`${where}: rebalance captions missing`);
+          break;
+        case "queue":
+          if (!(spec.little.throughput > 0 && spec.little.seconds > 0 && spec.mm1.mu > 0 && spec.mm1.rho0 > 0 && spec.mm1.rho0 < 1)) p.push(`${where}: bad queue inputs`);
+          if (!(spec.backlog.size > 0 && spec.backlog.completion > 0 && spec.backlog.arrival > 0)) p.push(`${where}: bad backlog inputs`);
+          if (!Object.values(spec.captions).every((c) => c.trim())) p.push(`${where}: queue captions missing`);
+          break;
         case "overload":
         case "bucket":
           break;

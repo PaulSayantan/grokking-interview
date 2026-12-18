@@ -16,10 +16,13 @@ import { buttonGroup, esc, frame } from "./frame";
 const r1 = (n: number) => Math.round(n * 10) / 10;
 const note = (s: string) => `<p class="dg-note">${esc(s)}</p>`;
 
+/** Escape text for an uppercase label, keeping lowercase Greek symbols (λ, ρ, μ) lowercase. */
+export const symLabel = (s: string) => esc(s).replace(/[α-ω]/g, (c) => `<span class="dg-sym-lc">${c}</span>`);
+
 /** A labelled slider with its live output. */
 export function slider(label: string, k: string, min: number, max: number, step: number, value: number, shown: string, extra = ""): string {
   return (
-    `<div class="dg-group dg-rangebox"><label class="dg-range"><span class="dg-glabel">${esc(label)}</span>` +
+    `<div class="dg-group dg-rangebox"><label class="dg-range"><span class="dg-glabel">${symLabel(label)}</span>` +
     `<input type="range" min="${min}" max="${max}" step="${step}" value="${value}" data-k="${k}"${extra}></label>` +
     `<output class="dg-mono" data-k="${k}-out">${esc(shown)}</output></div>`
   );

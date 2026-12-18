@@ -57,6 +57,9 @@ function toText(node) {
   return (node.children || []).map(toText).join("");
 }
 
+/** Smartypants curls quotes before this plugin runs; anchors are written with straight ones. */
+const plainQuotes = (s) => s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
+
 /** Headings a "new" figure can anchor to: ## to ####. A section ends at the next heading of equal or higher rank. */
 const isSection = (n) => n.type === "heading" && n.depth >= 2 && n.depth <= 4;
 
@@ -65,7 +68,8 @@ function insertAnchored(tree, topic, file) {
   const kids = tree.children;
   const inserts = [];
   anchored(topic).forEach((spec, order) => {
-    const hi = kids.findIndex((n) => isSection(n) && toText(n).trim() === spec.source.heading);
+    const want = plainQuotes(spec.source.heading);
+    const hi = kids.findIndex((n) => isSection(n) && plainQuotes(toText(n).trim()) === want);
     if (hi < 0) {
       console.warn(`[diagrams] ${spec.id}: heading "${spec.source.heading}" not found in ${file?.path ?? topic}`);
       return;

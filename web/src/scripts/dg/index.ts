@@ -34,4 +34,12 @@ export const SIMS: Record<string, () => Promise<Init>> = {
   inversion: () => import("./consistency").then((m) => m.initInversion),
   merkle: () => import("./consistency").then((m) => m.initMerkle),
   session: () => import("./consistency").then((m) => m.initSession),
+  group: () => import("./mq").then((m) => m.initGroup),
+  retryamp: () => import("./mq").then((m) => m.initRetryAmp),
+  mqcap: () => import("./mq").then((m) => m.initMqCap),
+  windows: () => import("./mq").then((m) => m.initWindows),
+  ack: () => import("./mq").then((m) => m.initAck),
+  remap: () => import("./mq").then((m) => m.initRemap),
+  rebalance: () => import("./mq").then((m) => m.initRebalance),
+  queue: () => import("./mq").then((m) => m.initQueue),
 };

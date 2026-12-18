@@ -3741,20 +3741,27 @@ centers, the new-old inversion and its read write-back, Merkle-tree repair, and 
 guarantees. Block 1 (CAP partition) and block 13 (LOCAL_QUORUM in us-east and eu-west) carry
 globes.
 
+Topic 6, `message-queues-and-async`, replaces all 18 of its Mermaid blocks and adds eight
+simulations: consumer-group lag (with a partition-lag 3D view), retry amplification and its
+load, a stream capacity estimator, event-time windows with a watermark delay, acknowledge and
+commit timing (plus SQS visibility), partition remap and hot-key salting, rebalance protocols
+(plus the poll interval), and queue wait (Little's Law, M/M/1 wait, backlog drain). Like topic 4,
+its specs were built from an uncommitted rewrite of the prose, by the owner's choice.
+
 ### 17.1 Files
 
 | File | Role |
 |---|---|
 | `src/diagrams/schema.ts` | Spec types per family (`flow`, `ladder`, `nines`, `saturation`, `sequence`, `state`, `sim`) and `validateSpec(spec, topic, stem)`, which also checks text fit and route safety |
 | `src/diagrams/text.ts` | `textWidth`, `wrap`: the width estimate `validateSpec` uses to reject text that overflows its box (title 13.5px semibold, other lines 11px mono at 0.6em, 20px of padding) |
-| `src/diagrams/sim/*.ts` | Pure simulation math (`scaling`, `ring`, `maglev`, `capacity`, `overload`, `arena`, `geo`, `cache`, `db`, `consistency`), shared by the build renderers, the client and the 3D views |
+| `src/diagrams/sim/*.ts` | Pure simulation math (`scaling`, `ring`, `maglev`, `capacity`, `overload`, `arena`, `geo`, `cache`, `db`, `consistency`, `mq`), shared by the build renderers, the client and the 3D views |
 | `src/diagrams/hash.ts` | `normalizeMermaid`, `mermaidHash`. Build time only (`node:crypto`). |
 | `src/diagrams/math.ts` | The source's formulas and the plot geometry. Pure, shared by the renderers and the client, so the static figure and the live one agree. |
 | `src/diagrams/registry.ts` | `import.meta.glob("./system-design/*/*.ts")` → `SPECS`, `byHash(topic, hash)`, `anchored(topic)` |
-| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers, the optional 2D/3D toggle) plus one renderer per family. `graph.ts` holds the shared node/edge markup and orthogonal routing; `sim.ts` dispatches to `sim-<kind>.ts`; `sim-cache.ts` holds topic 3's six cache sims, `sim-db.ts` topic 4's nine and `sim-consistency.ts` topic 5's seven. Each is a pure function from spec to HTML string and is deterministic. |
+| `src/diagrams/render/*.ts` | `frame.ts` (shared chrome, `esc`, button groups, markers, the optional 2D/3D toggle) plus one renderer per family. `graph.ts` holds the shared node/edge markup and orthogonal routing; `sim.ts` dispatches to `sim-<kind>.ts`; `sim-cache.ts` holds topic 3's six cache sims, `sim-db.ts` topic 4's nine, `sim-consistency.ts` topic 5's seven and `sim-mq.ts` topic 6's eight. `sim-cache.ts` also exports the shared `slider()` and `symLabel()`. Each is a pure function from spec to HTML string and is deterministic. |
 | `src/diagrams/system-design/<topic>/<stem>.ts` | One spec per figure. A replacement is named `NN-…`; a new figure is named `new-…`. |
 | `plugins/rehype-mermaid.mjs` | Replaces a matching block with `renderSpec(spec)` and inserts the anchored specs (§17.3) |
-| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. Sims and 3D views load as lazy chunks from `src/scripts/dg/` (`index.ts` maps each sim kind to its module, e.g. the six cache kinds to `cache.ts` and the nine database kinds to `db.ts`, the seven consistency kinds to `consistency.ts`; `globe.ts` and `bars3d.ts` are the WebGL views). |
+| `src/scripts/diagrams.ts` | Client wiring, idempotent via `data-dg-ready` on `astro:page-load`. It imports only `math.ts`, never specs. Sims and 3D views load as lazy chunks from `src/scripts/dg/` (`index.ts` maps each sim kind to its module, e.g. the six cache kinds to `cache.ts` and the nine database kinds to `db.ts`, the seven consistency kinds to `consistency.ts`, the eight messaging kinds to `mq.ts`; `globe.ts`, `bars3d.ts` and `lag3d.ts` are the WebGL views). |
 | `scripts/diagram-blocks.mjs` | `node scripts/diagram-blocks.mjs <topic> [--json] [--only 3,7-9]`: every Mermaid block with its index, line, hash, heading and the spec that claims it |
 | `src/styles/diagrams.css` | The Instrument look: tokens only (§8), so every theme and accent applies |
 
@@ -3773,6 +3780,8 @@ bundled file rather than an inline script, so the CSP hashes are unchanged.
     one leading paragraph) or at the end of its section. A section ends at the next thematic break
     or the next heading of equal or higher rank. The anchor may be a `##`, `###` or `####`
     heading.
+  - Anchor matching ignores curly versus straight quotes (`plainQuotes`), because smartypants
+    curls a heading such as "Little's Law" before the plugin runs.
   - Same-anchor figures keep their spec order.
 - **Drift test** (`src/lib/diagrams-render.test.ts`) reads `topics/system-design/*/concepts.md`.
   - It fails on an invalid spec, on two specs claiming one hash, and on a `new` spec whose heading
@@ -3835,6 +3844,9 @@ Every figure has this shape:
       `dg-st` belongs to the sequence family's steps, so the stampede uses `dg-sp`.
     - Stacked sliders in one sim share a label width sized to its longest label, so the tracks
       line up. A legend keeps each swatch on the same line as its words.
+    - At `@container dg (max-width: 600px)` a slider's label takes its own line, the track
+      flexes, and the value (min 4.5em, right-aligned) stays beside the track, so it never wraps
+      onto a line of its own (all topics).
     - A sim's readout and panels share the caption's side margins, including on phones.
     - Topic 4 kinds: `quorum`, `isolation`, `writeshard`, `btree`, `pagewrite`, `nplusone`,
       `replag`, `fanout`, `truetime`, prefixed `dg-qr`, `dg-iso`, `dg-ws`, `dg-bt`, `dg-pw`, `dg-n1`,
@@ -3847,16 +3859,29 @@ Every figure has this shape:
       the build used. Controls that only apply to one panel sit in a `display: contents` wrapper
       that is `hidden` when the panel is not shown. A redrawn button (a Merkle leaf) gets its
       focus back after the redraw.
+    - Topic 6 kinds: `group`, `retryamp`, `mqcap`, `windows`, `ack`, `remap`, `rebalance`,
+      `queue`, prefixed `dg-gp`, `dg-ra`, `dg-mc`, `dg-wn`, `dg-ak`, `dg-rm`, `dg-rb`, `dg-qu`
+      (shared pieces `dg-mq-*`), with HTML canvases like topic 4.
+    - **Multi-view sims** (`retryamp`, `ack`, `remap`, `rebalance`, `queue`): a View button group
+      (`button[data-mq-mode]`) switches canvas panels (`[data-mq-panel]`) and their controls
+      (`.dg-mq-ctl[data-panel]`, `display: contents`, `hidden` when inactive). Each panel has its
+      own caption and readout.
+    - The group sim dispatches `dg:group` after every redraw; its 3D view listens for it.
+    - The windows table is one grid per row on wide figures. On phones the rows become a CSS
+      subgrid of one shared grid, so each column fits its widest cell in any font pack.
     - Prose `p`, `ol` and `li` rules are overridden with `.dg .x` selectors, since `.prose`
       styles otherwise win.
 - **3D views (D7).** A spec with `view3d` (`{ family: "globe", sites, legs, failing? }` on a flow,
-  `{ family: "bars" }` on the arena) gets a View 2D / 3D button group (`button[data-view3d]`), a
+  `{ family: "bars" }` on the arena, `{ family: "lag" }` on the consumer-group sim) gets a View
+  2D / 3D button group (`button[data-view3d]`), a
   hidden host `<div class="dg-3d" data-family3d="…">` with a Reset-view button, and, for the
   globe, its scene as JSON in `data-scene`.
   - three.js loads only when the reader presses 3D. The button is disabled, with a title saying
     why, when WebGL is missing or Save-Data is on.
+  - 2D is the default. Every figure with a 3D view shows a `3D` tag (`.dg-3d-tag`) in its head,
+    and its 3D button is accented, so the view is findable without opening it.
   - The 2D figure stays the poster, the fallback and the source of the text version. The 3D view
-    follows the same controls (`dg:mode`, the arena's `dg:frame`), re-themes on theme or accent
+    follows the same controls (`dg:mode`, the arena's `dg:frame`, the group sim's `dg:group`), re-themes on theme or accent
     changes, renders only while on screen and in 3D view, and jumps instead of animating under
     reduced motion.
   - Labels are CSS2D elements (`.dg-gl`) clamped inside the stage; phones get smaller labels.
@@ -3866,6 +3891,11 @@ Every figure has this shape:
     for a point outside 0–1.
   - A failing leg `[a, b]` marks `b` red. The healthy end `a` keeps a neutral label (`is-end`),
     so a red arc never has an unnamed end.
+  - **lag** (`lag3d.ts`): partitions across, the last 20 seconds receding in depth, bar height =
+    records waiting; it reads the group sim's `data-sim-data`, `data-backlog` and its member and
+    second sliders. Stages narrower than 480px drop the per-bar counts (they collide) and move
+    the "older seconds" axis label to the open left edge on a plate. Hide a CSS2D label with
+    `Object3D.visible`: `CSS2DRenderer` rewrites `style.display` on every frame.
 - **Phones (spec §4 amendment).**
   - A figure with a `.dg-narrow` SVG gets `dg-r`. Each `.dg` is an inline-size container named
     `dg`, and at `@container dg (max-width: 600px)` the wide SVG hides and the narrow one shows.
@@ -3876,6 +3906,7 @@ Every figure has this shape:
 - **Copy.** Every caption, number and qualifier comes from the topic's own prose (spec D3).
   Option labels are written as people write targets ("99.9%"), never as computed values.
   - In the HTML, symbols that CSS would uppercase sit in `.dg-sym-lc`, so "ρ" never becomes "Ρ".
+    `slider()` labels do this automatically (`symLabel`); use `symLabel()` for an eyebrow too.
   - SVG eyebrows are written in capitals and are not CSS-uppercased.
 - **Accessibility.** Controls are real `<button>`, `<input>` and `<select>` elements. Captions
   are `aria-live="polite"`. There are no single-character shortcuts (WCAG 2.1.4). Reduced motion
@@ -3922,3 +3953,10 @@ Every figure has this shape:
   across us-east and eu-west, QUORUM/QUORUM overlap at RF 3, ONE/ONE miss; the inversion and its
   write-back; 7 Merkle comparisons for any one differing leaf of 8), sim validation, and the
   globe legs of blocks 1 and 13.
+- **`diagrams-mq.test.ts`**: topic 6's worked examples (12 partitions over 4 members, +1,200/s
+  lag and the 60 s clear for 72,000 with 6; 3 × 3 × 3 = 27, a 1.75 mean and 11,000 with a 10%
+  budget; the capacity table; the 12:00 window publishing at 12:05:31 with click E counted at a
+  30 s delay; 42 % 8 = 2, 42 % 16 = 10 and exactly half the keys moving; eager 48 revoked versus
+  cooperative 8 moved, 2 × 9 + 3 × 10; 350 s and 210 s polls; L = 500; 10 ms at 50% and 190 ms at
+  95%; the 120 s drain), lowercase Greek in uppercase labels, sim validation, and the lag 3D
+  markup.

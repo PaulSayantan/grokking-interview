@@ -7,6 +7,7 @@ import { renderCapacity } from "./sim-capacity";
 import { renderCl, renderCounter, renderInversion, renderMajority, renderMerkle, renderSession, renderVClock } from "./sim-consistency";
 import { renderBtree, renderFanout, renderIsolation, renderNPlusOne, renderPageWrite, renderQuorum, renderReplag, renderTrueTime, renderWriteShard } from "./sim-db";
 import { renderMaglev } from "./sim-maglev";
+import { renderAck, renderGroup, renderMqCap, renderQueue, renderRebalance, renderRemap, renderRetryAmp, renderWindows } from "./sim-mq";
 import { renderOverload } from "./sim-overload";
 import { renderRing } from "./sim-ring";
 import { renderScaling } from "./sim-scaling";
@@ -71,5 +72,21 @@ export function renderSim(spec: SimSpec): string {
       return renderMerkle(spec);
     case "session":
       return renderSession(spec);
+    case "group":
+      return renderGroup(spec);
+    case "retryamp":
+      return renderRetryAmp(spec);
+    case "mqcap":
+      return renderMqCap(spec);
+    case "windows":
+      return renderWindows(spec);
+    case "ack":
+      return renderAck(spec);
+    case "remap":
+      return renderRemap(spec);
+    case "rebalance":
+      return renderRebalance(spec);
+    case "queue":
+      return renderQueue(spec);
   }
 }
